@@ -102,6 +102,9 @@ pub struct Plane {
     pub n: [f32; 3],
     pub d: f32,
     pub count: usize,
+    /// In-plane axes of the texture / cells (zero = pick any, see `plane_basis`). Set by `snap_planes`: u lies flat on the world grid.
+    pub u: [f32; 3],
+    pub v: [f32; 3],
 }
 
 fn dist(pl: &Plane, p: &[f32]) -> f32 {
@@ -137,6 +140,8 @@ pub fn find_planes(pos: &[f32], nrm: &[f32], max_planes: usize) -> Vec<Plane> {
                 n: [nn[0], nn[1], nn[2]],
                 d: -(nn[0] * p[0] + nn[1] * p[1] + nn[2] * p[2]),
                 count: 0,
+                u: [0.0; 3],
+                v: [0.0; 3],
             };
             let score = sample
                 .iter()
@@ -560,8 +565,8 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
             rgba[o + 2] = c[2] as u8;
             rgba[o + 3] = 255;
         }
-        // a wall/floor is a rectangle: the whole bounding box is painted (near holes blended, far ones carried in)
-        fill_holes(&mut rgba, w, h, w.max(h).max(FILL_REACH));
+        // small holes are blended shut; what no frame has seen stays transparent (alpha 0) inside the rectangle
+        fill_holes(&mut rgba, w, h, FILL_REACH);
         let (u, v) = plane_basis(pl);
         let at = |x: f32, y: f32| {
             [
@@ -587,6 +592,99 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
         });
     }
     out
+}
+
+/// Make the planes obey the room: floor / ceiling exactly level (normal = ±up), walls exactly vertical and square to each
+/// other (yaw = circular mean of the walls' directions modulo 90°), the texture's `u` axis flat on that world grid.
+/// Offsets are refit on the points near each plane. Tilted planes (ramps, stairs) are left as they are.
+pub fn snap_planes(planes: &mut [Plane], pos: &[f32], up: [f64; 3]) {
+    let ul = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt();
+    if ul < 1e-9 {
+        return;
+    }
+    let up = [up[0] / ul, up[1] / ul, up[2] / ul];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: [f64; 3]| {
+        let l = dot(a, a).sqrt().max(1e-12);
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let seed = if up[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let e1 = unit(cross(up, seed));
+    let e2 = cross(up, e1);
+    // wall yaw modulo 90°
+    let (mut sx, mut sy) = (0.0f64, 0.0f64);
+    for p in planes.iter() {
+        let n = [p.n[0] as f64, p.n[1] as f64, p.n[2] as f64];
+        if dot(n, up).abs() < 0.3 {
+            let t = dot(n, e2).atan2(dot(n, e1));
+            let w = p.count as f64;
+            sx += w * (4.0 * t).cos();
+            sy += w * (4.0 * t).sin();
+        }
+    }
+    let yaw = sy.atan2(sx) / 4.0;
+    let axis_a = [
+        e1[0] * yaw.cos() + e2[0] * yaw.sin(),
+        e1[1] * yaw.cos() + e2[1] * yaw.sin(),
+        e1[2] * yaw.cos() + e2[2] * yaw.sin(),
+    ];
+    let axis_b = cross(up, axis_a);
+    let tol = |p: &[f32]| 0.05 + 0.025 * (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    for pl in planes.iter_mut() {
+        let n0 = [pl.n[0] as f64, pl.n[1] as f64, pl.n[2] as f64];
+        let nu = dot(n0, up);
+        let (n, u) = if nu.abs() >= 0.85 {
+            let n = if nu > 0.0 {
+                up
+            } else {
+                [-up[0], -up[1], -up[2]]
+            };
+            (n, axis_a)
+        } else if nu.abs() < 0.3 {
+            let (a, b) = (dot(n0, axis_a), dot(n0, axis_b));
+            let (ax, c) = if a.abs() >= b.abs() {
+                (axis_a, a)
+            } else {
+                (axis_b, b)
+            };
+            let n = if c >= 0.0 {
+                ax
+            } else {
+                [-ax[0], -ax[1], -ax[2]]
+            };
+            (n, unit(cross(up, n)))
+        } else {
+            continue;
+        };
+        // refit the offset on the points that were on the old plane
+        let (mut sum, mut cnt) = (0.0f64, 0usize);
+        for i in 0..pos.len() / 4 {
+            let q = &pos[i * 4..i * 4 + 3];
+            if dist(pl, q).abs() < tol(q) {
+                sum += dot(n, [q[0] as f64, q[1] as f64, q[2] as f64]);
+                cnt += 1;
+            }
+        }
+        if cnt < 20 {
+            continue;
+        }
+        let v = cross(n, u);
+        pl.n = [n[0] as f32, n[1] as f32, n[2] as f32];
+        pl.d = -(sum / cnt as f64) as f32;
+        pl.u = [u[0] as f32, u[1] as f32, u[2] as f32];
+        pl.v = [v[0] as f32, v[1] as f32, v[2] as f32];
+    }
 }
 
 /// One real camera frame kept for texturing: colour image, its (metric, scene-scaled) depth, projection and pose.
@@ -743,6 +841,9 @@ fn rigid_inverse(m: &M4) -> M4 {
 
 /// Two unit axes lying in the plane.
 fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
+    if pl.u != [0.0; 3] {
+        return (pl.u, pl.v);
+    }
     let a = if pl.n[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -766,6 +867,29 @@ fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skewed_planes_snap_to_a_level_floor_and_square_vertical_walls() {
+        let pos: Vec<f32> = vec![0.0; 4 * 100];
+        let mk = |n: [f32; 3]| Plane {
+            n,
+            d: 0.0,
+            count: 1000,
+            u: [0.0; 3],
+            v: [0.0; 3],
+        };
+        // walls turned by 30° about up and tilted by a few degrees, the floor tilted by 4°
+        let (c, s) = (30f32.to_radians().cos(), 30f32.to_radians().sin());
+        let mut planes = vec![mk([c, 0.05, s]), mk([-s, -0.04, c]), mk([0.07, 0.997, 0.0])];
+        snap_planes(&mut planes, &pos, [0.0, 1.0, 0.0]);
+        for p in &planes[..2] {
+            assert!(p.n[1].abs() < 1e-6, "wall not vertical: {:?}", p.n);
+            assert!(p.u[1].abs() < 1e-6, "u not on the grid: {:?}", p.u);
+        }
+        let d: f32 = (0..3).map(|k| planes[0].n[k] * planes[1].n[k]).sum();
+        assert!(d.abs() < 1e-5, "walls not square: {d}");
+        assert!((planes[2].n[1] - 1.0).abs() < 1e-6 && planes[2].u[1].abs() < 1e-6);
+    }
 
     #[test]
     fn a_plane_is_painted_from_the_frame_that_sees_it_unless_something_stands_in_front() {

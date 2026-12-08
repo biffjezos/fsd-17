@@ -125,7 +125,8 @@ impl Engine {
     /// (ceiling, floor, walls) are found, flattened and merged into big cells; the rest stays as is.
     pub fn splats(&self, max_planes: u32, cell: f32) -> Vec<f32> {
         let nrm = splat::normals(&self.map.pos);
-        let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        let mut planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        splat::snap_planes(&mut planes, &self.map.pos, self.up);
         splat::planar_splats(
             &self.map.pos,
             &nrm,
@@ -157,6 +158,7 @@ impl Engine {
                 !(level && -(p.d as f64) / nu > median)
             });
         }
+        splat::snap_planes(&mut planes, &self.map.pos, self.up);
         let sp = splat::planar_splats(
             &self.map.pos,
             &nrm,

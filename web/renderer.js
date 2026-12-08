@@ -467,13 +467,19 @@ export class DroneCam {
     const pts = new Map();
     let lastPinch = 0, lastMid = null;
     el.addEventListener('pointerdown', (e) => { pts.set(e.pointerId, [e.clientX, e.clientY]); });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener('auxclick', (e) => e.preventDefault());
     el.addEventListener('pointerup', (e) => pts.delete(e.pointerId));
     el.addEventListener('pointercancel', (e) => pts.delete(e.pointerId));
     el.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       const prev = pts.get(e.pointerId);
       pts.set(e.pointerId, [e.clientX, e.clientY]);
-      if (pts.size === 1) {
+      if (pts.size === 1 && (e.pointerType === 'mouse') && (e.buttons & 6 || e.shiftKey || e.ctrlKey || e.metaKey)) {
+        // mouse: right or middle button, or shift / ctrl / cmd + left button, moves the world (like two fingers on a phone)
+        this.autoFit = false;
+        this.panBy(e.clientX - prev[0], e.clientY - prev[1]);
+      } else if (pts.size === 1) {
         if (this.mode !== 'orbit') { this.mode = 'orbit'; this.yaw = this.heading; this.onModeChange?.(); }
         this.yaw += (e.clientX - prev[0]) * 0.008;
         this.pitch = Math.min(1.55, Math.max(0.05, this.pitch + (e.clientY - prev[1]) * 0.006));
