@@ -9,6 +9,16 @@ export class Engine {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_engine_free(ptr, 0);
     }
+    /**
+     * Semantic class of each surfel (255 = unknown).
+     * @returns {Uint8Array}
+     */
+    classes() {
+        const ret = wasm.engine_classes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
     clear() {
         wasm.engine_clear(this.__wbg_ptr);
     }
@@ -52,6 +62,47 @@ export class Engine {
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
+    }
+    /**
+     * Like `integrate_metric`, with a semantic class (ADE20K id, 255 = unknown) for every depth pixel.
+     * @param {Uint8Array | number[]} rgba
+     * @param {number} cw
+     * @param {number} ch
+     * @param {Float32Array | number[]} depth
+     * @param {Uint8Array | number[]} labels
+     * @param {number} dw
+     * @param {number} dh
+     * @param {Float32Array | number[]} proj
+     * @param {Float32Array | number[]} pose
+     * @param {number} time
+     */
+    integrate_labeled(rgba, cw, ch, depth, labels, dw, dh, proj, pose, time) {
+        const val6 = +cw;
+        const val7 = +ch;
+        const val8 = +dw;
+        const val9 = +dh;
+        const val10 = +time;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+        try {
+            ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(depth, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(labels, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArrayF32ToWasm0(proj, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArrayF32ToWasm0(pose, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.engine_integrate_labeled(this.__wbg_ptr, ptr0, len0, val6, val7, ptr1, len1, ptr2, len2, val8, val9, ptr3, len3, ptr4, len4, val10);
     }
     /**
      * Fuse one frame: colour image, metric depth, projection and camera-to-world pose.

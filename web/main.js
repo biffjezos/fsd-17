@@ -1,6 +1,7 @@
 import { BUILD } from './version.js';
 import init, { Engine, Reconstruction, build_mesh } from './pkg/birdseye.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
+import { SegModel } from './seg.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
 
 // ---------- setup ----------
@@ -260,6 +261,13 @@ requestAnimationFrame(frame);
 
 // ---------- depth model ----------
 let model = null;
+// semantic segmentation (wall / floor / bed / ...): optional, the pipeline works without it (?seg=0)
+let segModel = null, segFailed = !!(params.get('seg') === '0');
+async function ensureSeg() {
+  if (segModel || segFailed) return segModel;
+  try { segModel = await new SegModel(engine).load(); } catch (e) { segFailed = true; console.warn('segmentation off:', e.message); }
+  return segModel;
+}
 function dropModel() { if (model?.worker) model.worker.terminate(); model = null; }
 async function ensureModel() {
   if (model) return model;
@@ -425,24 +433,51 @@ function grabFrame(width) {
 }
 
 /** Live camera: one depth frame about every 0.3 s, fused at the gyro's rotation (position fixed: turn on the spot). */
+/** Shared by live camera and footage: one frame in → metric depth (+ semantic labels) out. */
+async function perceive(fr) {
+  const mdl = model;
+  const d = await mdl.run(fr.rgba, fr.w, fr.h);
+  state.inferMs = mdl.lastMs;
+  const depth = new Float32Array(d.disp.length);
+  for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
+  const sg = await ensureSeg();
+  const labels = sg ? await sg.run(fr.rgba, fr.w, fr.h, d.w, d.h).catch(() => null) : null;
+  return { depth, labels, dw: d.w, dh: d.h };
+}
+/** Shared by live camera and footage: put one posed frame into the surfel map (and the optional raw mesh). */
+function integrateFrame(k, depth, pose, t, o = {}) {
+  const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
+  if (k.labels) engine.integrate_labeled(k.rgba, k.w, k.h, depth, k.labels, k.dw, k.dh, proj, pose, t);
+  else engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, pose, t);
+  if (state.show === 'mesh' || state.show === 'both' || o.mesh) {
+    const m = build_mesh(depth, k.dw, k.dh, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
+    renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, pose, t, o.fade ?? 1.0, o.keepAll ? { keepAll: true } : {});
+    m.free();
+  }
+}
+/** Flatten walls / floor / ceiling in the map; `up` = direction of gravity in world space. */
+function flattenMap(up, o = {}) {
+  const reach = o.flatten ?? +(params.get('flatten') || 0.2);
+  if (!(reach > 0)) return null;
+  const ul = Math.hypot(...up) || 1;
+  return engine.flatten(reach, up[0] / ul, up[1] / ul, up[2] / ul);
+}
+
 function liveCapture(t) {
   const vid = $('vid');
   if (live.busy || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
   live.busy = true; live.last = t;
   const fr = grabFrame();
-  const { rgba, w, h } = fr;
   const pose = sensorPose(fr.rotate);
-  const mdl = model;
-  mdl.run(rgba, w, h).then((d) => {
-    state.inferMs = mdl.lastMs;
-    const depth = new Float32Array(d.disp.length);
-    for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
-    const proj = perspective(vfov(w, h), w / h, 0.05, 100);
-    engine.integrate_metric(rgba, w, h, depth, d.w, d.h, proj, pose, t);
-    if (state.show === 'mesh' || state.show === 'both') {
-      const m = build_mesh(depth, d.w, d.h, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
-      renderer.mesh.add(m.verts(), m.indices(), rgba, w, h, pose, t, 1.0, {});
-      m.free();
+  perceive(fr).then((d) => {
+    const k = { rgba: fr.rgba, w: fr.w, h: fr.h, labels: d.labels, dw: d.dw, dh: d.dh };
+    integrateFrame(k, d.depth, pose, t);
+    live.upAcc ??= [0, 0, 0]; live.nFrames = (live.nFrames || 0) + 1;
+    for (let i = 0; i < 3; i++) live.upAcc[i] += pose[4 + i];
+    // same flatten step as the footage path, every few frames (gravity = the phone's up, averaged)
+    if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) {
+      const f = flattenMap(live.upAcc);
+      if (f) state.fuseInfo = `flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
     }
     state.dirty = true;
     if (engine.count() > 0 && $('status').textContent.startsWith('Waiting')) $('status').textContent = '';
@@ -487,13 +522,12 @@ async function runFootage(token) {
     await seek(bestT);
     const fr = grabFrame();
     if (!fr || !big) continue;
-    const d = await model.run(fr.rgba, fr.w, fr.h);
-    state.inferMs = model.lastMs;
-    const depth = new Float32Array(d.disp.length);
-    for (let k = 0; k < depth.length; k++) { const z = d.disp[k]; depth[k] = z > 0.1 && Number.isFinite(z) ? z : 0; }
+    const d = await perceive(fr);
+    const { depth, labels } = d;
+    d.w = d.dw; d.h = d.dh;
     rec ??= new Reconstruction(vfov(fr.w, fr.h));
     rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
-    kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, dw: d.w, dh: d.h });
+    kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h });
     $('status').textContent = `Reading the video: depth for frame ${i + 1}/${n}`;
     await tick();
   }
@@ -535,28 +569,20 @@ async function fuseScene(kfs, placed, o, alive) {
   state.fuseInfo = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
   for (const f of placed) {
     if (!use.has(f.i) || !alive()) continue;
-    const k = kfs[f.i], depth = k.depth.map((v) => v * f.scale);
-    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p = Float32Array.from(f.pose);
-    engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, p, f.i * 0.1);
-    if (o.mesh ?? (state.show === 'mesh' || state.show === 'both')) {
-      const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
-      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
-      m.free();
-    }
+    const k = kfs[f.i], depth = k.depth.map((v) => v * f.scale), p = Float32Array.from(f.pose);
+    integrateFrame(k, depth, p, f.i * 0.1, { mesh: o.mesh, keepAll: true, fade: 0 });
     state.trail.push([p[12], p[13], p[14]]);
     state.dirty = true; setCam(p);
     $('status').textContent = `Building the scene: frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
     await tick();
   }
   // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
-  const reach = o.flatten ?? +(params.get('flatten') || 0.2);
-  if (reach > 0 && alive()) {
+  if (alive()) {
     // gravity: the cameras' up directions, averaged (the phone is held upright most of the time)
     const up = [0, 0, 0];
     for (const p of placed) for (let k = 0; k < 3; k++) up[k] += p.pose[4 + k];
-    const ul = Math.hypot(...up) || 1;
-    const f = engine.flatten(reach, up[0] / ul, up[1] / ul, up[2] / ul);
-    state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
+    const f = flattenMap(up, o);
+    if (f) state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
     state.dirty = true;
   }
 }

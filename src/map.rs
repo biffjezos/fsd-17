@@ -98,6 +98,28 @@ struct Meta {
     upd: u32,
     /// Best sample quality merged in so far.
     q: f32,
+    /// Semantic class (ADE20K id, `NO_CLASS` = unknown) by Boyer-Moore majority vote over the frames that saw it.
+    cls: u8,
+    cls_n: u8,
+}
+
+/// Class of a surfel that no segmentation has labelled.
+pub const NO_CLASS: u8 = 255;
+
+impl Meta {
+    fn vote(&mut self, c: u8) {
+        if c == NO_CLASS {
+            return;
+        }
+        if self.cls == c {
+            self.cls_n = self.cls_n.saturating_add(1).min(20);
+        } else if self.cls_n == 0 {
+            self.cls = c;
+            self.cls_n = 1;
+        } else {
+            self.cls_n -= 1;
+        }
+    }
 }
 
 pub struct Frame<'a> {
@@ -111,6 +133,8 @@ pub struct Frame<'a> {
     pub proj: M4,
     pub cam_to_world: M4,
     pub time: f32,
+    /// Optional semantic class per depth pixel (dw×dh, ADE20K ids).
+    pub labels: Option<&'a [u8]>,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -251,6 +275,11 @@ impl SurfelMap {
     /// How often each surfel has been observed (running-average weight, capped).
     pub fn weights(&self) -> Vec<f32> {
         self.meta.iter().map(|m| m.w).collect()
+    }
+
+    /// Semantic class of every surfel (`NO_CLASS` where unlabelled).
+    pub fn classes(&self) -> Vec<u8> {
+        self.meta.iter().map(|m| m.cls).collect()
     }
 
     pub fn clear(&mut self) {
@@ -442,6 +471,9 @@ impl SurfelMap {
                     m.conf = (m.conf + 1.0).min(4.0);
                     m.last_seen = f.time;
                     m.upd = self.frame_no;
+                    if let Some(l) = f.labels {
+                        m.vote(l[idx]);
+                    }
                     st.fused += 1;
                 }
             }
@@ -508,6 +540,9 @@ impl SurfelMap {
                     m.q = nq;
                     m.conf = (m.conf + 1.0).min(4.0);
                     m.last_seen = f.time;
+                    if let Some(l) = f.labels {
+                        m.vote(l[idx]);
+                    }
                     st.fused += 1;
                 } else if self.meta.len() < self.cfg.max_surfels {
                     let i = self.meta.len() as u32;
@@ -523,6 +558,8 @@ impl SurfelMap {
                         rgb,
                         upd: 0,
                         q: qs,
+                        cls: f.labels.map_or(NO_CLASS, |l| l[idx]),
+                        cls_n: u8::from(f.labels.is_some_and(|l| l[idx] != NO_CLASS)),
                     });
                     st.added += 1;
                 }
@@ -556,6 +593,7 @@ mod tests {
             proj,
             cam_to_world: id,
             time: t,
+            labels: None,
         };
         let mut m = SurfelMap::new(Config::default());
         m.cfg.stride = 8;
@@ -604,6 +642,7 @@ mod tests {
                     proj,
                     cam_to_world: id,
                     time: k as f32,
+                    labels: None,
                 });
             }
             m.len()
@@ -642,6 +681,7 @@ mod tests {
                     proj,
                     cam_to_world: id,
                     time: k as f32,
+                    labels: None,
                 });
             }
             m.len()
@@ -681,6 +721,7 @@ mod tests {
                     proj,
                     cam_to_world: id,
                     time: k as f32,
+                    labels: None,
                 });
             }
             // the surfels on the optical axis

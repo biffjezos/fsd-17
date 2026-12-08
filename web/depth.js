@@ -2,7 +2,7 @@
 // Produces *relative* disparity; Rust aligns it to metric with WebXR samples.
 
 const ORT_VERSION = '1.31.1';
-const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
 const HF = 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/';
 // Metric (real metres) indoor variant. UNOFFICIAL ONNX conversion, unverified: override with ?metricModel=URL
 // or load your own .onnx file with the "Load model" button.

@@ -5,6 +5,7 @@
 //! offsets of the points whose normal follows it are clustered; every cluster collapses to its centre.
 
 use crate::layout::manhattan_axes;
+use crate::map::NO_CLASS;
 use crate::splat::{find_planes, normals};
 
 type V = [f64; 3];
@@ -34,6 +35,16 @@ const PLAIN_COLOUR: f64 = 35.0;
 /// Smallest area (m²) of a flat surface.
 const MIN_AREA: f64 = 0.5;
 
+/// ADE20K classes that are building structure: wall, building, floor, ceiling, windowpane, door, painting.
+fn structural_class(c: u8) -> bool {
+    matches!(c, 0 | 1 | 3 | 5 | 8 | 14 | 22)
+}
+
+/// Class of surfel `i`; `NO_CLASS` when no labels were given.
+fn class_of(cls: &[u8], i: usize) -> u8 {
+    cls.get(i).copied().unwrap_or(NO_CLASS)
+}
+
 /// Outcome of the wall test: `strict` = flatten it; `relaxed` = flatten it if it is the ceiling or the floor.
 struct Verdict {
     strict: bool,
@@ -44,6 +55,7 @@ fn judge_surface(
     pos: &[f32],
     col: &[u8],
     wt: &[f32],
+    cls: &[u8],
     axis: V,
     centre: f64,
     members: &[usize],
@@ -112,6 +124,32 @@ fn judge_surface(
         .sqrt();
     #[cfg(test)]
     eprintln!("   colour std {cstd:.1}");
+    // Semantic labels decide when most of the surface is labelled (ManhattanSDF / PlanarGS: planar priors
+    // only on wall-like regions): structure is flat whatever the depth noise, furniture and bedding never are.
+    let labelled = members
+        .iter()
+        .filter(|&&i| class_of(cls, i) != NO_CLASS)
+        .count();
+    if labelled * 10 >= members.len() * 3 {
+        let structural = members
+            .iter()
+            .filter(|&&i| structural_class(class_of(cls, i)))
+            .count() as f64
+            / labelled as f64;
+        if structural >= 0.6 {
+            let ok = area >= 0.3 && spread <= 0.15;
+            return Verdict {
+                strict: ok,
+                relaxed: ok,
+            };
+        }
+        if structural <= 0.3 {
+            return Verdict {
+                strict: false,
+                relaxed: false,
+            };
+        }
+    }
     Verdict {
         strict: area >= MIN_AREA
             && (spread <= VERY_FLAT
@@ -132,6 +170,7 @@ fn surfaces(
     nrm: &[f32],
     col: &[u8],
     wt: &[f32],
+    cls: &[u8],
     skip: &[bool],
     axis: V,
     reach: f64,
@@ -219,7 +258,7 @@ fn surfaces(
             }
         }
         if members.len() >= min_pts {
-            let v = judge_surface(pos, col, wt, axis, centre, &members);
+            let v = judge_surface(pos, col, wt, cls, axis, centre, &members);
             out.push((centre, members, v));
         }
     }
@@ -229,7 +268,14 @@ fn surfaces(
 /// Move points onto planes, in place. `reach` is how far (metres) from a plane's centre a point may
 /// lie and still be pulled onto it.
 /// `up` is the direction of gravity (opposite), used to find the floor and the ceiling.
-pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64, up: V) -> FlatStats {
+pub fn flatten(
+    pos: &mut [f32],
+    col: &[u8],
+    wt: &[f32],
+    cls: &[u8],
+    reach: f64,
+    up: V,
+) -> FlatStats {
     let n = pos.len() / 4;
     let mut st = FlatStats {
         points: n,
@@ -261,7 +307,7 @@ pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64, up: V) -> Fl
     let mut done = vec![false; n];
     let mut found: Vec<(V, f64)> = vec![];
     for axis in dirs {
-        let all = surfaces(pos, &nrm, col, wt, &done, axis, reach, min_pts);
+        let all = surfaces(pos, &nrm, col, wt, cls, &done, axis, reach, min_pts);
         let vertical = dot(axis, up).abs() > 0.85;
         let height = |c: f64| c * dot(axis, up).signum();
         let relaxed: Vec<usize> = (0..all.len()).filter(|&k| all[k].2.relaxed).collect();
@@ -297,7 +343,7 @@ pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64, up: V) -> Fl
     }
     // points whose normal was unreliable but that lie right on a found surface follow it as well
     for i in 0..n {
-        if done[i] {
+        if done[i] || (class_of(cls, i) != NO_CLASS && !structural_class(class_of(cls, i))) {
             continue;
         }
         let q = [
@@ -342,7 +388,7 @@ mod tests {
         }
         let wt = vec![3.0f32; pos.len() / 4];
         let col = vec![200u8; pos.len()];
-        let s = flatten(&mut pos, &col, &wt, 0.12, [0.0, 1.0, 0.0]);
+        let s = flatten(&mut pos, &col, &wt, &[], 0.12, [0.0, 1.0, 0.0]);
         eprintln!("{s:?}");
         assert!(s.surfaces >= 4, "{s:?}");
         let mut zs: Vec<f32> = (0..pos.len() / 4)
@@ -404,7 +450,7 @@ mod keeps_relief {
         }
         let before: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
         let wt = vec![3.0f32; pos.len() / 4];
-        let s = flatten(&mut pos, &col, &wt, 0.2, [0.0, 1.0, 0.0]);
+        let s = flatten(&mut pos, &col, &wt, &[], 0.2, [0.0, 1.0, 0.0]);
         let after: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
         let moved = before
             .iter()
@@ -421,6 +467,58 @@ mod keeps_relief {
         assert!(
             tight > 7000,
             "only {tight} of 8000 wall points are on the plane"
+        );
+    }
+
+    #[test]
+    fn labels_override_the_geometry_guess() {
+        let mut seed = 9u32;
+        let mut r = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        let (mut pos, mut col, mut cls) = (vec![], vec![], vec![]);
+        let mut add = |p: [f32; 3], c: [u8; 3], k: u8| {
+            pos.extend([p[0], p[1], p[2], 0.03]);
+            col.extend([c[0], c[1], c[2], 255]);
+            cls.push(k);
+        };
+        for _ in 0..6000 {
+            // a wall that is thick (+-6 cm) and has a loud pattern: geometry alone would keep it as relief
+            let c = if r() < 0.5 {
+                [30, 90, 200]
+            } else {
+                [230, 230, 240]
+            };
+            add([r() * 4.0, r() * 2.5, (r() - 0.5) * 0.12], c, 0);
+            add([(r() - 0.5) * 0.12, r() * 2.5, r() * 4.0], c, 0);
+            add([r() * 4.0, (r() - 0.5) * 0.12, r() * 4.0], c, 3);
+        }
+        // a perfectly smooth, plain mattress top that geometry alone would flatten
+        let bed: Vec<usize> = (18000..21000).collect();
+        for _ in 0..3000 {
+            add(
+                [1.0 + r() * 1.6, 0.5 + (r() - 0.5) * 0.01, 1.0 + r()],
+                [200, 200, 200],
+                7,
+            );
+        }
+        let before: Vec<f32> = bed.iter().map(|&i| pos[i * 4 + 1]).collect();
+        let wt = vec![3.0f32; pos.len() / 4];
+        flatten(&mut pos, &col, &wt, &cls, 0.2, [0.0, 1.0, 0.0]);
+        let moved = bed
+            .iter()
+            .zip(&before)
+            .filter(|(&i, b)| (pos[i * 4 + 1] - **b).abs() > 1e-4)
+            .count();
+        assert!(moved < 100, "{moved} of 3000 bed points were flattened");
+        let mut zs: Vec<f32> = (0..6000).map(|k| pos[(k * 3) * 4 + 2]).collect();
+        zs.sort_by(|a, b| a.total_cmp(b));
+        let med = zs[zs.len() / 2];
+        let tight = zs.iter().filter(|z| (**z - med).abs() < 0.005).count();
+        assert!(
+            tight > 5000,
+            "only {tight} of 6000 labelled wall points are flat"
         );
     }
 }
@@ -461,7 +559,7 @@ mod ceilings {
                 .collect(),
             table.iter().map(|&i| pos[i * 4 + 1]).collect(),
         );
-        flatten(&mut pos, &col, &wt, 0.2, [0.0, 1.0, 0.0]);
+        flatten(&mut pos, &col, &wt, &[], 0.2, [0.0, 1.0, 0.0]);
         let spread = |v: Vec<f32>| {
             let (lo, hi) = v
                 .iter()
@@ -519,7 +617,7 @@ mod dev {
             })
             .unwrap_or_else(|_| vec![3.0; pos.len() / 4]);
         let col = std::fs::read(format!("{dir}/map_col.u8")).unwrap();
-        let s = flatten(&mut pos, &col, &wt, reach, [0.0, 1.0, 0.0]);
+        let s = flatten(&mut pos, &col, &wt, &[], reach, [0.0, 1.0, 0.0]);
         eprintln!("{s:?} in {:?}", t.elapsed());
         let out: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(format!("{dir}/flat_pos.f32"), out).unwrap();

@@ -92,6 +92,7 @@ impl Engine {
             proj,
             pose,
             time,
+            None,
         );
     }
 
@@ -157,10 +158,12 @@ impl Engine {
     /// Returns [directions, surfaces, snapped points, points].
     pub fn flatten(&mut self, reach: f32, ux: f32, uy: f32, uz: f32) -> Vec<u32> {
         let wt = self.map.weights();
+        let cls = self.map.classes();
         let s = flatten::flatten(
             &mut self.map.pos,
             &self.map.col,
             &wt,
+            &cls,
             reach as f64,
             [ux as f64, uy as f64, uz as f64],
         );
@@ -170,6 +173,39 @@ impl Engine {
             s.snapped as u32,
             s.points as u32,
         ]
+    }
+    /// Like `integrate_metric`, with a semantic class (ADE20K id, 255 = unknown) for every depth pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrate_labeled(
+        &mut self,
+        rgba: &[u8],
+        cw: u32,
+        ch: u32,
+        depth: &[f32],
+        labels: &[u8],
+        dw: u32,
+        dh: u32,
+        proj: &[f32],
+        pose: &[f32],
+        time: f32,
+    ) {
+        let ok = labels.len() == (dw * dh) as usize;
+        self.integrate_inner(
+            rgba,
+            cw,
+            ch,
+            depth,
+            dw as usize,
+            dh as usize,
+            proj,
+            pose,
+            time,
+            ok.then_some(labels),
+        );
+    }
+    /// Semantic class of each surfel (255 = unknown).
+    pub fn classes(&self) -> Vec<u8> {
+        self.map.classes()
     }
     /// How often each surfel was observed.
     pub fn weights(&self) -> Vec<f32> {
@@ -201,6 +237,7 @@ impl Engine {
         proj: &[f32],
         pose: &[f32],
         time: f32,
+        labels: Option<&[u8]>,
     ) {
         let f = map::Frame {
             rgba,
@@ -212,6 +249,7 @@ impl Engine {
             proj: math::to_m4(proj),
             cam_to_world: math::to_m4(pose),
             time,
+            labels,
         };
         let st = self.map.integrate(&f);
         self.forgot[0] += st.carved;
