@@ -24,6 +24,26 @@ pub struct Obs {
     pub zb: f64,
 }
 
+/// Relative rotation measured by the phone's gyro between two frames that the features could not connect: `R_b^T R_a ≈ q`.
+pub struct RotObs {
+    pub a: usize,
+    pub b: usize,
+    pub q: R,
+}
+
+/// A 1° gyro error counts like about 8 px of reprojection error (f ≈ 450 px at the 640 px working size).
+const GYRO_W: f64 = 450.0;
+
+/// Rotation error (radians × GYRO_W): the skew part of `R_b^T R_a q^T`, exact enough for the small errors that matter.
+fn rot_residual(ra: &R, rb: &R, q: &R) -> V {
+    let m = mul(&mul(&transpose(rb), ra), &transpose(q));
+    [
+        0.5 * GYRO_W * (m[2][1] - m[1][2]),
+        0.5 * GYRO_W * (m[0][2] - m[2][0]),
+        0.5 * GYRO_W * (m[1][0] - m[0][1]),
+    ]
+}
+
 pub struct Cam {
     pub f: f64,
     pub cx: f64,
@@ -71,8 +91,12 @@ fn perturbed(p: &Pose, k: usize, h: f64) -> Pose {
 const PRIOR_POS: f64 = 40.0;
 const PRIOR_LS: f64 = 80.0;
 
-pub fn cost(poses: &[Pose], obs: &[Obs], c: &Cam, k: f64, start: &[Pose]) -> f64 {
+pub fn cost(poses: &[Pose], obs: &[Obs], rots: &[RotObs], c: &Cam, k: f64, start: &[Pose]) -> f64 {
     let mut s = 0.0;
+    for ro in rots {
+        let r = rot_residual(&poses[ro.a].r, &poses[ro.b].r, &ro.q);
+        s += dot(r, r);
+    }
     for (p, q) in poses.iter().zip(start) {
         s += (PRIOR_POS * norm(sub(p.p, q.p))).powi(2) + (PRIOR_LS * (p.ls - q.ls)).powi(2);
     }
@@ -135,6 +159,7 @@ pub fn edge_errors(poses: &[Pose], obs: &[Obs], c: &Cam, edges: usize) -> Vec<f6
 pub fn optimize(
     poses: &mut [Pose],
     obs: &[Obs],
+    rots: &[RotObs],
     c: &Cam,
     fixed: usize,
     max_iter: usize,
@@ -145,7 +170,7 @@ pub fn optimize(
     let col = |f: usize, k: usize| 7 * f + k;
     let mut lambda = 1e-3;
     let huber_k = 3.0;
-    let mut cur = cost(poses, obs, c, huber_k, &start);
+    let mut cur = cost(poses, obs, rots, c, huber_k, &start);
     let mut it = 0;
     while it < max_iter {
         it += 1;
@@ -188,6 +213,43 @@ pub fn optimize(
                 }
             }
         }
+        // gyro rotation between frames the features could not connect
+        for ro in rots {
+            let (pa, pb) = (&poses[ro.a], &poses[ro.b]);
+            let r0 = rot_residual(&pa.r, &pb.r, &ro.q);
+            let eps = 1e-6;
+            let mut jac = [[0.0f64; 3]; 6]; // 3 rotation parameters of a, then of b
+            for k in 0..3 {
+                let mut w = [0.0; 3];
+                w[k] = eps;
+                if ro.a != fixed {
+                    let r1 = rot_residual(&mul(&pa.r, &exp(w)), &pb.r, &ro.q);
+                    for d in 0..3 {
+                        jac[k][d] = (r1[d] - r0[d]) / eps;
+                    }
+                }
+                if ro.b != fixed {
+                    let r1 = rot_residual(&pa.r, &mul(&pb.r, &exp(w)), &ro.q);
+                    for d in 0..3 {
+                        jac[3 + k][d] = (r1[d] - r0[d]) / eps;
+                    }
+                }
+            }
+            let idx = |k: usize| {
+                if k < 3 {
+                    col(ro.a, k)
+                } else {
+                    col(ro.b, k - 3)
+                }
+            };
+            for ka in 0..6 {
+                g[idx(ka)] += (0..3).map(|d| jac[ka][d] * r0[d]).sum::<f64>();
+                for kb in 0..6 {
+                    h[idx(ka) * dim + idx(kb)] +=
+                        (0..3).map(|d| jac[ka][d] * jac[kb][d]).sum::<f64>();
+                }
+            }
+        }
         for (f, (p, q)) in poses.iter().zip(&start).enumerate() {
             for k in 0..3 {
                 let (i, w2) = (col(f, 3 + k), PRIOR_POS * PRIOR_POS);
@@ -227,7 +289,7 @@ pub fn optimize(
                 }
                 p.ls += b[col(f, 6)];
             }
-            let nc = cost(&trial, obs, c, huber_k, &start);
+            let nc = cost(&trial, obs, rots, c, huber_k, &start);
             if nc < cur {
                 let gain = cur - nc;
                 poses.copy_from_slice(&trial);

@@ -17,33 +17,39 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
    **bundle adjustment** per frame (rotation, position and depth scale) with reprojection and log-depth
    residuals. Frames that fit badly are dropped and named in the status line;
 3. of every three placed frames the best-fitting one is kept; its depth map is scaled, placed at its solved pose and
-   fused into one surfel map. Depth is merged along pixel rays; a point on the same ray as an existing one, with a similar colour but a different depth (up to 35 %), joins it, and the better-observed one wins (`?layer=`, 0 = off), so a wall is one layer;
+   fused into one surfel map. Depth is merged along pixel rays; a point on the same ray as an existing one, with a similar colour but a different depth (up to 35 %), joins it, and the better-observed one wins (developer override `p:layer`, 0 = off), so a wall is one layer;
 4. **flatten** (`src/flatten.rs`): points on one wall / floor / ceiling that have slightly different depths are moved
-   onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, `?flatten=` metres, 0 = off). Only
+   onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, developer override `p:flatten` in metres, 0 = off). Only
    clusters that look like a wall / floor / ceiling are flattened: large (≥ 0.5 m²), thin (spread of repeatedly seen points ≤ 3.5 cm,
    or ≤ 5–10 cm when plain-coloured and large). Anything with relief and pattern (bed, blanket, furniture) keeps its detail.
 
-**Start camera** (live). The phone's gyro gives the rotation, the position is fixed, so the scene fills in as
-you turn on the spot. Depth runs about every 0.3 s. It does not track walking.
+**Start camera** (live). Live is footage that is still growing: the capture only queues sharp frames, a worker gives each
+one a depth map and a segmentation at the device's speed, and every 8 keyframes all of them are solved again (global poses +
+fusion) and the scene is rebuilt; Stop drains the queue and runs one final solve from scratch. The gyro is used for gravity
+(and for the camera marker before the first solve), the positions come from the same SfM as for footage, so walking is tracked
+as far as the features connect. Old and far data expires (see *Limits*); the feed can be saved with "Save camera video".
 
 ## Views (☰ → Show)
-`planes` (default: every flat surface is one textured rectangle, points that are on no plane stay points) · `both` points + textured keyframe meshes · `mesh` · `points` · `splats` (flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane).
-Drag = orbit, pinch = zoom, two-finger drag = move, ◎/▣ = centre on the camera or the whole scene.
+`scene` (default: every flat wall / floor / ceiling is one grid-aligned textured rectangle, repainted from the real frames, plus
+textured boxes for objects; no loose points) · `splats` (flat cells of 5 cm, holes closed) · `points` (the raw coloured surfels).
+Texture on/off, Cam chase / top / orbit. Drag = orbit, pinch = zoom, two-finger drag (desktop: right button or shift + drag) =
+move, ◎/▣ = centre on the camera or the whole scene.
 
-## Menu
-Load footage · Cam (chase/top/orbit) · Show · Env (indoor/outdoor depth model) · Fov (long-side field of
-view of the camera, default 67°) · Orient · Points −/+ · Clear · Save / Load / Reset model.
-The stats line shows the **build id** (commit) so you can tell which version you are looking at.
+## Menu (all settings are buttons; there are no URL parameters)
+Source (camera | file) + Start/Stop · Cam · Show · Texture · Objects (plain | SAM) · Refine · Env (indoor/outdoor depth model) ·
+Depth detail (140 / 196 / 266) · Compute (auto speed test | GPU | CPU) · Fov (auto | fixed) · Orient · Points −/+ · Clear ·
+Save camera video · Save / Load / Reset model. Every value is kept in localStorage; `params.get(name)` in `web/main.js` reads
+only an optional developer override stored under `p:<name>` (never the URL). The stats line shows the build id (commit).
 
 ## Layout
 | File | Role |
 |---|---|
 | `src/sfm/` | `orb.rs` features + matching · `geom.rs` Sim3/rotation maths · `ba.rs` bundle adjustment · `mod.rs` pipeline |
 | `src/map.rs` | surfel map (SoA `pos`, `col` shared zero-copy with JS), multi-level voxels, pruning |
-| `src/splat.rs`, `src/layout.rs` | normals, plane finding, planar splats · Manhattan axes |
+| `src/splat.rs`, `src/layout.rs` | normals, plane finding, planar splats, plane textures from real frames · Manhattan axes |
 | `src/flatten.rs` | snap points of one surface onto one plane |
-| `src/mesh.rs`, `src/math.rs` | depth map → textured mesh · projection helpers |
-| `src/lib.rs` | wasm-bindgen API: `Engine`, `Reconstruction`, `build_mesh` |
+| `src/boxes.rs`, `src/math.rs` | object boxes from labelled voxels · projection helpers |
+| `src/lib.rs` | wasm-bindgen API: `Engine`, `Reconstruction`, `Scanner` |
 | `web/main.js` | app wiring: camera / footage / UI · `depth.js` + `depth-worker.js` depth model · `renderer.js` |
 | `docs/PIPELINE.md` | what the steps are and what is still open |
 
@@ -57,20 +63,21 @@ cd web && python3 -m http.server 8000
 ```
 Real-video dev harness: `SFM_DUMP=dir cargo test --release real_dump -- --ignored --nocapture`.
 
-## URL parameters (all optional)
-`show`, `env`, `fov`, `orient` · `frames` (keyframes, 90) · `featWidth` (feature image width, 640) · `stride` (depth
-sampling, 3) · `interval` (live seconds between depth frames) · `max_age`, `max_radius`, `max_depth`, `max_surfels`,
-`base_voxel`, `levels`, `edge_thresh`, `carve_margin`, `weight_cap` (surfel map) · `metricModel` (own ONNX URL) ·
-`threads=1` (cross-origin isolation for multi-threaded CPU).
+## Developer harness
+`node tools/render_footage.mjs <video.mp4> <outDir> [--ort <onnxruntime-web dist>]` drives the real app headlessly (depth,
+segmentation, SfM, fusion), writes screenshots of every view plus `stats.json`, and exits non-zero when fewer than
+`--min-placed` frames get a pose. Use it on a real clip before pushing changes to the pipeline.
 
 ## Models
 Metric Depth Anything V2 Small (indoor / outdoor), re-exported at fixed input sizes
-(`web/models`, `tools/export_metric_onnx.py`, `tools/postprocess_onnx.py`; 49 MB each, fp16 weights).
+(`web/models`, `tools/export_metric_onnx.py`, `tools/postprocess_onnx.py`; 49 MB each, fp16 weights); SegFormer-B0 ADE20K
+(int8) for wall / floor / object labels; optional MobileSAM for object outlines.
 
 ## Hosting
 Push to `main`; `.github/workflows/pages.yml` deploys `web/`. One-time: repo Settings → Pages → Source: GitHub Actions.
 
 ## Limits
 Monocular depth is noisy at edges and its scale drifts between frames (the bundle adjustment estimates one scale
-per frame). Fast, blurry or low-overlap stretches of a video cannot be connected and are left out.
-Walking in the live mode is not tracked. iPhone is out of scope. MIT licence.
+per frame). Fast, blurry, low-overlap or plain-wall stretches of a video cannot be connected and are left out (the solve log says
+why). Live mode keeps a bounded window: surfels not seen for a while or far from the camera expire, and the number of
+kept pictures follows the device's memory. iPhone is out of scope. MIT licence.

@@ -275,8 +275,6 @@ export class SplatRenderer {
     this.showGauss = false;
     this.g = null;               // CPU copies for depth sorting: { pos, nrm, col, n }
     this.gSortedView = null; this.gSortAt = 0;
-    this.mesh = null;            // MeshRenderer, set by the app
-    this.showMesh = false;
     this.showPoints = true;
     this.flat = false;           // geometry only (one colour) instead of the texture
   }
@@ -373,7 +371,6 @@ export class SplatRenderer {
     gl.bindVertexArray(this.lineVao);
     gl.drawArrays(gl.LINES, 0, this.lineCount);
 
-    if (this.mesh && this.showMesh) this.mesh.draw(view, proj);
     if (this.planes && this.showPlanes) this.planes.draw(view, proj);
 
     if (this.showGauss && this.g && this.g.n > 0) {

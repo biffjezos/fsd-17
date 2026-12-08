@@ -84,3 +84,30 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
 - BUG FIXED: `renderer.planes` (a MeshRenderer) held only 64 quads; the scene view needs surfaces + 5 faces per box (≥ 90), so the surfaces were silently dropped and only boxes showed. Now 1024. Check the scene view from above after any change to it. Open: the floor still renders dark/missing in the hotel scene.
 - Background lightened to [0.22,0.26,0.33] so dark floors (hotel: near-black wood, 99 % dark texels) are visible against it.
 - DIAGNOSIS of the owner's clip (360×640 portrait, 25 fps, 31 s, white plain walls + curtains + pale wood; 17–30 of 59 frames connect): the camera solve log now says why (`sim3 rejected: … few matches / no model / few inliers / low ratio` and `adjacent pairs failed [i:matches/inliers]`). Frame selection is fine (only 26 of 313 sampled frames have too few ORB features; consecutive 0.1 s frames share ~59 % of features). The failures are adjacent keyframes with only 22–50 ORB matches of which 4–17 are geometrically consistent (< 14 needed): plain walls give unreliable ORB matches. Relaxing the thresholds (≥ 9 inliers, ≥ 30 %, ≥ 10 matches) did not connect more frames, so it was reverted. Real fixes: learned features/matcher (SuperPoint + LightGlue ONNX) or gyro rotation priors; not done.
+
+## Session of 8 Dec 2026: review fixes + first real clip through the whole app
+- Reviewed `main`, fixed the findings: dead mesh code removed (`mesh.rs`, `build_mesh`), README rewritten to match this file (no URL params, scene/splats/points,
+  live = growing footage), `web/geometry.js` (matrix helpers, `gravityUp`, `alignToGravity`) and `web/sensors.js` split out of `main.js` with `node --test web/geometry.test.mjs`
+  (also in CI; one test fails if `main.js` ever reads the URL). The rest of `main.js` is still one file (~900 lines): memory budget, live capture and the
+  footage pipeline share too much state to move without a bigger refactor.
+- **Headless end-to-end harness**: `node tools/render_footage.mjs <video> <outDir> [--ort <onnxruntime-web dist>] [--dump <dir>]` runs the real app in Playwright
+  Chromium (CPU wasm depth, ONNX Runtime served from a local `npm pack onnxruntime-web@1.31.1` instead of jsDelivr), writes screenshots + `stats.json`, and with `--dump`
+  writes the keyframes in the `SFM_DUMP` format so the solver can be iterated in seconds: `SWEEP=1 SFM_DUMP=dir cargo test --release real_dump -- --ignored --nocapture`
+  prints placed frames per FOV 50-130°. Headless Chromium cannot decode HEVC: transcode phone clips to H.264 first.
+- **First real clip**: SLAM3R-V2 demo `walkthrough.MOV` (HF dataset `SLAM3R/SLAM3R-V2_Demo`, handheld, 1080p, building lobby → stairs → outside), first 30 s at 640×360/15 fps.
+  Baseline (code of the previous session): 89 keyframes, FOV locked at **52.9°**, best intermediate solve 19/85 placed, **final solve 2/89** (the 19-frame scene was kept).
+  After: FOV 97.9°, **final 37/89 placed**, scene spans the lobby with floor, walls and the camera trail. Still rough: smeared slabs on the stairs, many fast stretches unconnected.
+- Causes found with the dump: (1) the first FOV search ran on a 5-frame solve and then only ±3 % refinement, so a wrong value stuck. Now the coarse search (50-125°) repeats when
+  the frames have doubled with <60 % placed, and at the final solve; `Reconstruction.estimate_fov` uses only the first 30 frames (it is a full solve per candidate and blocks the page).
+  (2) The frame quarantine (`QUARANTINE_PX`) was 5 px but real footage with monocular depth averages 4-5 px, so half of the good frames were dropped: 8 px places 23 → 42/89 at 100°.
+  Tried and NOT helpful on this clip (do not retry): looser inlier ratio/count (0.15/18), larger reprojection threshold (8-12 px), 3000 RANSAC iterations, 2500 features (unstable).
+  (3) `Sfm.rej` / `adj_fail` were never reset, so the status line grew with every solve; reset at the start of `solve`.
+- **Expiry** (`src/expiry.rs`, `web/main.js` `expireOld`): live sessions forget keyframes older than 10 min, farther than 30 m from the newest camera, or beyond 75 % of `MAX_QUEUE`
+  (oldest first); `Reconstruction.expire_mask` + `retain` drop them from the SfM and the scene is rebuilt without them (developer overrides `p:maxAge`, `p:maxRadius`, `p:maxFrames`).
+  Footage keeps every frame. Unit-tested in Rust; the live path in the browser is NOT tested (no camera in the harness).
+- **Gyro bridge** (`Sfm::gyro_edge`, `ba::RotObs`, `Reconstruction.set_gyro`): live keyframes carry the phone's orientation; adjacent keyframes that the features cannot connect get a rotation-only
+  edge (translation held at zero, used by the spanning tree only after every feature edge, and by the BA as a soft rotation constraint, 1° ≈ 8 px). Synthetic test: a featureless gap that
+  splits the solve (without gyro) is bridged with the gyro (all 24 frames, rotation < 3°). NOT verified with a real phone, and footage files have no gyro, so the lobby render does not use it.
+- Open (from this clip): ~50 of 89 keyframes still unconnected. ORB matching on glass, railings and blur; next real fixes are learned features/matcher, a denser keyframe cap than 90 for fast
+  walks, or the depth network at a non-square input (depth is 196×196 for a 16:9 frame).
+

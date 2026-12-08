@@ -6,11 +6,11 @@
 //! and `layout` turn into flat splats and the room's axes.
 
 pub mod boxes;
+pub mod expiry;
 pub mod flatten;
 pub mod layout;
 pub mod map;
 pub mod math;
-pub mod mesh;
 pub mod sfm;
 pub mod splat;
 
@@ -598,49 +598,6 @@ pub fn preprocess(rgba: &[u8], w: usize, h: usize, mw: usize, mh: usize) -> Vec<
     out
 }
 
-/// Triangle mesh of one depth map (textured by that frame's camera image).
-#[wasm_bindgen]
-pub struct MeshData {
-    m: mesh::Mesh,
-}
-
-#[wasm_bindgen]
-impl MeshData {
-    /// x, y, z, u, v per vertex.
-    pub fn verts(&self) -> Vec<f32> {
-        self.m.verts.clone()
-    }
-    pub fn indices(&self) -> Vec<u32> {
-        self.m.idx.clone()
-    }
-}
-
-#[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
-pub fn build_mesh(
-    depth: &[f32],
-    dw: u32,
-    dh: u32,
-    proj: &[f32],
-    pose: &[f32],
-    stride: u32,
-    max_depth: f32,
-    max_ratio: f32,
-) -> MeshData {
-    MeshData {
-        m: mesh::build(
-            depth,
-            dw as usize,
-            dh as usize,
-            &math::to_m4(proj),
-            &math::to_m4(pose),
-            stride as usize,
-            max_depth,
-            max_ratio,
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +611,9 @@ mod tests {
         assert!((u - 0.3).abs() < 1e-5 && (v - 0.8).abs() < 1e-5 && (d - 4.0).abs() < 1e-4);
     }
 }
+
+/// Frames used by the field-of-view search (see `Reconstruction::estimate_fov`).
+const FOV_SEARCH_FRAMES: usize = 30;
 
 /// Offline reconstruction of a whole video: add keyframes (image + depth), `solve`, read the poses.
 #[wasm_bindgen]
@@ -673,6 +633,21 @@ impl Reconstruction {
     /// The camera's field of view is not known for a video or a phone: try each candidate (vertical, radians), solve, and keep the
     /// one that places the most frames with the smallest reprojection error. Returns the chosen vertical fov (left set).
     pub fn estimate_fov(&mut self, cands: Vec<f64>) -> f64 {
+        // Every candidate is a full solve, and the field of view is a property of the camera: the first block of contiguous
+        // frames is enough (keeps the overlap between neighbours, and keeps the page responsive on long sessions).
+        let rest = self
+            .s
+            .frames
+            .split_off(self.s.frames.len().min(FOV_SEARCH_FRAMES));
+        let r = self.estimate_fov_on_held_frames(cands);
+        self.s.frames.extend(rest);
+        self.s.poses.clear();
+        self.s.edges.clear();
+        self.s.err.clear();
+        r
+    }
+
+    fn estimate_fov_on_held_frames(&mut self, cands: Vec<f64>) -> f64 {
         let mut best = (f64::MIN, self.s.fov_y);
         for fov in cands {
             self.s.fov_y = fov;
@@ -742,6 +717,53 @@ impl Reconstruction {
     /// Mean reprojection error of frame `i` in pixels (at 640 px height): lower is more trustworthy.
     pub fn error(&self, i: u32) -> f32 {
         self.s.err.get(i as usize).copied().unwrap_or(0.0) as f32
+    }
+
+    /// The phone's gyro orientation of frame `i` (camera-to-world, 16 floats, app convention). Used only to bridge adjacent
+    /// frames whose features do not connect (rotation only).
+    pub fn set_gyro(&mut self, i: u32, m: &[f32]) {
+        if m.len() < 16 || i as usize >= self.s.frames.len() {
+            return;
+        }
+        // app convention (y up, looks −z) → CV (y down, looks +z): flip y and z on both sides
+        let f = [1.0, -1.0, -1.0];
+        let mut r = [[0.0f64; 3]; 3];
+        for (row, rr) in r.iter_mut().enumerate() {
+            for (c, v) in rr.iter_mut().enumerate() {
+                *v = f[row] * f[c] * m[4 * c + row] as f64;
+            }
+        }
+        self.s.frames[i as usize].gyro = Some(r);
+    }
+
+    /// Which frames to forget (1 = keep): too old (`max_age` s before the newest), too far (`max_radius` m from the newest placed
+    /// camera, using the poses of the last solve) or beyond `max_frames` (oldest first). `times` = capture time of every frame.
+    pub fn expire_mask(
+        &self,
+        times: &[f64],
+        max_age: f64,
+        max_radius: f64,
+        max_frames: u32,
+    ) -> Vec<u8> {
+        let pos: Vec<Option<[f64; 3]>> = (0..self.s.frames.len())
+            .map(|i| self.s.poses.get(i).and_then(|p| p.as_ref()).map(|p| p.p))
+            .collect();
+        let lim = expiry::Limits {
+            max_age,
+            max_radius,
+            max_frames: max_frames as usize,
+        };
+        expiry::keep_mask(&pos, times, &lim)
+            .into_iter()
+            .map(u8::from)
+            .collect()
+    }
+
+    /// Forget the frames whose mask entry is 0 (poses are invalid until the next `solve`). Returns the frames left.
+    pub fn retain(&mut self, keep: &[u8]) -> u32 {
+        self.s
+            .retain(&keep.iter().map(|k| *k != 0).collect::<Vec<_>>());
+        self.s.frames.len() as u32
     }
 
     /// Factor that turns frame `i`'s depth map into metres in the solved scene.

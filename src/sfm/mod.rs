@@ -9,7 +9,7 @@ pub mod ba;
 pub mod geom;
 pub mod orb;
 
-use ba::{Cam, Obs, Pose};
+use ba::{Cam, Obs, Pose, RotObs};
 use geom::*;
 
 /// One keyframe: only keypoints with a valid depth are kept.
@@ -20,6 +20,9 @@ pub struct Frame {
     pub desc: Vec<[u64; 4]>,
     /// depth (z) at each keypoint
     pub z: Vec<f32>,
+    /// The phone's gyro orientation (camera-to-world, CV convention, gravity frame) when the frame was taken, if there is one.
+    /// Only the rotation between frames is used, and only where the features cannot connect them.
+    pub gyro: Option<R>,
 }
 
 impl Frame {
@@ -40,6 +43,7 @@ impl Frame {
             xy: vec![],
             desc: vec![],
             z: vec![],
+            gyro: None,
         };
         for (p, d) in f.xy.iter().zip(&f.desc) {
             let (dx, dy) = (
@@ -65,6 +69,11 @@ impl Frame {
         ]
     }
 }
+
+/// A placed frame whose own matches still disagree by more than this (pixels at 640 px image height) after the bundle
+/// adjustment is not trusted and is left out. Real footage with monocular depth sits at 4-5 px on average, so the old 5 px dropped
+/// half of the frames that were fine (lobby clip, 100°: 23 → 42 of 89 placed); `fuse` still prefers the best-fitting frames.
+const QUARANTINE_PX: f64 = 8.0;
 
 pub struct Edge {
     pub i: usize,
@@ -130,6 +139,23 @@ impl Sfm {
                 .push(format!("{}:{}/{}", i, self.last.0, self.last.1));
         }
         r
+    }
+
+    /// Two frames the features could not connect, but the gyro knows how the camera turned between them: a rotation-only edge
+    /// without observations (`inliers` empty), translation unknown (held at zero). It only bridges a gap: the spanning tree uses
+    /// it after every feature edge, and the bundle adjustment keeps the rotation near it (`ba::RotObs`).
+    fn gyro_edge(&self, i: usize, j: usize) -> Option<Edge> {
+        let (gi, gj) = (self.frames[i].gyro?, self.frames[j].gyro?);
+        Some(Edge {
+            i,
+            j,
+            sim: Sim3 {
+                s: 1.0,
+                r: mul(&transpose(&gj), &gi), // R_i = R_j Q
+                t: [0.0; 3],
+            },
+            inliers: vec![],
+        })
     }
 
     /// Fallback for (nearly) pure rotation or poor depth: unit bearings only, rotation by RANSAC.
@@ -338,6 +364,9 @@ impl Sfm {
         let n = self.frames.len();
         self.edges.clear();
         self.poses = vec![None; n];
+        // the counters describe this solve only (they used to pile up over the field-of-view search and every later solve)
+        self.rej = [0; 4];
+        self.adj_fail.clear();
         if n < 2 {
             return 0;
         }
@@ -350,13 +379,24 @@ impl Sfm {
         }
         let loops = self.loop_candidates(window, 4, 0.1);
         let n_seq = pairs.len();
+        let mut gyro_bridges = 0;
         pairs.extend(loops);
         for (i, j) in pairs.iter().copied() {
             if let Some(e) = self.verify(i, j) {
                 self.edges.push(e);
+            } else if j == i + 1 {
+                if let Some(e) = self.gyro_edge(i, j) {
+                    self.edges.push(e);
+                    gyro_bridges += 1;
+                }
             }
         }
         let loop_edges = self.edges.iter().filter(|e| e.j - e.i > window).count();
+        let gyro_note = if gyro_bridges > 0 {
+            format!("; {gyro_bridges} gaps bridged by the gyro")
+        } else {
+            String::new()
+        };
         self.log = format!(
             "{n} frames, {} pairs tried ({} sequential), {} verified ({} loop); sim3 rejected: {} few matches, {} no model, {} few inliers, {} low ratio",
             pairs.len(),
@@ -368,6 +408,7 @@ impl Sfm {
             self.rej[2],
             self.rej[3]
         );
+        self.log += &gyro_note;
         if !self.adj_fail.is_empty() {
             self.log += &format!(
                 "; adjacent pairs failed [i:matches/inliers] {}",
@@ -395,11 +436,11 @@ impl Sfm {
             });
             loop {
                 let mut best: Option<(usize, bool)> = None; // edge index, is j the registered end?
-                let mut score = 0;
+                let mut score: i64 = -1; // a gyro edge (no inliers) scores 0: it only extends the tree where no feature edge can
                 for (k, e) in self.edges.iter().enumerate() {
                     let (ha, hb) = (self.poses[e.i].is_some(), self.poses[e.j].is_some());
-                    if ha != hb && e.inliers.len() > score {
-                        score = e.inliers.len();
+                    if ha != hb && e.inliers.len() as i64 > score {
+                        score = e.inliers.len() as i64;
                         best = Some((k, hb));
                     }
                 }
@@ -475,8 +516,20 @@ impl Sfm {
             let cam = self.cam(&self.frames[reg[0]]);
             let mut poses: Vec<Pose> = reg.iter().map(|&i| self.poses[i].unwrap()).collect();
             let fixed = local[root];
-            let before = ba::cost(&poses, &obs, &cam, 3.0, &poses);
-            let (after, it) = ba::optimize(&mut poses, &obs, &cam, fixed, 30);
+            let rots: Vec<RotObs> = self
+                .edges
+                .iter()
+                .filter(|e| {
+                    e.inliers.is_empty() && local[e.i] != usize::MAX && local[e.j] != usize::MAX
+                })
+                .map(|e| RotObs {
+                    a: local[e.i],
+                    b: local[e.j],
+                    q: e.sim.r,
+                })
+                .collect();
+            let before = ba::cost(&poses, &obs, &rots, &cam, 3.0, &poses);
+            let (after, it) = ba::optimize(&mut poses, &obs, &rots, &cam, fixed, 30);
             self.log += &format!(
                 "; {} registered, {} observations, cost {:.0} → {:.0} in {} iterations",
                 reg.len(),
@@ -495,7 +548,12 @@ impl Sfm {
             sorted.sort_by(|a, b| a.total_cmp(b));
             let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
             let limit_e = (2.5 * median).max(3.0 * self.frames[reg[0]].h as f64 / 640.0);
-            let keep: Vec<bool> = ee.iter().map(|e| *e <= limit_e).collect();
+            // (a gyro edge has no observations to disagree with)
+            let keep: Vec<bool> = ee
+                .iter()
+                .zip(&self.edges)
+                .map(|(e, edge)| edge.inliers.is_empty() || *e <= limit_e)
+                .collect();
             let dropped_edges = keep.iter().filter(|k| !**k).count();
             if dropped_edges > 0 && round < 2 && self.edges.len() - dropped_edges >= 2 {
                 self.log += &format!("; dropped {dropped_edges} inconsistent match sets");
@@ -512,7 +570,7 @@ impl Sfm {
 
         // quarantine: a frame whose own matches still disagree by several pixels is not trusted
         let errs = ba::frame_errors(&poses, &obs, &cam);
-        let limit = 5.0 * self.frames[reg[0]].h as f64 / 640.0;
+        let limit = QUARANTINE_PX * self.frames[reg[0]].h as f64 / 640.0;
         self.err = vec![0.0; self.frames.len()];
         for (k, &i) in reg.iter().enumerate() {
             self.err[i] = errs[k] * 640.0 / self.frames[i].h as f64;
@@ -532,6 +590,19 @@ impl Sfm {
             );
         }
         reg.len() - dropped.len()
+    }
+
+    /// Forget the frames whose `keep` entry is false. Edges and poses refer to frame numbers, so they are cleared; the next
+    /// `solve` matches the remaining frames again.
+    pub fn retain(&mut self, keep: &[bool]) {
+        let mut i = 0;
+        self.frames.retain(|_| {
+            i += 1;
+            keep.get(i - 1).copied().unwrap_or(true)
+        });
+        self.edges.clear();
+        self.poses = vec![None; self.frames.len()];
+        self.err = vec![0.0; self.frames.len()];
     }
 
     /// World pose of frame `i` in the app's convention (camera-to-world, x right, y up, looking down −z),
@@ -559,8 +630,9 @@ mod tests {
 
     /// Synthetic room, cameras on an orbit that comes back to the start; depth with a different
     /// scale error per frame; descriptors are shared per 3D point (as real matches would be).
-    #[test]
-    fn recovers_a_loop_of_cameras_with_scale_errors_in_the_depth() {
+    /// `gap`: from this frame on the descriptors are a different set, so nothing matches across the gap (a blurry stretch);
+    /// `gyro`: every frame also gets its true orientation (what the phone's gyro would say).
+    fn synthetic_room(gap: Option<usize>, gyro: bool) -> (Sfm, Vec<(R, V)>) {
         let mut seed = 99u64;
         let mut rnd = move || {
             seed ^= seed << 13;
@@ -591,6 +663,10 @@ mod tests {
                 ]
             })
             .collect();
+        let descs2: Vec<[u64; 4]> = descs
+            .iter()
+            .map(|d| [!d[0], d[1] ^ 0xdead_beef, d[2] ^ 0xfeed, d[3] ^ 0xface_cafe])
+            .collect();
         let (w, h) = (480usize, 640usize);
         let fov = 1.15f64;
         let f = 0.5 * h as f64 / (0.5 * fov).tan();
@@ -610,6 +686,7 @@ mod tests {
                 xy: vec![],
                 desc: vec![],
                 z: vec![],
+                gyro: gyro.then_some(r),
             };
             for (pi, p) in pts.iter().enumerate() {
                 let c = apply_t(&r, sub(*p, pos)); // camera coords (z forward)
@@ -627,26 +704,41 @@ mod tests {
                     (u + (rnd() - 0.5) * 0.8) as f32,
                     (v + (rnd() - 0.5) * 0.8) as f32,
                 ]);
-                let mut d = descs[pi];
+                let mut d = if gap.is_some_and(|g| k >= g) {
+                    descs2[pi]
+                } else {
+                    descs[pi]
+                };
                 d[0] ^= 1 << ((rnd() * 60.0) as u32); // a little descriptor noise
                 fr.desc.push(d);
                 fr.z.push((c[2] / sc * (1.0 + (rnd() - 0.5) * 0.06)) as f32);
             }
             sfm.frames.push(fr);
         }
+        (sfm, truth)
+    }
+
+    /// Worst rotation error (degrees) of the placed frames relative to frame 0, against the truth (gauge-free).
+    fn worst_rotation_error(sfm: &Sfm, truth: &[(R, V)]) -> f64 {
+        let cvr = |i: usize| sfm.poses[i].unwrap().r; // camera→world in the CV convention
+        (0..truth.len())
+            .filter(|&i| sfm.poses[i].is_some())
+            .map(|i| {
+                let est = mul(&transpose(&cvr(0)), &cvr(i)); // frame i relative to frame 0
+                let tru = mul(&transpose(&truth[0].0), &truth[i].0);
+                angle(&mul(&transpose(&est), &tru)).to_degrees()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn recovers_a_loop_of_cameras_with_scale_errors_in_the_depth() {
+        let (mut sfm, truth) = synthetic_room(None, false);
+        let n = truth.len();
         let reg = sfm.solve();
         eprintln!("{}", sfm.log);
         assert_eq!(reg, n, "registered {reg}/{n}");
-        // compare relative rotations to the truth (gauge-free)
-        let mut worst: f64 = 0.0;
-        let cvr = |i: usize| sfm.poses[i].unwrap().r; // camera→world in the CV convention
-        for i in 0..n {
-            let est = mul(&transpose(&cvr(0)), &cvr(i)); // frame i relative to frame 0
-            let tru = mul(&transpose(&truth[0].0), &truth[i].0);
-            // truth R maps world→camera? we built c = Rᵀ (p - pos): so R is camera→world as well
-            let d = mul(&transpose(&est), &tru);
-            worst = worst.max(angle(&d).to_degrees());
-        }
+        let worst = worst_rotation_error(&sfm, &truth);
         assert!(worst < 1.5, "worst rotation error {worst}°");
         // positions: similarity-align estimate to truth, then check the residual
         let src: Vec<V> = (0..n).map(|i| sfm.poses[i].unwrap().p).collect();
@@ -656,6 +748,63 @@ mod tests {
             .map(|i| norm(sub(sim.apply(src[i]), dst[i])))
             .fold(0.0, f64::max);
         assert!(err < 0.08, "worst position error {err} m");
+    }
+
+    #[test]
+    fn a_featureless_gap_splits_the_solve_and_the_gyro_bridges_it() {
+        let n = 24;
+        // without the gyro only the component of the best connected frame is placed
+        let (mut plain, _) = synthetic_room(Some(12), false);
+        let reg_plain = plain.solve();
+        assert!(reg_plain < n, "expected a split, placed {reg_plain}/{n}");
+        // with the gyro the rotation carries across the gap and every frame is placed
+        let (mut sfm, truth) = synthetic_room(Some(12), true);
+        let reg = sfm.solve();
+        eprintln!("{}", sfm.log);
+        assert_eq!(reg, n, "placed {reg}/{n} (without gyro {reg_plain})");
+        assert!(sfm.log.contains("bridged by the gyro"));
+        let worst = worst_rotation_error(&sfm, &truth);
+        assert!(
+            worst < 3.0,
+            "worst rotation error {worst}° with the gyro bridge"
+        );
+        // translation across the gap is unknown (held), so positions are only roughly right: well inside the 0.5 m drift
+        let src: Vec<V> = (0..n).map(|i| sfm.poses[i].unwrap().p).collect();
+        let dst: Vec<V> = truth.iter().map(|t| t.1).collect();
+        let sim = umeyama(&src, &dst).unwrap();
+        let err = (0..n)
+            .map(|i| norm(sub(sim.apply(src[i]), dst[i])))
+            .fold(0.0, f64::max);
+        assert!(err < 0.6, "worst position error {err} m");
+    }
+
+    #[test]
+    fn the_gyro_changes_nothing_when_the_features_connect_everything() {
+        let (mut a, _) = synthetic_room(None, false);
+        let (mut b, truth) = synthetic_room(None, true);
+        assert_eq!((a.solve(), b.solve()), (24, 24));
+        assert!(!b.log.contains("bridged"), "{}", b.log);
+        assert!(worst_rotation_error(&b, &truth) < 1.5);
+    }
+
+    #[test]
+    fn retain_drops_frames_and_the_rest_solves_again() {
+        let mut s = Sfm::new(1.0);
+        for _ in 0..4 {
+            s.frames.push(Frame::from_image(
+                &[0u8; 64 * 64],
+                64,
+                64,
+                &[1.0; 16],
+                4,
+                4,
+                100,
+            ));
+        }
+        s.poses = vec![None; 4];
+        s.retain(&[false, true, true, false]);
+        assert_eq!((s.frames.len(), s.poses.len(), s.err.len()), (2, 2, 2));
+        assert_eq!(s.solve(), 0); // plain images: nothing to connect, but it must not panic
     }
 
     /// Dev harness: `SFM_DUMP=dir cargo test --release real_dump -- --ignored --nocapture`
@@ -693,9 +842,32 @@ mod tests {
                 .map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8)
                 .collect();
             sfm.frames.push(Frame::from_image(
-                &gray, v[0], v[1], &depth, v[2], v[3], 700,
+                &gray, v[0], v[1], &depth, v[2], v[3], 1200,
             ));
             i += 1;
+        }
+        // SWEEP=1: placed frames per field of view (vertical, degrees of the long side as in the app), to see what connects
+        if std::env::var("SWEEP").is_ok() {
+            let (w, h) = (v[0] as f64, v[1] as f64);
+            for deg in (50..=130).step_by(10) {
+                let long = (deg as f64).to_radians();
+                sfm.fov_y = if w >= h {
+                    2.0 * ((long / 2.0).tan() * h / w).atan()
+                } else {
+                    long
+                };
+                let reg = sfm.solve();
+                let errs: Vec<f64> = (0..sfm.frames.len())
+                    .filter(|&k| sfm.poses[k].is_some())
+                    .map(|k| sfm.err[k])
+                    .collect();
+                let mean = errs.iter().sum::<f64>() / errs.len().max(1) as f64;
+                eprintln!(
+                    "fov {deg:3}°: placed {reg:2}/{}  mean err {mean:.2} px  edges {}",
+                    sfm.frames.len(),
+                    sfm.edges.len()
+                );
+            }
         }
         let nf: Vec<usize> = sfm.frames.iter().map(|f| f.xy.len()).collect();
         eprintln!("{} frames, features per frame: {:?}", i, nf);

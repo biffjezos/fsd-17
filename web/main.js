@@ -4,6 +4,8 @@ import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
 import { SamModel } from './sam.js';
 import { SegModel } from './seg.js';
 import { pickKeyframes, OVERLAP } from './frames.js';
+import { IDENTITY, perspective, gravityUp, alignToGravity } from './geometry.js';
+import { sensor, startSensors, sensorPose as sensorPoseOf } from './sensors.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
 
 // ---------- setup ----------
@@ -255,7 +257,7 @@ async function ensureModel() {
 // ---------- camera / footage ----------
 // field of view along the image's LONG side (phone main cameras are roughly 65-70 degrees)
 const vfov = (w, h) => { const f = state.fov * Math.PI / 180; return w >= h ? 2 * Math.atan(Math.tan(f / 2) * h / w) : f; };
-const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const sensorPose = (rotated) => sensorPoseOf(rotated, !live.file);   // footage: the phone's own gyro says nothing about the recording
 const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
 window.birdseye = { state, live, engine, renderer, drone, wasmMB: () => wasm.memory.buffer.byteLength / 1048576, mem: () => ({ appMB: Math.round(appMemoryMB()), budgetMB: Math.round(BUDGET_MB), keepMB: Math.round(frameBudgetMB()) }) };   // for tests and the console
 window.birdseye.resplat = (cell, planes) => { state.cell = cell; state.planes = planes; gaussN = -1; gaussAt = 0; };
@@ -263,45 +265,6 @@ window.birdseye.dump = () => {
   const n = engine.count();
   return { w: Array.from(engine.weights()), pos: Array.from(new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4)), col: Array.from(new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4)) };
 };
-
-// ---- device orientation (gyro) -> camera rotation, so the scene persists as you turn on the spot ----
-// Position is assumed fixed (you turn on the spot); rotation comes from the phone's sensors.
-const sensor = { ok: false, a: 0, b: 0, g: 0, listening: false };
-function onOrient(e) {
-  if (e.alpha == null || e.beta == null || e.gamma == null) return;
-  sensor.ok = true; sensor.a = e.alpha; sensor.b = e.beta; sensor.g = e.gamma;
-}
-async function startSensors() {
-  if (sensor.listening) return;
-  try {
-    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-      await DeviceOrientationEvent.requestPermission();   // iOS: must be called from a tap
-    }
-  } catch { /* denied: the camera then stays fixed */ }
-  window.addEventListener('deviceorientation', onOrient);
-  sensor.listening = true;
-}
-const mul3 = (A, B) => A.map((_, i) => [0, 1, 2].map((j) => A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j]));
-const rotX = (t) => [[1, 0, 0], [0, Math.cos(t), -Math.sin(t)], [0, Math.sin(t), Math.cos(t)]];
-const rotY = (t) => [[Math.cos(t), 0, Math.sin(t)], [0, 1, 0], [-Math.sin(t), 0, Math.cos(t)]];
-const rotZ = (t) => [[Math.cos(t), -Math.sin(t), 0], [Math.sin(t), Math.cos(t), 0], [0, 0, 1]];
-/** Camera-to-world matrix (column-major, GL: y up, camera looks down -Z) from the phone's orientation. */
-function sensorPose(rotated) {
-  if (!sensor.ok || live.file) return IDENTITY;   // footage: the phone's own gyro says nothing about the recording
-  const d = Math.PI / 180;
-  const screenAngle = (screen.orientation ? screen.orientation.angle : window.orientation || 0) * d;
-  let R = mul3(mul3(rotZ(sensor.a * d), rotX(sensor.b * d)), rotY(sensor.g * d));   // device -> earth (E, N, U)
-  R = mul3(R, rotZ(-screenAngle));                                                    // screen rotation
-  if (rotated) R = mul3(R, rotZ(Math.PI / 2));                                        // frame rotated by the Orient setting
-  const W = [[1, 0, 0], [0, 0, 1], [0, -1, 0]];                                       // earth -> GL world
-  R = mul3(W, R);
-  return (Float32Array.from([R[0][0], R[1][0], R[2][0], 0, R[0][1], R[1][1], R[2][1], 0, R[0][2], R[1][2], R[2][2], 0, 0, 0, 0, 1]));
-}
-
-function perspective(fovy, aspect, near, far) {
-  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
-  return Float32Array.from([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
-}
 
 async function startLive(file) {
   stopLive();
@@ -437,48 +400,6 @@ function integrateFrame(k, depth, pose, t, o = {}) {
  * gravity frame; the solved pose gives the same camera in the scene frame, so up_scene = R_scene · (R_gravity^T · e_y).
  * Without sensors (a loaded video) the average of the cameras' own up directions is used.
  */
-function gravityUp(placed, kfs) {
-  const up = [0, 0, 0];
-  let n = 0;
-  for (const p of placed) {
-    const g = kfs[p.i]?.gyro;
-    if (!g) continue;
-    const v = [g[1], g[5], g[9]];                       // R_gravity^T · e_y = row 1 of R_gravity
-    for (let r = 0; r < 3; r++) up[r] += p.pose[r] * v[0] + p.pose[4 + r] * v[1] + p.pose[8 + r] * v[2];
-    n++;
-  }
-  if (n >= Math.max(2, placed.length / 2)) return up;
-  const avg = [0, 0, 0];
-  for (const p of placed) for (let k = 0; k < 3; k++) avg[k] += p.pose[4 + k];
-  return avg;
-}
-/**
- * The solved world is the first camera's frame: if the phone looked at the floor then, the whole scene is tilted.
- * Rotate all poses about the origin so that gravity points straight up (y), as the grid and the floor test expect.
- */
-function alignToGravity(placed, kfs, upIn) {
-  if (!placed.length) return;
-  const u = upIn || gravityUp(placed, kfs), l = Math.hypot(...u);
-  if (!(l > 1e-6)) return;
-  const up = u.map((v) => v / l);
-  const c = up[1];                                  // cos of the angle between up and +y
-  if (c > 0.999999) return;
-  // axis = up × y, Rodrigues: R = I + [k]x sin + [k]x² (1 - cos)
-  let k = [-up[2], 0, up[0]];                        // up × (0,1,0)
-  const s = Math.hypot(...k);
-  if (s < 1e-9) k = [1, 0, 0]; else k = k.map((v) => v / s);
-  const sn = Math.sqrt(Math.max(0, 1 - c * c));
-  const K = [[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]];
-  const R = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? 1 : 0) + K[i][j] * sn + K[i][0] * K[0][j] * (1 - c) + K[i][1] * K[1][j] * (1 - c) + K[i][2] * K[2][j] * (1 - c)));
-  for (const p of placed) {
-    const m = p.pose, out = Float32Array.from(m);
-    for (let col = 0; col < 4; col++) {
-      const v = col < 3 ? [m[4 * col], m[4 * col + 1], m[4 * col + 2]] : [m[12], m[13], m[14]];
-      for (let r = 0; r < 3; r++) out[4 * col + r] = R[r][0] * v[0] + R[r][1] * v[1] + R[r][2] * v[2];
-    }
-    p.pose = out;
-  }
-}
 /** Flatten walls / floor / ceiling in the map; `up` = direction of gravity in world space. */
 function flattenMap(up, o = {}) {
   const reach = o.flatten ?? +(params.get('flatten') || 0.2);
@@ -595,9 +516,10 @@ async function liveWorker(token) {
       const { big, small } = await decodeQueued(item);
       const d = await perceive(small, big);
       if (token !== live.token) break;
-      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null, big: { rgba: big.rgba, w: big.w, h: big.h } };
+      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null, t: item.t, big: { rgba: big.rgba, w: big.w, h: big.h } };
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
-      live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
+      const count = live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
+      if (k.gyro) live.rec.set_gyro(count - 1, k.gyro);   // bridges gaps the features cannot (rotation only)
       live.kfs.push(k);
       trimMemory(live.kfs);
       window.birdseye.kfs = live.kfs;
@@ -744,9 +666,29 @@ async function runFootageInner(token) {
   }
 }
 
+/**
+ * Live sessions forget: keyframes older than `maxAge` seconds (default 10 min), farther than `maxRadius` metres from the newest
+ * camera (default 30 m) or beyond the frame cap are dropped from the reconstruction and the scene is rebuilt without them
+ * (`src/expiry.rs`). Footage keeps every frame. Developer overrides: p:maxAge, p:maxRadius, p:maxFrames.
+ */
+function expireOld(rec, kfs) {
+  const cap = +(params.get('maxFrames') || Math.max(20, Math.floor(MAX_QUEUE * 0.75)));
+  const mask = rec.expire_mask(Float64Array.from(kfs.map((k) => k.t ?? 0)), +(params.get('maxAge') || 600), +(params.get('maxRadius') || 30), cap);
+  if (mask.length !== kfs.length || mask.every(Boolean)) return 0;
+  rec.retain(mask);
+  let w = 0;
+  for (let i = 0; i < kfs.length; i++) if (mask[i]) kfs[w++] = kfs[i];
+  const dropped = kfs.length - w;
+  kfs.length = w;
+  live.solvedAt = w;
+  console.log(`expired ${dropped} keyframes (too old, too far or over the cap); ${w} left`);
+  return dropped;
+}
+
 /** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
 async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   state.work++; state.idleLevel = 0;     // any new solve restarts the idle refinement
+  if (!live.file && kfs === live.kfs && kfs.length > 4 && expireOld(rec, kfs)) { minPlaced = 0; live.lastPlaced = 0; }
   $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
   await yieldNow(); await yieldNow();
   const t0 = performance.now();
@@ -755,7 +697,11 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   if (state.fovAuto && kfs.length >= 4) {
     const k0 = kfs[0], toY = (deg) => { const f = deg * Math.PI / 180; return k0.w >= k0.h ? 2 * Math.atan(Math.tan(f / 2) * k0.h / k0.w) : f; };
     // coarse search once, then ever finer around the best value (each solve of a growing video refines it further)
-    const stages = rec.fovDone ? [[0.97, 1, 1.03]] : [[50, 60, 67, 75, 85, 95, 105].map((d) => d / state.fov), [0.94, 0.97, 1, 1.03, 1.06]];
+    // The first solve sees only ~5 frames and can pick a wrong value (lobby clip: 52.9° chosen, the data wants ~100°), so the coarse
+    // search is repeated when the frames have doubled since the last one and fewer than 60 % are placed, and at the final solve.
+    const again = !rec.fovDone || (kfs.length >= 2 * (rec.fovAt || 1) && (rec.placedFrac ?? 0) < 0.6) || (/^final/.test(what) && (rec.placedFrac ?? 0) < 0.8);
+    const stages = again ? [[50, 60, 67, 75, 85, 95, 105, 115, 125].map((d) => d / state.fov), [0.94, 0.97, 1, 1.03, 1.06]] : [[0.97, 1, 1.03]];
+    if (again) rec.fovAt = kfs.length;
     let fy = 0, deg = state.fov;
     for (const st of stages) {
       fy = rec.estimate_fov(Float64Array.from(st.map((m) => toY(deg * m))));
@@ -764,6 +710,7 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
     state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
   }
   const reg = rec.solve();
+  rec.placedFrac = reg / Math.max(1, kfs.length);
   const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
   const info = `${reg}/${kfs.length} frames placed${lost.length ? ` (not connected: ${lost.length > 8 ? lost.length + ' frames' : lost.join(', ')} — too fast, blurry or too little overlap)` : ''} · ${rec.log()} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   console.log('reconstruction:', info);
