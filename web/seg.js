@@ -4,7 +4,6 @@
 // semantic prior for exactly this.
 import { ORT_BASE } from './depth.js';
 
-export const NO_CLASS = 255;
 const SIZE = 512;
 
 export class SegModel {

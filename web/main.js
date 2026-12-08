@@ -383,7 +383,7 @@ async function startLive(file) {
     engine.set_param('prune', file ? 0 : 1);
     engine.set_param('max_age', +(params.get('max_age') || 1e9));
     engine.set_param('carve_margin', +(params.get('carve_margin') || 0.6));
-    engine.set_param('assoc', +(params.get('assoc') || 0.08)); engine.set_param('layer', +(params.get('layer') || 0.35)); engine.set_param('quality', 0); engine.set_param('frame_q', 1); engine.set_param('stride', +(params.get('stride') || 3));
+    engine.set_param('assoc', +(params.get('assoc') || 0.08)); engine.set_param('layer', +(params.get('layer') || 0.35)); engine.set_param('stride', +(params.get('stride') || 3));
     state.trail = []; state.dirty = true; state.fuseInfo = '';
     renderer.groundY = -1.4;
     setCam(sensorPose(false));
@@ -475,6 +475,26 @@ function integrateFrame(k, depth, pose, t, o = {}) {
     m.free();
   }
 }
+/**
+ * Gravity (up) in the solved scene's world. With phone sensors the up direction of every camera is known in the
+ * gravity frame; the solved pose gives the same camera in the scene frame, so up_scene = R_scene · (R_gravity^T · e_y).
+ * Without sensors (a loaded video) the average of the cameras' own up directions is used.
+ */
+function gravityUp(placed, kfs) {
+  const up = [0, 0, 0];
+  let n = 0;
+  for (const p of placed) {
+    const g = kfs[p.i]?.gyro;
+    if (!g) continue;
+    const v = [g[1], g[5], g[9]];                       // R_gravity^T · e_y = row 1 of R_gravity
+    for (let r = 0; r < 3; r++) up[r] += p.pose[r] * v[0] + p.pose[4 + r] * v[1] + p.pose[8 + r] * v[2];
+    n++;
+  }
+  if (n >= Math.max(2, placed.length / 2)) return up;
+  const avg = [0, 0, 0];
+  for (const p of placed) for (let k = 0; k < 3; k++) avg[k] += p.pose[4 + k];
+  return avg;
+}
 /** Flatten walls / floor / ceiling in the map; `up` = direction of gravity in world space. */
 function flattenMap(up, o = {}) {
   const reach = o.flatten ?? +(params.get('flatten') || 0.2);
@@ -529,13 +549,13 @@ async function liveWorker(token) {
       const { big, small } = await decodeQueued(item);
       const d = await perceive(small);
       if (token !== live.token) break;
-      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth };
+      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null };
       if (!live.sfmOn) {
         // preview until the first solve: the gyro rotation at capture time, fixed position
         integrateFrame(k, d.depth, item.pose, item.t);
         live.nFrames++;
         for (let i = 0; i < 3; i++) live.upAcc[i] += item.pose[4 + i];
-        if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) flattenMap(live.upAcc);
+        if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) flattenMap(sensor.ok ? [0, 1, 0] : live.upAcc);
         state.dirty = true;
       }
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
@@ -705,7 +725,7 @@ async function fuseScene(kfs, placed, o, alive) {
   const tick = yieldNow;
   const step = o.step ?? +(params.get('every') || 3);
   engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
-  engine.set_param('prune', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1);
+  engine.set_param('prune', 0);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
@@ -726,9 +746,7 @@ async function fuseScene(kfs, placed, o, alive) {
   }
   // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
   if (alive()) {
-    // gravity: the cameras' up directions, averaged (the phone is held upright most of the time)
-    const up = [0, 0, 0];
-    for (const p of placed) for (let k = 0; k < 3; k++) up[k] += p.pose[4 + k];
+    const up = gravityUp(placed, kfs);
     const f = flattenMap(up, o);
     if (f) state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
     state.dirty = true;
@@ -768,6 +786,8 @@ $('btnMenu').onclick = () => {
   $('btnMenu').textContent = open ? '✕' : '☰';
 };
 $('btnFocus').onclick = () => { drone.setFocus(drone.focus === 'camera' ? 'scene' : 'camera'); updateButtons(); };
+$('info').onclick = () => { const c = $('info').classList.toggle('c'); $('chev').textContent = c ? '▸' : '▾'; store('info', c ? 'c' : 'x'); };
+if (saved('info') === 'x') { $('info').classList.remove('c'); $('chev').textContent = '▾'; }
 $('btnSource').onclick = () => { state.source = state.source === 'camera' ? 'file' : 'camera'; store('source', state.source); updateButtons(); };
 $('fileFootage').onchange = (e) => {
   const f = e.target.files[0]; e.target.value = '';

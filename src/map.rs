@@ -49,11 +49,6 @@ pub struct Config {
     /// Forget stale / far / seen-through surfels on each frame. Progressive passes of one
     /// frame switch this off after the first so a frame cannot carve three times.
     pub prune: bool,
-    /// Weight samples by quality (near, from a frame that matched the map) and let a clearly
-    /// better sample override a weak surfel instead of being averaged into it.
-    pub quality: bool,
-    /// How well the current frame stitched onto the map, 0..1 (set per frame).
-    pub frame_q: f32,
 }
 
 impl Default for Config {
@@ -73,8 +68,6 @@ impl Default for Config {
             assoc: 0.0,
             layer: 0.0,
             prune: true,
-            quality: false,
-            frame_q: 1.0,
         }
     }
 }
@@ -96,8 +89,6 @@ struct Meta {
     rgb: [f32; 3],
     /// Frame counter value of the last projective update (a surfel is averaged once per frame).
     upd: u32,
-    /// Best sample quality merged in so far.
-    q: f32,
     /// Semantic class (ADE20K id, `NO_CLASS` = unknown) by Boyer-Moore majority vote over the frames that saw it.
     cls: u8,
     cls_n: u8,
@@ -219,23 +210,9 @@ impl SurfelMap {
         best
     }
 
-    /// Quality of one depth sample: near beats far, scaled by how well its frame stitched.
-    fn sample_quality(&self, d: f32) -> f32 {
-        if self.cfg.quality {
-            (self.cfg.frame_q / (1.0 + (d / 4.0).powi(2))).clamp(0.05, 1.0)
-        } else {
-            1.0
-        }
-    }
-
-    /// Blend factor and new (weight, quality) for merging a sample of quality `qs` into a surfel.
-    fn blend(&self, w: f32, q: f32, qs: f32, cap: f32) -> (f32, f32, f32) {
-        let wn = if self.cfg.quality { qs } else { 1.0 };
-        let mut k = wn / (w + wn);
-        if self.cfg.quality && qs > 1.5 * q {
-            k = k.max(0.5); // clearly better than anything merged so far: mostly replace
-        }
-        (k, (w + wn).min(cap), q.max(qs))
+    /// Blend factor and new weight for merging one sample into a surfel of weight `w`.
+    fn blend(w: f32, cap: f32) -> (f32, f32) {
+        (1.0 / (w + 1.0), (w + 1.0).min(cap))
     }
 
     /// Draw the map into a view: nearest surfel depth and surfel id per pixel
@@ -457,8 +434,7 @@ impl SurfelMap {
                         continue;
                     }
                     let pw = xform_point(&f.cam_to_world, intr.unproject(u, v, d));
-                    let qs = self.sample_quality(d);
-                    let (k, nw, nq) = self.blend(self.meta[i].w, self.meta[i].q, qs, cap);
+                    let (k, nw) = Self::blend(self.meta[i].w, cap);
                     let m = &mut self.meta[i];
                     #[allow(clippy::needless_range_loop)]
                     for a in 0..3 {
@@ -467,7 +443,6 @@ impl SurfelMap {
                         self.col[i * 4 + a] = m.rgb[a] as u8;
                     }
                     m.w = nw;
-                    m.q = nq;
                     m.conf = (m.conf + 1.0).min(4.0);
                     m.last_seen = f.time;
                     m.upd = self.frame_no;
@@ -488,8 +463,6 @@ impl SurfelMap {
                 let u = (x as f32 + 0.5) / f.dw as f32;
                 let v = (y as f32 + 0.5) / f.dh as f32;
                 let pw = xform_point(&f.cam_to_world, intr.unproject(u, v, d));
-                let qs = self.sample_quality(d);
-                let wn = if self.cfg.quality { qs } else { 1.0 };
 
                 // Pixel footprint -> splat size and voxel level (coarser when far).
                 let fp = intr.pixel_size(d, f.dw) * stride as f32;
@@ -528,7 +501,7 @@ impl SurfelMap {
 
                 if let Some(&i) = self.index.get(&key) {
                     let i = i as usize;
-                    let (k, nw, nq) = self.blend(self.meta[i].w, self.meta[i].q, qs, cap);
+                    let (k, nw) = Self::blend(self.meta[i].w, cap);
                     let m = &mut self.meta[i];
                     for a in 0..3 {
                         self.pos[i * 4 + a] += (pw[a] - self.pos[i * 4 + a]) * k;
@@ -537,7 +510,6 @@ impl SurfelMap {
                     }
                     self.pos[i * 4 + 3] = self.pos[i * 4 + 3].min(radius).max(vs * 0.55);
                     m.w = nw;
-                    m.q = nq;
                     m.conf = (m.conf + 1.0).min(4.0);
                     m.last_seen = f.time;
                     if let Some(l) = f.labels {
@@ -552,12 +524,11 @@ impl SurfelMap {
                         .extend_from_slice(&[rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255]);
                     self.meta.push(Meta {
                         key,
-                        w: wn,
+                        w: 1.0,
                         conf: 1.0,
                         last_seen: f.time,
                         rgb,
                         upd: 0,
-                        q: qs,
                         cls: f.labels.map_or(NO_CLASS, |l| l[idx]),
                         cls_n: u8::from(f.labels.is_some_and(|l| l[idx] != NO_CLASS)),
                     });
@@ -690,52 +661,6 @@ mod tests {
         assert!(
             layered * 10 < plain * 7,
             "layers on one ray should merge: {plain} vs {layered}"
-        );
-    }
-
-    #[test]
-    fn a_clearly_better_sample_overrides_a_weak_one() {
-        let (w, h) = (48, 36);
-        let proj = perspective(1.0, w as f32 / h as f32, 0.05, 100.0);
-        let rgba = vec![100u8; w * h * 4];
-        let id = [
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ];
-        let mean_z = |quality: bool| {
-            let mut m = SurfelMap::new(Config {
-                carve_margin: 5.0,
-                ..Config::default()
-            });
-            m.cfg.quality = quality;
-            m.cfg.stride = 4;
-            for (k, (z, q)) in [(3.0f32, 0.1f32), (3.03, 1.0)].iter().enumerate() {
-                m.cfg.frame_q = *q;
-                let depth = vec![*z; w * h];
-                m.integrate(&Frame {
-                    rgba: &rgba,
-                    cw: w,
-                    ch: h,
-                    depth: &depth,
-                    dw: w,
-                    dh: h,
-                    proj,
-                    cam_to_world: id,
-                    time: k as f32,
-                    labels: None,
-                });
-            }
-            // the surfels on the optical axis
-            let zs: Vec<f32> = (0..m.len())
-                .filter(|&i| m.pos[i * 4].abs() < 0.3 && m.pos[i * 4 + 1].abs() < 0.3)
-                .map(|i| -m.pos[i * 4 + 2])
-                .collect();
-            zs.iter().sum::<f32>() / zs.len() as f32
-        };
-        let (plain, weighted) = (mean_z(false), mean_z(true));
-        // plain averaging lands about halfway (3.015); the quality rule trusts the good frame (3.03)
-        assert!(
-            (weighted - 3.03).abs() < (plain - 3.03).abs() * 0.6,
-            "{plain} vs {weighted}"
         );
     }
 }

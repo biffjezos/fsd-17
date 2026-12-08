@@ -54,16 +54,6 @@ export class Engine {
         return v1;
     }
     /**
-     * Surfels forgotten since the last clear: [carved (seen through), aged out, too far].
-     * @returns {Uint32Array}
-     */
-    forgot() {
-        const ret = wasm.engine_forgot(this.__wbg_ptr);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
      * Like `integrate_metric`, with a semantic class (ADE20K id, 255 = unknown) for every depth pixel.
      * @param {Uint8Array | number[]} rgba
      * @param {number} cw
@@ -265,20 +255,6 @@ export class Engine {
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
-    }
-    /**
-     * @returns {number}
-     */
-    stat_added() {
-        const ret = wasm.engine_stat_added(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    stat_removed() {
-        const ret = wasm.engine_stat_removed(this.__wbg_ptr);
-        return ret >>> 0;
     }
     /**
      * How often each surfel was observed.

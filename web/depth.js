@@ -1,9 +1,8 @@
 // Monocular depth network (Depth Anything V2 Small, ONNX) via onnxruntime-web.
-// Produces *relative* disparity; Rust aligns it to metric with WebXR samples.
+// Metric depth (metres) per pixel.
 
 const ORT_VERSION = '1.31.1';
 export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
-const HF = 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/';
 // Metric (real metres) indoor variant. UNOFFICIAL ONNX conversion, unverified: override with ?metricModel=URL
 // or load your own .onnx file with the "Load model" button.
 // Default: re-exported at a small fixed input size (much faster than the original 518x518), hosted next to the app.
@@ -18,7 +17,6 @@ export const metricUrl = (env, size) => {
   return new URL(`./models/metric_${env}_${s}.onnx`, import.meta.url).href;
 };
 export const slotOf = (kind, env) => (kind === 'metric' ? `metric-${env}` : kind);   // where a user-loaded file is stored
-export const METRIC_URL_518 = 'https://huggingface.co/pstic/spatialthings-onnx/resolve/main/depth_anything_v2_metric_indoor_small.onnx';
 
 export class DepthModel {
   /**
@@ -30,8 +28,8 @@ export class DepthModel {
     this.engine = engine;
     this.longSide = opt.longSide || 266;
     this.size = opt.size || 266;               // metric models: which exported input size to download
-    this.kind = opt.kind || 'relative';
-    this.env = opt.env || 'indoor';             // metric models: 'indoor' | 'outdoor'          // 'relative' (disparity) | 'metric' (metres)
+    this.kind = 'metric';
+    this.env = opt.env || 'indoor';             // 'indoor' | 'outdoor'
     this.modelUrl = opt.modelUrl || null;
     this.session = null;
     this.ep = null;
@@ -40,8 +38,7 @@ export class DepthModel {
 
   async load(onProgress = () => {}, onStage = () => {}) {
     const hasWebGPU = !!navigator.gpu && !!(await navigator.gpu.requestAdapter().catch(() => null));
-    // fp16 on WebGPU is fast; int8 is the small/fast choice for CPU (wasm)
-    const url = this.modelUrl || (this.kind === 'metric' ? metricUrl(this.env, this.size) : HF + (hasWebGPU ? 'model_fp16.onnx' : 'model_quantized.onnx'));
+    const url = this.modelUrl || metricUrl(this.env, this.size);
     // a model loaded from a file takes priority over downloading
     const local = await readLocalModel(slotOf(this.kind, this.env));
     if (local) onStage('file', local.length / 1e6);
@@ -138,13 +135,13 @@ export async function saveModelToFile(kind, env) {
   const cache = await caches.open(CACHE);
   let res = await cache.match(localKey(slotOf(kind, env)));
   if (!res) {
-    const want = kind === 'metric' ? (u) => u.includes(`/models/metric_${env}_`) : (u) => u.startsWith(HF);
+    const want = (u) => u.includes(`/models/metric_${env}_`);
     for (const req of await cache.keys()) { if (want(req.url)) { res = await cache.match(req); break; } }
   }
   if (!res) return false;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(await res.blob());
-  a.download = kind === 'metric' ? `depth-anything-v2-metric-${env}-small.onnx` : 'depth-anything-v2-small.onnx';
+  a.download = `depth-anything-v2-metric-${env}-small.onnx`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   return true;
@@ -156,7 +153,6 @@ export async function loadModelFromFile(file, slot) {
   const n = file.name.toLowerCase();
   if (n.includes('outdoor')) slot = 'metric-outdoor';
   else if (n.includes('metric') || n.includes('indoor')) slot = 'metric-indoor';
-  else if (n.includes('depth-anything-v2-small') || n.includes('model_')) slot = 'relative';
   const cache = await caches.open(CACHE);
   await cache.put(localKey(slot), new Response(file));
   return slot;

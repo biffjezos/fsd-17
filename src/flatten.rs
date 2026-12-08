@@ -321,7 +321,16 @@ pub fn flatten(
             .min_by(|&a, &b| height(all[a].0).total_cmp(&height(all[b].0)));
         for (k, (centre, members, verdict)) in all.into_iter().enumerate() {
             let structural = verdict.strict || (vertical && (Some(k) == top || Some(k) == bottom));
-            if !structural {
+            // a sheet labelled floor or ceiling that is clearly not level is a depth error (a tilted second
+            // floor), not a floor: it is left for the pass below to pull onto the level one
+            let level = dot(axis, up).abs() > 0.94;
+            let flat_class = members
+                .iter()
+                .filter(|&&i| matches!(class_of(cls, i), 3 | 5))
+                .count()
+                * 10
+                >= members.len() * 6;
+            if !structural || (flat_class && !level) {
                 continue;
             }
             st.surfaces += 1;
@@ -351,10 +360,20 @@ pub fn flatten(
             pos[i * 4 + 1] as f64,
             pos[i * 4 + 2] as f64,
         ];
+        // labelled structure may be pulled in from further away, but only onto a surface of the right
+        // orientation: floor and ceiling onto a horizontal one (this removes the tilted second floor that
+        // depth errors make), walls onto a vertical one
+        let c = class_of(cls, i);
+        let (r, only): (f64, Option<bool>) = match c {
+            3 | 5 => (reach * 5.0, Some(true)),
+            0 | 1 | 8 | 14 | 22 => (reach * 2.5, Some(false)),
+            _ => (reach, None),
+        };
         let near = found
             .iter()
+            .filter(|&&(a, _)| only.is_none_or(|v| (dot(a, up).abs() > 0.85) == v))
             .map(|&(a, c)| (c - dot(q, a), a))
-            .filter(|(s, _)| s.abs() < reach)
+            .filter(|(s, _)| s.abs() < r)
             .min_by(|x, y| x.0.abs().total_cmp(&y.0.abs()));
         if let Some((shift, a)) = near {
             for k in 0..3 {
@@ -519,6 +538,44 @@ mod keeps_relief {
         assert!(
             tight > 5000,
             "only {tight} of 6000 labelled wall points are flat"
+        );
+    }
+
+    #[test]
+    fn a_tilted_second_floor_labelled_floor_is_pulled_onto_the_real_floor() {
+        let mut seed = 21u32;
+        let mut r = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        let (mut pos, mut col, mut cls) = (vec![], vec![], vec![]);
+        let mut add = |p: [f32; 3], k: u8| {
+            pos.extend([p[0], p[1], p[2], 0.03]);
+            col.extend([190u8, 170, 140, 255]);
+            cls.push(k);
+        };
+        for _ in 0..6000 {
+            add([r() * 4.0, (r() - 0.5) * 0.04, r() * 4.0], 3);
+            add([r() * 4.0, r() * 2.5, (r() - 0.5) * 0.04], 0);
+        }
+        // a sheet rising at 25 degrees above the floor, also labelled floor
+        let ramp: Vec<usize> = (12000..13500).collect();
+        for _ in 0..1500 {
+            let z = 1.0 + r() * 1.5;
+            add(
+                [r() * 4.0, 0.1 + (z - 1.0) * 25f32.to_radians().tan(), z],
+                3,
+            );
+        }
+        let wt = vec![3.0f32; pos.len() / 4];
+        flatten(&mut pos, &col, &wt, &cls, 0.2, [0.0, 1.0, 0.0]);
+        let on_floor = ramp
+            .iter()
+            .filter(|&&i| pos[i * 4 + 1].abs() < 0.03)
+            .count();
+        assert!(
+            on_floor > 1200,
+            "only {on_floor} of 1500 ramp points are on the floor"
         );
     }
 }

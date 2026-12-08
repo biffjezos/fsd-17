@@ -18,8 +18,6 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct Engine {
     map: map::SurfelMap,
-    /// Surfels forgotten since the last clear: carved, aged out, too far.
-    forgot: [u32; 3],
     tex: Vec<splat::PlaneTex>,
     rest: Vec<f32>,
 }
@@ -30,7 +28,6 @@ impl Engine {
     pub fn new() -> Engine {
         Engine {
             map: map::SurfelMap::new(map::Config::default()),
-            forgot: [0; 3],
             tex: vec![],
             rest: vec![],
         }
@@ -55,8 +52,6 @@ impl Engine {
             "assoc" => c.assoc = v.max(0.0),
             "layer" => c.layer = v.max(0.0),
             "prune" => c.prune = v > 0.5,
-            "quality" => c.quality = v > 0.5,
-            "frame_q" => c.frame_q = v.clamp(0.0, 1.0),
             _ => return false,
         }
         true
@@ -98,12 +93,6 @@ impl Engine {
 
     pub fn clear(&mut self) {
         self.map.clear();
-        self.forgot = [0; 3];
-    }
-
-    /// Surfels forgotten since the last clear: [carved (seen through), aged out, too far].
-    pub fn forgot(&self) -> Vec<u32> {
-        self.forgot.to_vec()
     }
 
     pub fn count(&self) -> u32 {
@@ -215,13 +204,6 @@ impl Engine {
     pub fn room(&self) -> Vec<f32> {
         layout::room_layout(&self.map.pos, &self.map.col)
     }
-    pub fn stat_added(&self) -> u32 {
-        self.map.last.added
-    }
-    pub fn stat_removed(&self) -> u32 {
-        let s = self.map.last;
-        s.carved + s.aged + s.far
-    }
 }
 
 impl Engine {
@@ -251,10 +233,7 @@ impl Engine {
             time,
             labels,
         };
-        let st = self.map.integrate(&f);
-        self.forgot[0] += st.carved;
-        self.forgot[1] += st.aged;
-        self.forgot[2] += st.far;
+        self.map.integrate(&f);
     }
 }
 
