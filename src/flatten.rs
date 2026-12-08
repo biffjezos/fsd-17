@@ -39,7 +39,7 @@ const PLAIN_COLOUR: f64 = 35.0;
 const MIN_AREA: f64 = 0.5;
 
 /// ADE20K classes that are building structure: wall, building, floor, ceiling, windowpane, door, painting.
-fn structural_class(c: u8) -> bool {
+pub fn structural_class(c: u8) -> bool {
     matches!(c, 0 | 1 | 3 | 5 | 8 | 14 | 22)
 }
 

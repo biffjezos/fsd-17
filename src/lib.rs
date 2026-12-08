@@ -126,7 +126,15 @@ impl Engine {
     pub fn splats(&self, max_planes: u32, cell: f32) -> Vec<f32> {
         let nrm = splat::normals(&self.map.pos);
         let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
-        splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell).all()
+        splat::planar_splats(
+            &self.map.pos,
+            &nrm,
+            &self.map.col,
+            &planes,
+            &self.map.classes(),
+            cell,
+        )
+        .all()
     }
     /// Textured planes: finds the flat surfaces and renders each into a texture. Returns how many there are;
     /// read them with `plane_quad` / `plane_rgba`, and the points that are on no plane with `plane_rest`.
@@ -149,7 +157,14 @@ impl Engine {
                 !(level && -(p.d as f64) / nu > median)
             });
         }
-        let sp = splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell);
+        let sp = splat::planar_splats(
+            &self.map.pos,
+            &nrm,
+            &self.map.col,
+            &planes,
+            &self.map.classes(),
+            cell,
+        );
         self.tex = splat::plane_textures(&sp, &planes, cell);
         for t in &mut self.tex {
             splat::texture_from_views(t, cell, &self.views);
@@ -209,6 +224,7 @@ impl Engine {
         w: u32,
         h: u32,
         depth: &[f32],
+        labels: &[u8],
         dw: u32,
         dh: u32,
         proj: &[f32],
@@ -222,6 +238,11 @@ impl Engine {
             w: w as usize,
             h: h as usize,
             depth: depth.to_vec(),
+            labels: if labels.len() == depth.len() {
+                labels.to_vec()
+            } else {
+                vec![]
+            },
             dw: dw as usize,
             dh: dh as usize,
             intr: math::Intr::from_proj(&math::to_m4(proj)),

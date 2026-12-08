@@ -1,6 +1,8 @@
 //! Surface normals for the surfel map, so each surfel can be drawn as a flat
 //! 3D Gaussian (a thin ellipse lying in the surface) instead of a round dot.
 
+use crate::flatten::structural_class;
+use crate::map::NO_CLASS;
 use crate::math::{xform_point, Intr, M4};
 use std::collections::HashMap;
 
@@ -230,6 +232,7 @@ pub fn planar_splats(
     nrm: &[f32],
     col: &[u8],
     planes: &[Plane],
+    cls: &[u8],
     cell: f32,
 ) -> Splatted {
     let n = pos.len() / 4;
@@ -238,6 +241,12 @@ pub fn planar_splats(
         let (q, m) = (&pos[i * 4..i * 4 + 3], &nrm[i * 3..i * 3 + 3]);
         if m == [0.0, 0.0, 0.0] {
             continue;
+        }
+        // bed, curtains, shelves... keep their own depth: only wall-like or unlabelled points join a plane
+        if let Some(&c) = cls.get(i) {
+            if c != NO_CLASS && !structural_class(c) {
+                continue;
+            }
         }
         let tol = 0.05 + 0.025 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
         let mut best = (tol, u8::MAX);
@@ -587,6 +596,8 @@ pub struct View {
     pub depth: Vec<f32>,
     pub dw: usize,
     pub dh: usize,
+    /// Semantic class per depth pixel (may be empty).
+    pub labels: Vec<u8>,
     pub intr: Intr,
     pub cam_to_world: M4,
 }
@@ -653,6 +664,12 @@ pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View]) {
                 let dm = v.depth[dy * v.dw + dx];
                 if dm <= 0.0 || (dm - d).abs() > 0.12 + 0.06 * d {
                     continue;
+                }
+                // a curtain, a bed or a shelf in front of the wall is not the wall: it keeps its own depth as loose points
+                if let Some(&c) = v.labels.get(dy * v.dw + dx) {
+                    if c != NO_CLASS && !structural_class(c) {
+                        continue;
+                    }
                 }
                 // how squarely the frame looks at the plane
                 let cam = [
@@ -762,6 +779,7 @@ mod tests {
             w: iw,
             h: ih,
             depth: vec![depth; iw * ih],
+            labels: vec![],
             dw: iw,
             dh: ih,
             intr: Intr::from_proj(&proj),
@@ -892,7 +910,7 @@ mod tests {
             "ceiling offset {}",
             ceil.d
         );
-        let sp = planar_splats(&pos, &nrm, &col, &planes, 0.08).all();
+        let sp = planar_splats(&pos, &nrm, &col, &planes, &[], 0.08).all();
         let cnt = sp.len() / 11;
         assert!(cnt < n / 3, "{cnt} splats from {n} points");
         // every flattened ceiling splat lies exactly on the plane

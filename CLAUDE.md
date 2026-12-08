@@ -52,3 +52,4 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
 - Rebuild: `cargo build --release --target wasm32-unknown-unknown` then
   `wasm-bindgen target/wasm32-unknown-unknown/release/birdseye.wasm --target web --out-dir web/pkg --no-typescript`
   (`web/pkg` is committed so the site works without a build step).
+- Labelled non-structural surfels (bed, curtain, shelf, furniture; any class not in `structural_class`) never join plane cells (`planar_splats` takes `cls`) and their pixels are not painted onto planes (`View.labels`, `add_view` takes labels), so curtains/beds keep their depth and no extra boards grow from hole filling.

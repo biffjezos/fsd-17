@@ -763,7 +763,7 @@ function textureViews(kfs, placed) {
     const f = cand[Math.floor(t * cand.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
     let depth = k.depth.map((v) => v * f.scale);
     if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p);
-    engine.add_view(k.big.rgba, k.big.w, k.big.h, depth, k.dw, k.dh, perspective(vfov(k.big.w, k.big.h), k.big.w / k.big.h, 0.05, 100), p);
+    engine.add_view(k.big.rgba, k.big.w, k.big.h, depth, k.labels || new Uint8Array(0), k.dw, k.dh, perspective(vfov(k.big.w, k.big.h), k.big.w / k.big.h, 0.05, 100), p);
   }
   planeN = -1; state.dirty = true;
   console.log(`texture views: ${take} frames in ${(performance.now() - t0).toFixed(0)} ms`);
