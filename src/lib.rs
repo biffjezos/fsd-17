@@ -670,6 +670,34 @@ impl Reconstruction {
         }
     }
 
+    /// The camera's field of view is not known for a video or a phone: try each candidate (vertical, radians), solve, and keep the
+    /// one that places the most frames with the smallest reprojection error. Returns the chosen vertical fov (left set).
+    pub fn estimate_fov(&mut self, cands: Vec<f64>) -> f64 {
+        let mut best = (f64::MIN, self.s.fov_y);
+        for fov in cands {
+            self.s.fov_y = fov;
+            let placed = self.s.solve();
+            if placed < 2 {
+                continue;
+            }
+            let errs: Vec<f64> = self
+                .s
+                .err
+                .iter()
+                .zip(&self.s.poses)
+                .filter(|(_, p)| p.is_some())
+                .map(|(e, _)| *e)
+                .collect();
+            let mean = errs.iter().sum::<f64>() / errs.len().max(1) as f64;
+            let score = placed as f64 * 10.0 - mean;
+            if score > best.0 {
+                best = (score, fov);
+            }
+        }
+        self.s.fov_y = best.1;
+        best.1
+    }
+
     /// Add a keyframe. Features are found in `feat_rgba` (a larger copy of the frame, fw×fh);
     /// `depth` (dw×dh, metric) is sampled at their positions. Returns the frame count.
     pub fn add_frame(

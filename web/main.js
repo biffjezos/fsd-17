@@ -48,6 +48,7 @@ const state = {
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
   show: params.get('show') || 'planes',                 // planes | boxes | splats | mesh | points
   size: 196,
+  fovAuto: !params.get('fov') && !saved('fov'),                // estimated by the solver unless chosen by hand
   fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
   orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
   fuseInfo: '',
@@ -169,7 +170,7 @@ function tickFps(t) {
 
 function updateButtons() {
   $('btnCam').textContent = `Cam: ${drone.mode}`;
-  $('btnFov').textContent = `Fov ${state.fov}°`;
+  $('btnFov').textContent = `Fov ${state.fov}°${state.fovAuto ? ' (auto)' : ''}`;
   $('btnShow').textContent = `Show: ${state.show}`;
   renderer.showGauss = state.show === 'splats' || state.show === 'planes';
   renderer.showPlanes = state.show === 'planes' || state.show === 'boxes';
@@ -765,6 +766,16 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
   await yieldNow(); await yieldNow();
   const t0 = performance.now();
+  // the field of view of a clip / phone is unknown: let the solver pick the one that connects the most frames
+  // (first solve: wide range; later ones: around the current value). Not when the Fov button or ?fov decided it.
+  if (state.fovAuto && kfs.length >= 4) {
+    const k0 = kfs[0], toY = (deg) => { const f = deg * Math.PI / 180; return k0.w >= k0.h ? 2 * Math.atan(Math.tan(f / 2) * k0.h / k0.w) : f; };
+    const cands = (rec.fovDone ? [0.9, 1, 1.1].map((m) => state.fov * m) : [50, 60, 67, 75, 85, 95, 105]).map(toY);
+    const fy = rec.estimate_fov(Float64Array.from(cands));
+    const deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
+    state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
+    $('btnFov').textContent = `Fov ${state.fov}° (auto)`;
+  }
   const reg = rec.solve();
   const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
   const info = `${reg}/${kfs.length} frames placed${lost.length ? ` (not connected: ${lost.length > 8 ? lost.length + ' frames' : lost.join(', ')} — too fast, blurry or too little overlap)` : ''} · ${rec.log()} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
@@ -807,7 +818,7 @@ async function fuseScene(kfs, placed, o, alive) {
   const step = Math.max(o.step ?? +(params.get('every') || 3), Math.ceil(usable.length / MAX_FUSE));
   engine.clear_views();   // the old frames belong to the old scene
   engine.set_param('prune', 0);
-  engine.set_param('cull', params.get('cull') === '1' ? 1 : 0);
+  engine.set_param('cull', params.get('cull') === '0' ? 0 : 1);   // on unless ?cull=0
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
@@ -903,7 +914,7 @@ $('btnEnv').onclick = () => {
 $('btnFov').onclick = () => {
   const order = [55, 60, 65, 67, 70, 75, 80, 85];
   state.fov = order[(Math.max(0, order.indexOf(state.fov)) + 1) % order.length];
-  store('fov', state.fov); updateButtons();
+  store('fov', state.fov); state.fovAuto = false; updateButtons();
 };
 $('btnShow').onclick = () => {
   const order = ['planes', 'boxes', 'splats', 'mesh', 'points'];
