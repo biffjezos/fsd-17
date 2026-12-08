@@ -35,6 +35,7 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
 - Flatten only touches wall-like clusters (large, thin, plain colour); a patterned blanket test guards this. Literature basis:
   planar priors apply only to planar/low-texture regions (ManhattanSDF, PlanarGS use semantics for that; we use size, thickness
   and colour as a proxy), COLMAP fuses only depth that is consistent across views (we merge same-ray layers instead).
+- Semantic segmentation (SegFormer-B0 ADE20K, int8, `web/models/segformer_b0_ade_q.onnx`, `web/seg.js`) labels every keyframe; per-surfel class by majority vote; `flatten` flattens clusters that are mostly wall/floor/ceiling/window/door/painting and never bed/curtain/furniture, geometry gate is the fallback (`?seg=0` disables). Footage and live camera share `perceive`, `integrateFrame`, `flattenMap` in `web/main.js` (live flattens every 6 frames, gravity from the gyro).
 - Open: focal-length refinement in BA, connecting blurry segments, Manhattan snap of the SfM result,
   windows/doors, texture refinement. See docs/PIPELINE.md.
 
