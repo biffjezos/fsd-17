@@ -29,6 +29,9 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
   blurry stretches do not and are reported in the status line). Nothing is verified on a real phone yet.
 - Live camera = gyro rotation + fixed position + metric depth. Tracker, ICP, pose graph, epipolar tracking,
   AR/WebXR, relative-depth model, fusion/smooth/stitch/overlap options were all removed as not working.
+- Tried and rejected: a per-frame depth offset in the bundle adjustment (cost only 4 % lower, renders slightly worse).
+- Done since: depth merged along rays, flatten step, splat view default with hole filling. Mesh view still shows per-frame
+  slabs (it is built from raw per-frame depth, not from the flattened map).
 - Open: focal-length refinement in BA, connecting blurry segments, Manhattan snap of the SfM result,
   windows/doors, texture refinement. See docs/PIPELINE.md.
 

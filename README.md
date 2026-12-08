@@ -16,15 +16,16 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
    fits on depth-lifted points (rotation-only fallback), spanning tree for start poses, then a global
    **bundle adjustment** per frame (rotation, position and depth scale) with reprojection and log-depth
    residuals. Frames that fit badly are dropped and named in the status line;
-3. every depth map is scaled and placed at its solved pose and fused into one surfel map, so **all frames
-   end up in one coherent scene**.
+3. of every three placed frames the best-fitting one is kept; its depth map is scaled, placed at its solved pose and
+   fused into one surfel map (depth merged along pixel rays, so a wall is one layer);
+4. **flatten** (`src/flatten.rs`): points on one wall / floor / ceiling that have slightly different depths are moved
+   onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, `?flatten=` metres, 0 = off).
 
 **Start camera** (live). The phone's gyro gives the rotation, the position is fixed, so the scene fills in as
 you turn on the spot. Depth runs about every 0.3 s. It does not track walking.
 
 ## Views (☰ → Show)
-`both` points + textured keyframe meshes · `mesh` · `points` · `splats` (Gaussian-style splats: flat surfaces
-found by RANSAC are flattened and merged, so a ceiling is one plane) · `room` (walls, floor, ceiling as
+`both` points + textured keyframe meshes · `mesh` · `points` · `splats` (default; flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane) · `room` (walls, floor, ceiling as
 rectangles snapped to the room's axes, `src/layout.rs`).
 Drag = orbit, pinch = zoom, two-finger drag = move, ◎/▣ = centre on the camera or the whole scene.
 
@@ -39,6 +40,7 @@ The stats line shows the **build id** (commit) so you can tell which version you
 | `src/sfm/` | `orb.rs` features + matching · `geom.rs` Sim3/rotation maths · `ba.rs` bundle adjustment · `mod.rs` pipeline |
 | `src/map.rs` | surfel map (SoA `pos`, `col` shared zero-copy with JS), multi-level voxels, pruning |
 | `src/splat.rs`, `src/layout.rs` | normals, plane finding, planar splats · Manhattan room rectangles |
+| `src/flatten.rs` | snap points of one surface onto one plane |
 | `src/mesh.rs`, `src/math.rs` | depth map → textured mesh · projection helpers |
 | `src/lib.rs` | wasm-bindgen API: `Engine`, `Reconstruction`, `build_mesh` |
 | `web/main.js` | app wiring: camera / footage / UI · `depth.js` + `depth-worker.js` depth model · `renderer.js` |
