@@ -619,11 +619,15 @@ mod tests {
         while let Ok(rgba) = std::fs::read(format!("{dir}/k{i:03}.rgba")) {
             let d = std::fs::read(format!("{dir}/k{i:03}.f32")).unwrap();
             let depth: Vec<f32> = d
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect();
             let gray: Vec<u8> = rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8)
                 .collect();
             sfm.frames.push(Frame::from_image(
