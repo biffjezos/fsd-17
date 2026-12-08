@@ -28,6 +28,19 @@ export class Engine {
         return ret >>> 0;
     }
     /**
+     * Flatten walls, floor and ceiling in place: points that form several thin sheets are moved onto one
+     * plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
+     * Returns [directions, surfaces, snapped points, points].
+     * @param {number} reach
+     * @returns {Uint32Array}
+     */
+    flatten(reach) {
+        const ret = wasm.engine_flatten(this.__wbg_ptr, reach);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * Surfels forgotten since the last clear: [carved (seen through), aged out, too far].
      * @returns {Uint32Array}
      */

@@ -5,6 +5,7 @@
 //! the depth as a prior); `map` fuses the depth into a surfel map that `splat`
 //! and `layout` turn into flat splats and room rectangles.
 
+pub mod flatten;
 pub mod layout;
 pub mod map;
 pub mod math;
@@ -120,6 +121,18 @@ impl Engine {
         let nrm = splat::normals(&self.map.pos);
         let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
         splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell)
+    }
+    /// Flatten walls, floor and ceiling in place: points that form several thin sheets are moved onto one
+    /// plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
+    /// Returns [directions, surfaces, snapped points, points].
+    pub fn flatten(&mut self, reach: f32) -> Vec<u32> {
+        let s = flatten::flatten(&mut self.map.pos, reach as f64);
+        vec![
+            s.directions as u32,
+            s.surfaces as u32,
+            s.snapped as u32,
+            s.points as u32,
+        ]
     }
     /// Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
     pub fn room(&self) -> Vec<f32> {

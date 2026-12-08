@@ -22,7 +22,7 @@ fn unit(a: V) -> V {
 }
 
 /// Three orthogonal axes that explain the most plane points, or None with fewer than two usable planes.
-fn manhattan_axes(planes: &[(V, usize)]) -> Option<[V; 3]> {
+pub(crate) fn manhattan_axes(planes: &[(V, usize)]) -> Option<[V; 3]> {
     let mut best: Option<(f64, [V; 3])> = None;
     for (i, (ni, _)) in planes.iter().enumerate() {
         for (nj, _) in planes.iter().skip(i + 1) {

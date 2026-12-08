@@ -206,6 +206,10 @@ const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
 const MESH_STRIDE = 2, MESH_RATIO = +(params.get('meshRatio') || 1.08);   // max depth ratio across one triangle: lower = fewer stretched shards
 const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
 window.birdseye = { state, live, engine, renderer };   // for tests and the console
+window.birdseye.dump = () => {
+  const n = engine.count();
+  return { pos: Array.from(new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4)), col: Array.from(new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4)) };
+};
 
 // ---- device orientation (gyro) -> camera rotation, so the scene persists as you turn on the spot ----
 // Position is assumed fixed (you turn on the spot); rotation comes from the phone's sensors.
@@ -459,6 +463,13 @@ async function fuseScene(kfs, placed, o, alive) {
     state.dirty = true; setCam(p);
     $('status').textContent = `Building the scene: frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
     await tick();
+  }
+  // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
+  const reach = o.flatten ?? +(params.get('flatten') || 0.2);
+  if (reach > 0 && alive()) {
+    const f = engine.flatten(reach);
+    state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
+    state.dirty = true;
   }
 }
 
