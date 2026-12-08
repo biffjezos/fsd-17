@@ -439,7 +439,7 @@ function liveCapture(t) {
     for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
     const proj = perspective(vfov(w, h), w / h, 0.05, 100);
     engine.integrate_metric(rgba, w, h, depth, d.w, d.h, proj, pose, t);
-    if (state.show !== 'points') {
+    if (state.show === 'mesh' || state.show === 'both') {
       const m = build_mesh(depth, d.w, d.h, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
       renderer.mesh.add(m.verts(), m.indices(), rgba, w, h, pose, t, 1.0, {});
       m.free();
