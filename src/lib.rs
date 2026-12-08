@@ -155,9 +155,15 @@ impl Engine {
     /// Flatten walls, floor and ceiling in place: points that form several thin sheets are moved onto one
     /// plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
     /// Returns [directions, surfaces, snapped points, points].
-    pub fn flatten(&mut self, reach: f32) -> Vec<u32> {
+    pub fn flatten(&mut self, reach: f32, ux: f32, uy: f32, uz: f32) -> Vec<u32> {
         let wt = self.map.weights();
-        let s = flatten::flatten(&mut self.map.pos, &self.map.col, &wt, reach as f64);
+        let s = flatten::flatten(
+            &mut self.map.pos,
+            &self.map.col,
+            &wt,
+            reach as f64,
+            [ux as f64, uy as f64, uz as f64],
+        );
         vec![
             s.directions as u32,
             s.surfaces as u32,

@@ -32,10 +32,13 @@ export class Engine {
      * plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
      * Returns [directions, surfaces, snapped points, points].
      * @param {number} reach
+     * @param {number} ux
+     * @param {number} uy
+     * @param {number} uz
      * @returns {Uint32Array}
      */
-    flatten(reach) {
-        const ret = wasm.engine_flatten(this.__wbg_ptr, reach);
+    flatten(reach, ux, uy, uz) {
+        const ret = wasm.engine_flatten(this.__wbg_ptr, reach, ux, uy, uz);
         var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;

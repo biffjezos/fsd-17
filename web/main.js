@@ -551,7 +551,11 @@ async function fuseScene(kfs, placed, o, alive) {
   // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
   const reach = o.flatten ?? +(params.get('flatten') || 0.2);
   if (reach > 0 && alive()) {
-    const f = engine.flatten(reach);
+    // gravity: the cameras' up directions, averaged (the phone is held upright most of the time)
+    const up = [0, 0, 0];
+    for (const p of placed) for (let k = 0; k < 3; k++) up[k] += p.pose[4 + k];
+    const ul = Math.hypot(...up) || 1;
+    const f = engine.flatten(reach, up[0] / ul, up[1] / ul, up[2] / ul);
     state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
     state.dirty = true;
   }

@@ -34,14 +34,20 @@ const PLAIN_COLOUR: f64 = 35.0;
 /// Smallest area (m²) of a flat surface.
 const MIN_AREA: f64 = 0.5;
 
-fn is_flat_surface(
+/// Outcome of the wall test: `strict` = flatten it; `relaxed` = flatten it if it is the ceiling or the floor.
+struct Verdict {
+    strict: bool,
+    relaxed: bool,
+}
+
+fn judge_surface(
     pos: &[f32],
     col: &[u8],
     wt: &[f32],
     axis: V,
     centre: f64,
     members: &[usize],
-) -> bool {
+) -> Verdict {
     let a = if axis[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -106,10 +112,14 @@ fn is_flat_surface(
         .sqrt();
     #[cfg(test)]
     eprintln!("   colour std {cstd:.1}");
-    area >= MIN_AREA
-        && (spread <= VERY_FLAT
-            || (cstd <= PLAIN_COLOUR
-                && (spread <= MAX_SPREAD || (spread <= MAX_SPREAD_PLAIN && area >= 2.5))))
+    Verdict {
+        strict: area >= MIN_AREA
+            && (spread <= VERY_FLAT
+                || (cstd <= PLAIN_COLOUR
+                    && (spread <= MAX_SPREAD || (spread <= MAX_SPREAD_PLAIN && area >= 2.5)))),
+        // the floor and the ceiling are the extreme flat surfaces along gravity: a looser test is enough
+        relaxed: area >= 1.5 && cstd <= 45.0 && spread <= 0.12,
+    }
 }
 /// How closely a point's normal must follow a direction to count for it (cosine, about 22°).
 const ALIGN: f64 = 0.92;
@@ -126,7 +136,7 @@ fn surfaces(
     axis: V,
     reach: f64,
     min_pts: usize,
-) -> Vec<(f64, Vec<usize>)> {
+) -> Vec<(f64, Vec<usize>, Verdict)> {
     let n = pos.len() / 4;
     let mut items: Vec<(f64, usize)> = vec![];
     for i in 0..n {
@@ -208,8 +218,9 @@ fn surfaces(
                 }
             }
         }
-        if members.len() >= min_pts && is_flat_surface(pos, col, wt, axis, centre, &members) {
-            out.push((centre, members));
+        if members.len() >= min_pts {
+            let v = judge_surface(pos, col, wt, axis, centre, &members);
+            out.push((centre, members, v));
         }
     }
     out
@@ -217,7 +228,8 @@ fn surfaces(
 
 /// Move points onto planes, in place. `reach` is how far (metres) from a plane's centre a point may
 /// lie and still be pulled onto it.
-pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64) -> FlatStats {
+/// `up` is the direction of gravity (opposite), used to find the floor and the ceiling.
+pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64, up: V) -> FlatStats {
     let n = pos.len() / 4;
     let mut st = FlatStats {
         points: n,
@@ -249,7 +261,23 @@ pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64) -> FlatStats
     let mut done = vec![false; n];
     let mut found: Vec<(V, f64)> = vec![];
     for axis in dirs {
-        for (centre, members) in surfaces(pos, &nrm, col, wt, &done, axis, reach, min_pts) {
+        let all = surfaces(pos, &nrm, col, wt, &done, axis, reach, min_pts);
+        let vertical = dot(axis, up).abs() > 0.85;
+        let height = |c: f64| c * dot(axis, up).signum();
+        let relaxed: Vec<usize> = (0..all.len()).filter(|&k| all[k].2.relaxed).collect();
+        let top = relaxed
+            .iter()
+            .copied()
+            .max_by(|&a, &b| height(all[a].0).total_cmp(&height(all[b].0)));
+        let bottom = relaxed
+            .iter()
+            .copied()
+            .min_by(|&a, &b| height(all[a].0).total_cmp(&height(all[b].0)));
+        for (k, (centre, members, verdict)) in all.into_iter().enumerate() {
+            let structural = verdict.strict || (vertical && (Some(k) == top || Some(k) == bottom));
+            if !structural {
+                continue;
+            }
             st.surfaces += 1;
             found.push((axis, centre));
             for i in members {
@@ -314,7 +342,7 @@ mod tests {
         }
         let wt = vec![3.0f32; pos.len() / 4];
         let col = vec![200u8; pos.len()];
-        let s = flatten(&mut pos, &col, &wt, 0.12);
+        let s = flatten(&mut pos, &col, &wt, 0.12, [0.0, 1.0, 0.0]);
         eprintln!("{s:?}");
         assert!(s.surfaces >= 4, "{s:?}");
         let mut zs: Vec<f32> = (0..pos.len() / 4)
@@ -376,7 +404,7 @@ mod keeps_relief {
         }
         let before: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
         let wt = vec![3.0f32; pos.len() / 4];
-        let s = flatten(&mut pos, &col, &wt, 0.2);
+        let s = flatten(&mut pos, &col, &wt, 0.2, [0.0, 1.0, 0.0]);
         let after: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
         let moved = before
             .iter()
@@ -394,6 +422,67 @@ mod keeps_relief {
             tight > 7000,
             "only {tight} of 8000 wall points are on the plane"
         );
+    }
+}
+
+#[cfg(test)]
+mod ceilings {
+    use super::*;
+
+    #[test]
+    fn a_noisy_ceiling_is_flattened_but_an_equally_noisy_table_top_is_not() {
+        let mut seed = 3u32;
+        let mut r = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        let (mut pos, mut col) = (vec![], vec![]);
+        let mut add = |p: [f32; 3], c: u8| {
+            pos.extend([p[0], p[1], p[2], 0.03]);
+            col.extend([c, c, c, 255]);
+        };
+        for _ in 0..6000 {
+            add([r() * 2.0, 0.0 + (r() - 0.5) * 0.04, r() * 2.0], 120); // floor, flat
+            add(
+                [r() * 2.0, 2.5 + (r() - 0.5) * 0.16, r() * 2.0],
+                if r() < 0.5 { 90 } else { 170 },
+            ); // noisy ceiling, mixed colours
+            add(
+                [r() * 1.6, 0.8 + (r() - 0.5) * 0.16, r() * 1.6],
+                if r() < 0.5 { 90 } else { 170 },
+            ); // table top, same noise
+        }
+        let wt = vec![3.0f32; pos.len() / 4];
+        let table: Vec<usize> = (0..pos.len() / 4).filter(|i| i % 3 == 2).collect();
+        let (c0, t0): (Vec<f32>, Vec<f32>) = (
+            (0..pos.len() / 4)
+                .filter(|i| i % 3 == 1)
+                .map(|i| pos[i * 4 + 1])
+                .collect(),
+            table.iter().map(|&i| pos[i * 4 + 1]).collect(),
+        );
+        flatten(&mut pos, &col, &wt, 0.2, [0.0, 1.0, 0.0]);
+        let spread = |v: Vec<f32>| {
+            let (lo, hi) = v
+                .iter()
+                .fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
+            hi - lo
+        };
+        let c1: Vec<f32> = (0..pos.len() / 4)
+            .filter(|i| i % 3 == 1)
+            .map(|i| pos[i * 4 + 1])
+            .collect();
+        let t1: Vec<f32> = table.iter().map(|&i| pos[i * 4 + 1]).collect();
+        assert!(
+            spread(c0) > 0.12 && spread(c1) < 0.05,
+            "ceiling should flatten"
+        );
+        assert!(
+            spread(t1.clone()) > 0.12,
+            "table top must keep its relief ({})",
+            spread(t1)
+        );
+        let _ = t0;
     }
 }
 
@@ -430,7 +519,7 @@ mod dev {
             })
             .unwrap_or_else(|_| vec![3.0; pos.len() / 4]);
         let col = std::fs::read(format!("{dir}/map_col.u8")).unwrap();
-        let s = flatten(&mut pos, &col, &wt, reach);
+        let s = flatten(&mut pos, &col, &wt, reach, [0.0, 1.0, 0.0]);
         eprintln!("{s:?} in {:?}", t.elapsed());
         let out: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(format!("{dir}/flat_pos.f32"), out).unwrap();
