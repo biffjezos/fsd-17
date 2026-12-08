@@ -3,7 +3,7 @@ import init, { Engine, Reconstruction, Scanner } from './pkg/birdseye.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
 import { SamModel } from './sam.js';
 import { SegModel } from './seg.js';
-import { pickKeyframes, OVERLAP } from './frames.js';
+import { pickKeyframes, OVERLAP, LIVE_OVERLAP } from './frames.js';
 import { IDENTITY, perspective, gravityUp, alignToGravity } from './geometry.js';
 import { sensor, startSensors, sensorPose as sensorPoseOf } from './sensors.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
@@ -411,7 +411,7 @@ function flattenMap(up, o = {}) {
 function liveCapture(t) {
   // Capture is cheap and runs at its own pace: frames are stored as JPEGs in a queue and processed (depth, segmentation,
   // structure from motion) as fast as the device manages (a phone: seconds per frame). Which frames are kept is decided by the
-  // features they share with the last keyframe (frames.js): a keyframe is taken when the overlap falls below OVERLAP.
+  // features they share with the last keyframe (frames.js): a keyframe is taken when the overlap falls below LIVE_OVERLAP.
   const vid = $('vid');
   if (live.capturing || live.finishing || t - live.last < 0.4 || !vid.videoWidth) return;
   if (live.queue.length + live.kfs.length >= MAX_QUEUE || memPressure() > 1.1) {
@@ -434,7 +434,7 @@ function liveCapture(t) {
       if (live.keyId == null) { push(cur); live.keyId = id; live.prev = null; }
       else {
         const m = sc.matches(live.keyId, id) / Math.max(1, sc.count(live.keyId));
-        if (m < OVERLAP) {
+        if (m < LIVE_OVERLAP) {
           const pick = live.prev && live.prev.id !== live.keyId ? live.prev : cur;   // last well-connected frame, or a jump
           push(pick); sc.release(live.keyId); live.keyId = pick.id;
           if (live.prev && live.prev.id !== pick.id) sc.release(live.prev.id);
@@ -626,7 +626,7 @@ async function runFootageInner(token) {
     if (ids.length % 8 === 0) { $('status').textContent = `Choosing the keyframes: scanning the video ${Math.round(100 * t / dur)} %`; await tick(); }
   }
   // 2. keyframes by shared features (frames.js): as many as the motion needs, at most 90
-  const keys = pickKeyframes(sc, ids, +(params.get('frames') || 90));
+  const keys = pickKeyframes(sc, ids, +(params.get('frames') || 90), +(params.get('overlap') || OVERLAP));
   const picks = keys.map((k) => times[k]);
   sc.free();
   window.birdseye.picks = picks.map((t) => +t.toFixed(2));
@@ -697,16 +697,19 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   if (state.fovAuto && kfs.length >= 4) {
     const k0 = kfs[0], toY = (deg) => { const f = deg * Math.PI / 180; return k0.w >= k0.h ? 2 * Math.atan(Math.tan(f / 2) * k0.h / k0.w) : f; };
     // coarse search once, then ever finer around the best value (each solve of a growing video refines it further)
-    // The first solve sees only ~5 frames and can pick a wrong value (lobby clip: 52.9° chosen, the data wants ~100°), so the coarse
-    // search is repeated when the frames have doubled since the last one and fewer than 60 % are placed, and at the final solve.
-    const again = !rec.fovDone || (kfs.length >= 2 * (rec.fovAt || 1) && (rec.placedFrac ?? 0) < 0.6) || (/^final/.test(what) && (rec.placedFrac ?? 0) < 0.8);
-    const stages = again ? [[50, 60, 67, 75, 85, 95, 105, 115, 125].map((d) => d / state.fov), [0.94, 0.97, 1, 1.03, 1.06]] : [[0.97, 1, 1.03]];
-    if (again) rec.fovAt = kfs.length;
+    // The field of view is a property of the camera, so it is estimated, not wandered: a provisional value from the first solve
+    // (5 frames can pick a wrong one: lobby clip 52.9°), the real search once ≥ 30 frames exist (or at the final solve), then it is
+    // locked and later solves only refine within ±10 % of it. Re-searching every solve made the value jump between 50° and 110°.
+    const enough = kfs.length >= 30 || /^final/.test(what);
+    const coarse = !rec.fovDone || (!rec.fovLock && enough);
+    const stages = coarse ? [[50, 60, 67, 75, 85, 95, 105, 115, 125].map((d) => d / state.fov), [0.94, 0.97, 1, 1.03, 1.06]] : [[0.97, 1, 1.03]];
     let fy = 0, deg = state.fov;
     for (const st of stages) {
-      fy = rec.estimate_fov(Float64Array.from(st.map((m) => toY(deg * m))));
+      const ok = st.filter((m) => !rec.fovLock || (deg * m >= rec.fovLock * 0.9 && deg * m <= rec.fovLock * 1.1));
+      fy = rec.estimate_fov(Float64Array.from((ok.length ? ok : [1]).map((m) => toY(deg * m))));
       deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
     }
+    if (coarse && enough) rec.fovLock = deg;
     state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
   }
   const reg = rec.solve();

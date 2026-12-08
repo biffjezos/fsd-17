@@ -99,6 +99,7 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
   After: FOV 97.9°, **final 37/89 placed**, scene spans the lobby with floor, walls and the camera trail. Still rough: smeared slabs on the stairs, many fast stretches unconnected.
 - Causes found with the dump: (1) the first FOV search ran on a 5-frame solve and then only ±3 % refinement, so a wrong value stuck. Now the coarse search (50-125°) repeats when
   the frames have doubled with <60 % placed, and at the final solve; `Reconstruction.estimate_fov` uses only the first 30 frames (it is a full solve per candidate and blocks the page).
+  (SUPERSEDED later the same day: re-searching every solve made the value wander 50-117° and one final solve placed 3 frames; see the "documentation audit" section: estimate once, then lock.)
   (2) The frame quarantine (`QUARANTINE_PX`) was 5 px but real footage with monocular depth averages 4-5 px, so half of the good frames were dropped: 8 px places 23 → 42/89 at 100°.
   Tried and NOT helpful on this clip (do not retry): looser inlier ratio/count (0.15/18), larger reprojection threshold (8-12 px), 3000 RANSAC iterations, 2500 features (unstable).
   (3) `Sfm.rej` / `adj_fail` were never reset, so the status line grew with every solve; reset at the start of `solve`.
@@ -110,4 +111,30 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
   splits the solve (without gyro) is bridged with the gyro (all 24 frames, rotation < 3°). NOT verified with a real phone, and footage files have no gyro, so the lobby render does not use it.
 - Open (from this clip): ~50 of 89 keyframes still unconnected. ORB matching on glass, railings and blur; next real fixes are learned features/matcher, a denser keyframe cap than 90 for fast
   walks, or the depth network at a non-square input (depth is 196×196 for a 16:9 frame).
+
+## Documentation audit (8 Dec 2026, after Biff: "look up how to use the libraries and apply best practices, rather than turning knobs")
+What was checked against the docs, what was found, what was measured. All numbers: the lobby clip above (30 s, 640×360), SfM only, same frames unless stated.
+- **Depth Anything V2** (HF `preprocessor_config.json`, official `dpt.py`): `keep_aspect_ratio`, `ensure_multiple_of: 14`, bicubic, ImageNet mean/std, input 518. Our Rust `preprocess` already
+  normalises right; the shipped ONNX files are fixed SQUARE (196², 266², …), so a 16:9 frame is squashed. I expected an aspect-correct re-export to help and MEASURED it first (torch, official
+  weights, mean relative depth error vs a 518 aspect-correct reference over 12 frames): 196² **28 %**, 266² **14 %**, 196×350 (same cost as 266²) **19 %**, 252×448 **12 %**.
+  Resolution/tokens dominate, aspect does not: a re-export is NOT worth it. 196² is simply coarse: SfM with 266² depth gives +15-25 % verified edges and ~+7 placed frames; the "Depth detail"
+  button already offers it (default stays 196 for phones). Scripts: scratchpad only (`depth_compare.py`, `redepth.py`: torch venv from PyPI works in the cloud container, the PyTorch CPU index does not).
+- **ORB** (ORB-SLAM paper, `ORBextractor`: 8 levels, scale 1.2, geometric per-level budget): ours had 2 levels. Now 8 levels × 1.2 (`orb::extract`), keypoints in original-image coordinates.
+  The test `matches_survive_a_scale_change` (1.6× zoom-out) fails with 1 level (8 of 20 matches right) and passes with 8. A/B on the real clip: 1 level 13-24 placed; old 2 levels 40-44; 8 levels
+  35-44 placed with 15-25 % more verified edges and less FOV sensitivity. A modest gain, not a breakthrough.
+- **Keyframes** (ORB-SLAM paper: insert when the frame tracks < 90 % of the reference keyframe's points, i.e. dense keyframes): our 0.5 on raw mutual matches was far sparser, and the pyramid
+  extractor made it pick only 54 keyframes (14 placed). Footage now starts at 0.8 and `pickKeyframes` relaxes it until ≤ 90 remain (`OVERLAP`); live capture keeps 0.5 (`LIVE_OVERLAP`, a phone
+  cannot afford dense keyframes; untested). Developer override `p:overlap`.
+- **Bug found from the logs, not from a knob**: the spanning tree root was the frame with the highest inlier DEGREE, so a tight pocket of 5 mutually matching frames beat the 40-frame lobby and the
+  solve placed 5 instead of 30-45, differing from solve to solve. The root now comes from the LARGEST connected component (`choose_root`, COLMAP also keeps the largest model; unit test).
+- **FOV**: it is a camera property. Estimated once from the first 30 frames (provisional value at the first solve, real search when ≥ 30 frames exist or at the final solve), then locked; later
+  solves refine only within ±10 % (`rec.fovLock`). On this clip FOV is weakly identifiable (80-120° all place about the same), 92° and 117° were both picked in different runs.
+- **Two-view geometry** (COLMAP / MathWorks: verify with the epipolar model, 4 px threshold): I added an epipolar-scored fallback (hypotheses from depth, scored by `b_j·(t×R b_i)`, scale from depth).
+  It did NOT connect anything new and slightly lowered placed frames (44 → 43), so it was reverted.
+- **What actually limits this clip**: frames 0-45 (entrance + lobby, ~15 s) form one component and are all placed; the staircase after that (identical wooden steps, evenly spaced railing bars,
+  forward motion) has NO verified edge even between adjacent keyframes (60-110 matches, ≤ 25 inliers): repetitive structure is where descriptor matching fails and where epipolar checks accept the
+  wrong matches too (a step-shifted match slides along the epipolar line). Real fixes: a learned matcher (SuperPoint + LightGlue/LoFTR as ONNX), or the gyro on a phone (`gyro_edge`).
+- Final runs of the app (headless, CPU): depth detail 196 → 33/90 placed, 266 → 45/85 at the best solve (the final 31/90 solve was discarded by the keep-the-better-scene rule); before this session's
+  fixes the same clip gave 2/89 (final). The solve is still noisy between calls; use `tools/render_footage.mjs --dump` + `SWEEP=1` / `COMPONENTS=1 FOV=..` on `real_dump` to look at it.
+- Not checked in the docs (performance only, no effect on these results): ONNX Runtime Web threads / `proxy` / WebGPU settings; the harness runs single-threaded CPU wasm.
 

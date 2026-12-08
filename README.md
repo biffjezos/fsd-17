@@ -64,9 +64,10 @@ cd web && python3 -m http.server 8000
 Real-video dev harness: `SFM_DUMP=dir cargo test --release real_dump -- --ignored --nocapture`.
 
 ## Developer harness
-`node tools/render_footage.mjs <video.mp4> <outDir> [--ort <onnxruntime-web dist>]` drives the real app headlessly (depth,
+`node tools/render_footage.mjs <video.mp4> <outDir> [--ort <onnxruntime-web dist>] [--set detail=266] [--dump <dir>]` drives the real app headlessly (depth,
 segmentation, SfM, fusion), writes screenshots of every view plus `stats.json`, and exits non-zero when fewer than
-`--min-placed` frames get a pose. Use it on a real clip before pushing changes to the pipeline.
+`--min-placed` frames get a pose. `--dump` writes the keyframes for `SFM_DUMP=<dir> cargo test --release real_dump -- --ignored --nocapture`
+(`SWEEP=1` placed frames per FOV, `COMPONENTS=1 FOV=90` connected components). Use it on a real clip before pushing changes to the pipeline.
 
 ## Models
 Metric Depth Anything V2 Small (indoor / outdoor), re-exported at fixed input sizes

@@ -75,6 +75,43 @@ impl Frame {
 /// half of the frames that were fine (lobby clip, 100°: 23 → 42 of 89 placed); `fuse` still prefers the best-fitting frames.
 const QUARANTINE_PX: f64 = 8.0;
 
+/// Root of the spanning tree: the best connected frame OF THE LARGEST CONNECTED COMPONENT (most frames; ties by total inliers).
+/// Only one component is placed, so picking the frame with the highest inlier degree overall let a tight pocket of mutually
+/// matching frames (tiny baselines, a repetitive stretch) win and discard the big model. Incremental SfM (COLMAP) keeps the largest
+/// reconstructed model for the same reason.
+fn choose_root(n: usize, edges: &[Edge], deg: &[usize]) -> Option<usize> {
+    fn find(c: &mut [usize], i: usize) -> usize {
+        let mut r = i;
+        while c[r] != r {
+            r = c[r];
+        }
+        let mut k = i;
+        while c[k] != r {
+            let next = c[k];
+            c[k] = r;
+            k = next;
+        }
+        r
+    }
+    let mut comp: Vec<usize> = (0..n).collect();
+    for e in edges {
+        let (a, b) = (find(&mut comp, e.i), find(&mut comp, e.j));
+        comp[a] = b;
+    }
+    let (mut size, mut weight) = (vec![0usize; n], vec![0usize; n]);
+    for i in 0..n {
+        let r = find(&mut comp, i);
+        size[r] += 1;
+        weight[r] += deg[i];
+    }
+    let best = (0..n)
+        .filter(|&r| size[r] > 0 && weight[r] > 0)
+        .max_by_key(|&r| (size[r], weight[r]))?;
+    (0..n)
+        .filter(|&i| find(&mut comp, i) == best)
+        .max_by_key(|&i| deg[i])
+}
+
 pub struct Edge {
     pub i: usize,
     pub j: usize,
@@ -425,10 +462,9 @@ impl Sfm {
                 deg[e.i] += e.inliers.len();
                 deg[e.j] += e.inliers.len();
             }
-            let root = (0..n).max_by_key(|&i| deg[i]).unwrap_or(0);
-            if deg[root] == 0 {
+            let Some(root) = choose_root(n, &self.edges, &deg) else {
                 return 0;
-            }
+            };
             self.poses[root] = Some(Pose {
                 r: I3,
                 p: [0.0; 3],
@@ -788,6 +824,31 @@ mod tests {
     }
 
     #[test]
+    fn the_root_comes_from_the_largest_component_not_from_the_densest_pocket() {
+        let edge = |i: usize, j: usize, inliers: usize| Edge {
+            i,
+            j,
+            sim: Sim3 {
+                s: 1.0,
+                r: I3,
+                t: [0.0; 3],
+            },
+            inliers: vec![(0, 0); inliers],
+        };
+        // a tight pocket 0-1-2 with 500 inliers per edge, and a chain 3-4-5-6-7 with 50 per edge
+        let mut edges = vec![edge(0, 1, 500), edge(1, 2, 500), edge(0, 2, 500)];
+        edges.extend((3..7).map(|i| edge(i, i + 1, 50)));
+        let mut deg = vec![0usize; 8];
+        for e in &edges {
+            deg[e.i] += e.inliers.len();
+            deg[e.j] += e.inliers.len();
+        }
+        let root = choose_root(8, &edges, &deg).unwrap();
+        assert!((3..8).contains(&root), "root {root} is in the small pocket");
+        assert_eq!(choose_root(3, &[], &[0, 0, 0]), None);
+    }
+
+    #[test]
     fn retain_drops_frames_and_the_rest_solves_again() {
         let mut s = Sfm::new(1.0);
         for _ in 0..4 {
@@ -868,6 +929,45 @@ mod tests {
                     sfm.edges.len()
                 );
             }
+        }
+        if std::env::var("COMPONENTS").is_ok() {
+            let long = std::env::var("FOV")
+                .ok()
+                .and_then(|x| x.parse::<f64>().ok())
+                .unwrap_or(90.0)
+                .to_radians();
+            let (w, h) = (v[0] as f64, v[1] as f64);
+            sfm.fov_y = if w >= h {
+                2.0 * ((long / 2.0).tan() * h / w).atan()
+            } else {
+                long
+            };
+            sfm.solve();
+            let n = sfm.frames.len();
+            let mut comp: Vec<usize> = (0..n).collect();
+            fn find(c: &mut Vec<usize>, i: usize) -> usize {
+                if c[i] != i {
+                    let r = find(c, c[i]);
+                    c[i] = r;
+                }
+                c[i]
+            }
+            for e in &sfm.edges {
+                let (a, b) = (find(&mut comp, e.i), find(&mut comp, e.j));
+                comp[a] = b;
+            }
+            let mut sizes = std::collections::BTreeMap::new();
+            for i in 0..n {
+                let r = find(&mut comp, i);
+                sizes.entry(r).or_insert_with(Vec::new).push(i);
+            }
+            let mut v2: Vec<&Vec<usize>> = sizes.values().collect();
+            v2.sort_by_key(|c| std::cmp::Reverse(c.len()));
+            for c in v2.iter().take(8) {
+                eprintln!("component of {:2}: {:?}", c.len(), c);
+            }
+            let placed: Vec<usize> = (0..n).filter(|&k| sfm.poses[k].is_some()).collect();
+            eprintln!("placed {:?}", placed);
         }
         let nf: Vec<usize> = sfm.frames.iter().map(|f| f.xy.len()).collect();
         eprintln!("{} frames, features per frame: {:?}", i, nf);

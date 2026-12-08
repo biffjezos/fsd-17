@@ -1,6 +1,6 @@
 // Headless end-to-end run: video file -> the real app (depth + segmentation + SfM + fusion) -> screenshots.
 //
-//   node tools/render_footage.mjs <video.mp4> <outDir> [--ort <dir with onnxruntime-web dist>] [--timeout <s>] [--dump <dir>]
+//   node tools/render_footage.mjs <video.mp4> <outDir> [--ort <dir with onnxruntime-web dist>] [--timeout <s>] [--dump <dir>] [--set key=value ...]
 //
 // The app loads onnxruntime-web from jsDelivr; offline (CI / sandbox) pass --ort with the `dist/` folder of the
 // same version (`npm pack onnxruntime-web@<ORT_VERSION>`), requests to the CDN are answered from it.
@@ -21,6 +21,8 @@ const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 
 const ortDir = opt('ort', null);
 const timeoutS = +opt('timeout', 1500);
 const minPlaced = +opt('min-placed', 8);
+const sets = [];
+for (let i; (i = args.indexOf('--set')) >= 0;) sets.push(args.splice(i, 2)[1]);   // --set detail=266 : app settings (localStorage)
 const dumpDir = opt('dump', null);   // keyframes in the format of `SFM_DUMP=dir cargo test --release real_dump -- --ignored --nocapture`
 const [video, outDir] = args;
 if (!video || !outDir) { console.error('usage: render_footage.mjs <video> <outDir> [--ort dir] [--timeout s] [--min-placed n]'); process.exit(2); }
@@ -48,6 +50,7 @@ if (ortDir) {
     route.fulfill({ body: fs.readFileSync(f), headers: { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'access-control-allow-origin': '*' } });
   });
 }
+if (sets.length) await ctx.addInitScript((kv) => { for (const p of kv) { const i = p.indexOf('='); localStorage.setItem(p.slice(0, i), p.slice(i + 1)); } }, sets);
 const page = await ctx.newPage();
 page.setDefaultTimeout(900000);   // a solve blocks the page's main thread for a while
 const log = fs.createWriteStream(path.join(outDir, 'console.log'));

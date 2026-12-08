@@ -119,26 +119,67 @@ fn fast_score(g: &[u8], w: usize, x: usize, y: usize, t: i32) -> i32 {
     0
 }
 
-/// Features from the image and from its half-size copy (the coarse ones survive motion blur).
-pub fn extract(gray: &[u8], w: usize, h: usize, max: usize) -> Features {
-    let mut f = extract_level(gray, w, h, max * 2 / 3);
-    let (hw, hh) = (w / 2, h / 2);
-    let half: Vec<u8> = (0..hw * hh)
-        .map(|k| {
-            let (x, y) = (2 * (k % hw), 2 * (k / hw));
-            ((gray[y * w + x] as u32
-                + gray[y * w + x + 1] as u32
-                + gray[(y + 1) * w + x] as u32
-                + gray[(y + 1) * w + x + 1] as u32)
-                / 4) as u8
-        })
-        .collect();
-    let c = extract_level(&half, hw, hh, max / 3);
-    for (p, d) in c.xy.iter().zip(&c.desc) {
-        f.xy.push([p[0] * 2.0 + 0.5, p[1] * 2.0 + 0.5]);
-        f.desc.push(*d);
+/// Pyramid as in ORB-SLAM (Mur-Artal et al. 2015): 8 levels, scale factor 1.2. Walking towards a wall changes the scale of
+/// everything by 1.2-1.5x between keyframes; a corner is only matched when it is also described at a similar scale.
+const LEVELS: usize = 8;
+const SCALE: f32 = 1.2;
+
+/// Bilinear resize (pixel centres aligned).
+fn resize(g: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+    let mut out = vec![0u8; nw * nh];
+    for y in 0..nh {
+        let sy = ((y as f32 + 0.5) * h as f32 / nh as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, fy) = (sy as usize, sy.fract());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..nw {
+            let sx = ((x as f32 + 0.5) * w as f32 / nw as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, fx) = (sx as usize, sx.fract());
+            let x1 = (x0 + 1).min(w - 1);
+            let p = |xx: usize, yy: usize| g[yy * w + xx] as f32;
+            let v = (p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx) * (1.0 - fy)
+                + (p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx) * fy;
+            out[y * nw + x] = (v + 0.5) as u8;
+        }
     }
-    f
+    out
+}
+
+/// Features from an 8-level image pyramid (scale 1.2). The budget `max` is split over the levels as a geometric series
+/// (finest level most), keypoints are returned in the coordinates of the original image.
+pub fn extract(gray: &[u8], w: usize, h: usize, max: usize) -> Features {
+    let f = 1.0 / SCALE;
+    let norm = (1.0 - f.powi(LEVELS as i32)) / (1.0 - f);
+    let mut out = Features {
+        xy: vec![],
+        desc: vec![],
+    };
+    let mut cur = gray.to_vec();
+    let (mut cw, mut ch) = (w, h);
+    for lvl in 0..LEVELS {
+        let sc = SCALE.powi(lvl as i32);
+        if lvl > 0 {
+            let (nw, nh) = (
+                (w as f32 / sc).round() as usize,
+                (h as f32 / sc).round() as usize,
+            );
+            if nw < 2 * BORDER + 4 || nh < 2 * BORDER + 4 {
+                break;
+            }
+            cur = resize(&cur, cw, ch, nw, nh);
+            (cw, ch) = (nw, nh);
+        }
+        let budget = ((max as f32 * f.powi(lvl as i32) / norm).round() as usize).max(1);
+        let l = extract_level(&cur, cw, ch, budget);
+        for (p, d) in l.xy.iter().zip(&l.desc) {
+            // level pixel centre -> original image coordinates
+            out.xy.push([
+                (p[0] + 0.5) * w as f32 / cw as f32 - 0.5,
+                (p[1] + 0.5) * h as f32 / ch as f32 - 0.5,
+            ]);
+            out.desc.push(*d);
+        }
+    }
+    out
 }
 
 fn extract_level(gray: &[u8], w: usize, h: usize, max: usize) -> Features {
@@ -299,6 +340,33 @@ mod tests {
             .count();
         assert!(
             m.len() >= 20 && good as f32 > 0.8 * m.len() as f32,
+            "{} matches, {} right",
+            m.len(),
+            good
+        );
+    }
+
+    /// The same scene seen from 1.6x further away (a few steps back): what the pyramid is for.
+    #[test]
+    fn matches_survive_a_scale_change() {
+        let (w, h) = (300, 240);
+        let a_img = scene(w, h, 0, 0);
+        let (bw, bh) = (188usize, 150usize); // 1/1.6
+        let b_img = resize(&a_img, w, h, bw, bh);
+        let a = extract(&a_img, w, h, 800);
+        let b = extract(&b_img, bw, bh, 800);
+        let m = match_features(&a.desc, &b.desc, 0.85);
+        let k = w as f32 / bw as f32;
+        let good = m
+            .iter()
+            .filter(|&&(i, j)| {
+                let (p, q) = (a.xy[i as usize], b.xy[j as usize]);
+                ((q[0] + 0.5) * k - 0.5 - p[0]).abs() < 3.0
+                    && ((q[1] + 0.5) * k - 0.5 - p[1]).abs() < 3.0
+            })
+            .count();
+        assert!(
+            good >= 25 && good as f32 > 0.7 * m.len() as f32,
             "{} matches, {} right",
             m.len(),
             good
