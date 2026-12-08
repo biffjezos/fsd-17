@@ -357,7 +357,7 @@ export class SplatRenderer {
   }
 
   /** Draw into the current framebuffer inside viewport [x, y, w, h] (GL pixels). */
-  draw(view, proj, vp, { clear = true, bg = [0.04, 0.05, 0.07, 1] } = {}) {
+  draw(view, proj, vp, { clear = true, bg = [0.22, 0.26, 0.33, 1] } = {}) {
     const gl = this.gl;
     gl.viewport(vp[0], vp[1], vp[2], vp[3]);
     gl.enable(gl.SCISSOR_TEST);
