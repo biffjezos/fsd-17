@@ -12,6 +12,7 @@ import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, si
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./coi-sw.js').catch(() => {});
 const $ = (id) => document.getElementById(id);
 const params = { get: (k) => { try { return localStorage.getItem('p:' + k); } catch { return null; } } };
+$('buildTag').textContent = BUILD;
 const wasm = await init();
 const engine = new Engine();
 
