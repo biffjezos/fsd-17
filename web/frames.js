@@ -75,7 +75,7 @@ function pick(cands, T, maxGap) {
 }
 
 /** At most maxN keyframes: the change threshold grows until few enough remain. */
-export function selectKeyframes(cands, maxN, { change0 = 0.3, maxGap = 1.0 } = {}) {
+export function selectKeyframes(cands, maxN, { change0 = 0.1, maxGap = 0.4 } = {}) {
   let T = change0, keys = pick(cands, T, maxGap);
   while (keys.length > maxN && T < 20) { T *= 1.15; keys = pick(cands, T, maxGap); }
   return { keys, T };

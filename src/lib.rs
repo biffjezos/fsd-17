@@ -32,6 +32,8 @@ pub struct Engine {
     views: Vec<splat::View>,
     /// Camera positions of the fused frames (for hidden-point culling).
     cams: Vec<[f64; 3]>,
+    /// Remove points behind walls (off unless asked: it removed too much on some clips).
+    cull: bool,
 }
 
 #[wasm_bindgen]
@@ -49,6 +51,7 @@ impl Engine {
             boxes: vec![],
             views: vec![],
             cams: vec![],
+            cull: false,
         }
     }
 
@@ -60,6 +63,7 @@ impl Engine {
             "base_voxel" => c.base_voxel = v.max(0.005),
             "levels" => c.levels = (v as u8).clamp(1, 8),
             "max_depth" => c.max_depth = v,
+            "cull" => self.cull = v > 0.5,
             "max_age" => c.max_age = v,
             "max_radius" => c.max_radius = v,
             "max_surfels" => c.max_surfels = v as usize,
@@ -134,10 +138,13 @@ impl Engine {
     /// The surfaces the points were flattened onto (exact, grid-aligned, what the points view shows) become the planes
     /// of the plane / splat views; only before the first flatten are they searched for with RANSAC.
     fn scene_planes(&self, nrm: &[f32], max_planes: usize) -> Vec<splat::Plane> {
+        let mut found = splat::find_planes(&self.map.pos, nrm, max_planes);
         if self.planes.is_empty() {
-            return splat::find_planes(&self.map.pos, nrm, max_planes);
+            return found;
         }
-        self.planes
+        // the flattened surfaces first (exact, grid-aligned); a RANSAC plane is kept only if it is not one of them
+        let mut out: Vec<splat::Plane> = self
+            .planes
             .iter()
             .map(|&(n, o)| splat::Plane {
                 n: [n[0] as f32, n[1] as f32, n[2] as f32],
@@ -146,7 +153,16 @@ impl Engine {
                 u: [0.0; 3],
                 v: [0.0; 3],
             })
-            .collect()
+            .collect();
+        found.retain(|r| {
+            !out.iter().any(|p| {
+                let c: f32 = (0..3).map(|k| p.n[k] * r.n[k]).sum();
+                (c.abs() > 0.96 && (c.signum() * r.d - p.d).abs() < 0.25)
+                    || c.abs() > 0.99 && (c.signum() * r.d - p.d).abs() < 0.6
+            })
+        });
+        out.extend(found);
+        out
     }
     /// Splats for the Gaussian view, 11 floats each (x y z radius, nx ny nz, r g b a): flat surfaces
     /// (ceiling, floor, walls) are found, flattened and merged into big cells; the rest stays as is.
@@ -320,7 +336,7 @@ impl Engine {
         );
         self.planes = s.planes.clone();
         self.corner = flatten::corners_clear(&self.planes, self.up);
-        let hidden = self.cull_hidden();
+        let hidden = if self.cull { self.cull_hidden() } else { 0 };
         vec![
             s.directions as u32,
             s.surfaces as u32,

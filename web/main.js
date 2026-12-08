@@ -334,7 +334,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.rAvg = 0; live.lastTh = null; live.lastQueued = -1e9; live.lastSensor = null;
+    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.rAvg = 0; live.lastTh = null; live.lastQueued = -1e9; live.lastSensor = null;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
@@ -492,7 +492,7 @@ function liveCapture(t) {
   // Capture is cheap and runs at its own pace: sharp frames are stored as JPEGs in a queue and processed
   // (depth, segmentation, structure from motion) as fast as the device manages (a phone: seconds per frame).
   const vid = $('vid');
-  if (live.capturing || live.finishing || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
+  if (live.capturing || live.finishing || t - live.last < (+(params.get('interval') || (params.get('select') === 'change' ? 0.3 : 0.5))) || !vid.videoWidth) return;
   if (live.queue.length + live.kfs.length >= MAX_QUEUE || memPressure() > 1.1) {
     if (!live.full) $('status').textContent = 'Memory limit reached: no more frames are captured (the scene so far keeps refining). Stop the camera to finish.';
     live.full = true; return;
@@ -501,20 +501,27 @@ function liveCapture(t) {
   const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy (as for footage)
   const done = () => { live.capturing = false; };
   if (!big) return done();
-  // blurry frames cannot be matched, near-duplicates add nothing (see frames.js); fast turning (gyro) is blurry by definition
-  const q = quality(big), th = thumb(big);
-  live.rAvg = live.rAvg ? live.rAvg * 0.8 + q.r * 0.2 : q.r;
-  let speed = 0;
-  if (sensor.ok && live.lastSensor) {
-    const dang = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-    speed = Math.hypot(dang(sensor.a, live.lastSensor.a), dang(sensor.b, live.lastSensor.b), dang(sensor.g, live.lastSensor.g)) / Math.max(0.05, t - (live.last0 ?? t - 0.3));
+  let sh;
+  if (params.get('select') === 'change') {
+    // blurry frames cannot be matched, near-duplicates add nothing (see frames.js); fast turning (gyro) is blurry by definition
+    const q = quality(big), th = thumb(big);
+    live.rAvg = live.rAvg ? live.rAvg * 0.8 + q.r * 0.2 : q.r;
+    let speed = 0;
+    if (sensor.ok && live.lastSensor) {
+      const dang = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+      speed = Math.hypot(dang(sensor.a, live.lastSensor.a), dang(sensor.b, live.lastSensor.b), dang(sensor.g, live.lastSensor.g)) / Math.max(0.05, t - (live.last0 ?? t - 0.3));
+    }
+    live.lastSensor = { a: sensor.a, b: sensor.b, g: sensor.g }; live.last0 = t;
+    if (q.r > 0.85 || q.r > live.rAvg + 0.2 || speed > 120) return done();
+    const moved = live.lastTh ? change(th, live.lastTh) : Infinity;
+    if (moved < 0.1 && t - live.lastQueued < 0.8) return done();
+    sh = 1 - q.r;
+    live.lastTh = th; live.lastQueued = t;
+  } else {
+    sh = sharpness(big);                                       // blurry frames cannot be matched
+    live.sharpAvg = live.sharpAvg ? live.sharpAvg * 0.8 + sh * 0.2 : sh;
+    if (sh < 0.5 * live.sharpAvg) return done();
   }
-  live.lastSensor = { a: sensor.a, b: sensor.b, g: sensor.g }; live.last0 = t;
-  if (q.r > 0.85 || q.r > live.rAvg + 0.2 || speed > 120) return done();
-  const moved = live.lastTh ? change(th, live.lastTh) : Infinity;
-  if (moved < 0.3 && t - live.lastQueued < 1.5) return done();
-  const sh = 1 - q.r;
-  live.lastTh = th; live.lastQueued = t;
   const item = { t, pose: sensorPose(big.rotate), sh };
   live.canvas.toBlob((blob) => { if (blob) { item.blob = blob; live.queue.push(item); } done(); }, 'image/jpeg', 0.92);
 }
@@ -641,6 +648,17 @@ async function finishLive() {
  * loop closure, global bundle adjustment with the depth as a prior) → every depth map is fused with its
  * solved pose. No frame is placed by guesswork.
  */
+/** Sharpness of a grabbed frame: variance of a simple Laplacian on a subsampled grey image. */
+function sharpness({ rgba, w, h }) {
+  let sum = 0, sum2 = 0, n = 0;
+  const g = (x, y) => { const o = (y * w + x) * 4; return 0.3 * rgba[o] + 0.59 * rgba[o + 1] + 0.11 * rgba[o + 2]; };
+  for (let y = 2; y < h - 2; y += 2) for (let x = 2; x < w - 2; x += 2) {
+    const l = 4 * g(x, y) - g(x - 1, y) - g(x + 1, y) - g(x, y - 1) - g(x, y + 1);
+    sum += l; sum2 += l * l; n++;
+  }
+  return sum2 / n - (sum / n) ** 2;
+}
+
 // Background work: a hidden tab throttles timers to ~1 s and may be frozen. A message-channel yield is not
 // throttled, a held Web Lock plus a silent audio stream keep the page from being frozen, and the wake lock keeps
 // the screen on while it works in the foreground. (A live camera stream is stopped by Android when the page is hidden.)
@@ -676,26 +694,44 @@ async function runFootageInner(token) {
   const vid = $('vid'), dur = vid.duration;
   const seek = (t) => new Promise((r) => { vid.onseeked = () => r(); vid.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
   const tick = yieldNow;
-  // 1. scan the whole video densely on small copies: blur and change of every moment (see frames.js)
-  const dt = Math.max(0.1, dur / 300), cands = [];
-  for (let t = dt / 2; t < dur && token === live.token; t += dt) {
-    await seek(t);
-    const g = grabFrame(160);
-    if (g) cands.push({ t, ...quality(g), th: thumb(g) });
-    if (cands.length % 8 === 0) { $('status').textContent = `Choosing the keyframes: scanning the video ${Math.round(100 * t / dur)} %`; await tick(); }
+  const useNew = params.get('select') === 'change';        // the change-based selection is opt-in (it connected fewer frames on the hotel clip)
+  let picks = null, n = Math.min(+(params.get('frames') || 90), Math.max(8, Math.floor(dur / 0.3)));
+  if (useNew) {
+    // 1. scan the whole video densely on small copies: blur and change of every moment (see frames.js)
+    const dt = Math.max(0.1, dur / 300), cands = [];
+    for (let t = dt / 2; t < dur && token === live.token; t += dt) {
+      await seek(t);
+      const g = grabFrame(160);
+      if (g) cands.push({ t, ...quality(g), th: thumb(g) });
+      if (cands.length % 8 === 0) { $('status').textContent = `Choosing the keyframes: scanning the video ${Math.round(100 * t / dur)} %`; await tick(); }
+    }
+    // 2. keyframes by change (parallax), the sharpest frame of each stretch; blurry stretches are skipped
+    const { keys, T } = selectKeyframes(cands, +(params.get('frames') || 90), { change0: +(params.get('change') || 0.1), maxGap: +(params.get('gap') || 0.4) });
+    picks = keys.map((i) => cands[i]);
+    window.birdseye.picks = picks.map((c) => ({ t: +c.t.toFixed(2), r: +c.r.toFixed(2) }));
+    console.log(`keyframes: ${picks.length} of ${cands.length} moments (change threshold ${T.toFixed(2)})`, window.birdseye.picks);
+    n = picks.length;
+    if (n < 2) { stopLive(); $('status').textContent = 'Too few usable (sharp, different) frames in this video.'; return; }
   }
-  // 2. keyframes by change (parallax), the sharpest frame of each stretch; blurry stretches are skipped
-  const { keys, T } = selectKeyframes(cands, +(params.get('frames') || 90));
-  const picks = keys.map((i) => cands[i]);
-  window.birdseye.picks = picks.map((c) => ({ t: +c.t.toFixed(2), r: +c.r.toFixed(2) }));
-  console.log(`keyframes: ${picks.length} of ${cands.length} moments (change threshold ${T.toFixed(2)})`, window.birdseye.picks);
-  const n = picks.length;
-  if (n < 2) { stopLive(); $('status').textContent = 'Too few usable (sharp, different) frames in this video.'; return; }
   const kfs = [];
   let rec = null, solvedAt = 0, lastPlaced = 0;
   for (let i = 0; i < n && token === live.token; i++) {
-    await seek(picks[i].t);
-    const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
+    let big = null;
+    if (picks) {
+      await seek(picks[i].t);
+      big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
+    } else {
+      // blurry frames cannot be matched: of three moments around this slot take the sharpest
+      let bestSharp = -1, bestT = 0;
+      for (const off of [0, -0.3, 0.3]) {
+        const t = Math.min(dur - 0.01, Math.max(0, (i + 0.5 + off) * dur / n));
+        await seek(t);
+        const g = grabFrame(+(params.get('featWidth') || 640));
+        const sh = g ? sharpness(g) : 0;
+        if (sh > bestSharp) { bestSharp = sh; big = g; bestT = t; }
+      }
+      await seek(bestT);
+    }
     const fr = grabFrame();
     if (!fr || !big) continue;
     const d = await perceive(fr);
@@ -771,6 +807,7 @@ async function fuseScene(kfs, placed, o, alive) {
   const step = Math.max(o.step ?? +(params.get('every') || 3), Math.ceil(usable.length / MAX_FUSE));
   engine.clear_views();   // the old frames belong to the old scene
   engine.set_param('prune', 0);
+  engine.set_param('cull', params.get('cull') === '1' ? 1 : 0);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));

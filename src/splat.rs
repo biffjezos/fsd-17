@@ -249,7 +249,7 @@ pub fn planar_splats(
         }
         // bed, curtains, shelves... keep their own depth: only wall-like or unlabelled points join a plane
         if let Some(&c) = cls.get(i) {
-            if c != NO_CLASS && !structural_class(c) {
+            if keeps_own_depth(c) {
                 continue;
             }
         }
@@ -594,6 +594,12 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
     out
 }
 
+/// Things that stand in front of a wall / floor with a depth of their own and must not be flattened onto it (bed, sofa, chairs,
+/// table, curtains). Everything else that is labelled (a TV or shelf on the wall, a painting, a door) is part of the wall's picture.
+pub fn keeps_own_depth(c: u8) -> bool {
+    matches!(c, 7 | 15 | 18 | 19 | 23 | 30 | 12 | 126)
+}
+
 /// Make the planes obey the room: floor / ceiling exactly level (normal = ±up), walls exactly vertical and square to each
 /// other (yaw = circular mean of the walls' directions modulo 90°), the texture's `u` axis flat on that world grid.
 /// Offsets are refit on the points near each plane. Tilted planes (ramps, stairs) are left as they are.
@@ -777,7 +783,7 @@ pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View], objects
                         continue;
                     }
                     // a curtain, a bed or a shelf in front of the wall is not the wall: it keeps its own depth as loose points
-                    if lab != NO_CLASS && !structural_class(lab) {
+                    if keeps_own_depth(lab) {
                         continue;
                     }
                 }
