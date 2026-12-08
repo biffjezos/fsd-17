@@ -31,6 +31,14 @@ export class Engine {
         return ret >>> 0;
     }
     /**
+     * True when two walls meet at a clear corner (the ceiling is only built then).
+     * @returns {boolean}
+     */
+    corners_clear() {
+        const ret = wasm.engine_corners_clear(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {number}
      */
     count() {
@@ -254,6 +262,16 @@ export class Engine {
         var v7 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v7;
+    }
+    /**
+     * Gravity as the flattened surfaces see it (3 floats), empty if there is no level surface yet.
+     * @returns {Float32Array}
+     */
+    refined_up() {
+        const ret = wasm.engine_refined_up(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.

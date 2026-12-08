@@ -307,6 +307,7 @@ pub fn flatten(
         }
     }
     st.directions = dirs.len();
+    let corner_ok = corners_clear(&dirs.iter().map(|d| (*d, 0.0)).collect::<Vec<_>>(), up);
     let mut done = vec![false; n];
     let mut found: Vec<(V, f64)> = vec![];
     for axis in dirs {
@@ -314,10 +315,15 @@ pub fn flatten(
         let vertical = dot(axis, up).abs() > 0.85;
         let height = |c: f64| c * dot(axis, up).signum();
         let relaxed: Vec<usize> = (0..all.len()).filter(|&k| all[k].2.relaxed).collect();
-        let top = relaxed
-            .iter()
-            .copied()
-            .max_by(|&a, &b| height(all[a].0).total_cmp(&height(all[b].0)));
+        // the ceiling is built only once two walls meet at a clear corner
+        let top = if corner_ok {
+            relaxed
+                .iter()
+                .copied()
+                .max_by(|&a, &b| height(all[a].0).total_cmp(&height(all[b].0)))
+        } else {
+            None
+        };
         let bottom = relaxed
             .iter()
             .copied()
@@ -387,6 +393,38 @@ pub fn flatten(
     }
     st.planes = found;
     st
+}
+
+/// Two clearly different walls meet at a corner: at least two vertical surfaces whose normals are about 90° apart.
+/// Only then is the ceiling worth building (until the corners are clear its plane would be a guess in the air).
+pub fn corners_clear(planes: &[(V, f64)], up: V) -> bool {
+    let walls: Vec<V> = planes
+        .iter()
+        .map(|p| p.0)
+        .filter(|a| dot(*a, up).abs() < 0.3)
+        .collect();
+    walls
+        .iter()
+        .enumerate()
+        .any(|(i, a)| walls[i + 1..].iter().any(|b| dot(*a, *b).abs() < 0.2))
+}
+
+/// Gravity as the found surfaces see it: the mean of the normals of the (nearly) level surfaces, signed like `up`.
+/// A room is level, so this is truer than any estimate from camera directions. None if there is no level surface.
+pub fn level_up(planes: &[(V, f64)], up: V) -> Option<V> {
+    let mut s = [0.0; 3];
+    let mut n = 0;
+    for (a, _) in planes {
+        let d = dot(*a, up);
+        if d.abs() > 0.85 {
+            for k in 0..3 {
+                s[k] += a[k] * d.signum();
+            }
+            n += 1;
+        }
+    }
+    let l = dot(s, s).sqrt();
+    (n > 0 && l > 1e-9).then(|| [s[0] / l, s[1] / l, s[2] / l])
 }
 
 /// Second pass: depth that was seen on a wall, floor or ceiling is moved along its own camera ray onto the
@@ -717,10 +755,15 @@ mod ceilings {
                 if r() < 0.5 { 90 } else { 170 },
             ); // table top, same noise
         }
+        // two walls meeting at a corner: only then is the ceiling built
+        for _ in 0..3000 {
+            add([(r() - 0.5) * 0.02, r() * 2.5, r() * 2.0], 200);
+            add([r() * 2.0, r() * 2.5, (r() - 0.5) * 0.02], 200);
+        }
         let wt = vec![3.0f32; pos.len() / 4];
-        let table: Vec<usize> = (0..pos.len() / 4).filter(|i| i % 3 == 2).collect();
+        let table: Vec<usize> = (0..18000).filter(|i| i % 3 == 2).collect();
         let (c0, t0): (Vec<f32>, Vec<f32>) = (
-            (0..pos.len() / 4)
+            (0..18000)
                 .filter(|i| i % 3 == 1)
                 .map(|i| pos[i * 4 + 1])
                 .collect(),
@@ -733,14 +776,16 @@ mod ceilings {
                 .fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
             hi - lo
         };
-        let c1: Vec<f32> = (0..pos.len() / 4)
+        let c1: Vec<f32> = (0..18000)
             .filter(|i| i % 3 == 1)
             .map(|i| pos[i * 4 + 1])
             .collect();
         let t1: Vec<f32> = table.iter().map(|&i| pos[i * 4 + 1]).collect();
+        let flat = c1.iter().filter(|y| (**y - 2.5).abs() < 0.01).count();
         assert!(
-            spread(c0) > 0.12 && spread(c1) < 0.05,
-            "ceiling should flatten"
+            spread(c0) > 0.12 && flat * 100 > c1.len() * 95,
+            "ceiling should flatten: {flat} of {}",
+            c1.len()
         );
         assert!(
             spread(t1.clone()) > 0.12,

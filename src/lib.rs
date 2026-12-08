@@ -23,6 +23,8 @@ pub struct Engine {
     /// Surfaces of the last flatten and the gravity direction used for it.
     planes: Vec<([f64; 3], f64)>,
     up: [f64; 3],
+    /// Whether two walls meet at a corner (see `flatten::corners_clear`).
+    corner: bool,
 }
 
 #[wasm_bindgen]
@@ -35,6 +37,7 @@ impl Engine {
             rest: vec![],
             planes: vec![],
             up: [0.0, 1.0, 0.0],
+            corner: false,
         }
     }
 
@@ -126,7 +129,23 @@ impl Engine {
     /// read them with `plane_quad` / `plane_rgba`, and the points that are on no plane with `plane_rest`.
     pub fn plane_textures(&mut self, max_planes: u32, cell: f32) -> u32 {
         let nrm = splat::normals(&self.map.pos);
-        let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        let mut planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        if !self.corner {
+            // no clear corner yet: a ceiling plane stays a point cloud (its points fall out of every plane)
+            let up = self.up;
+            let n = self.map.pos.len() / 4;
+            let mut hs: Vec<f64> = (0..n)
+                .map(|i| (0..3).map(|k| self.map.pos[i * 4 + k] as f64 * up[k]).sum())
+                .collect();
+            hs.sort_by(|a, b| a.total_cmp(b));
+            let median = hs.get(n / 2).copied().unwrap_or(0.0);
+            planes.retain(|p| {
+                let nu: f64 = (0..3).map(|k| p.n[k] as f64 * up[k]).sum();
+                // plane n·x + d = 0, level: its height along up is -d / (n·up)
+                let level = nu.abs() > 0.85;
+                !(level && -(p.d as f64) / nu > median)
+            });
+        }
         let sp = splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell);
         self.tex = splat::plane_textures(&sp, &planes, cell);
         self.rest = sp.rest;
@@ -163,12 +182,23 @@ impl Engine {
             [ux as f64, uy as f64, uz as f64],
         );
         self.planes = s.planes.clone();
+        self.corner = flatten::corners_clear(&self.planes, self.up);
         vec![
             s.directions as u32,
             s.surfaces as u32,
             s.snapped as u32,
             s.points as u32,
         ]
+    }
+    /// Gravity as the flattened surfaces see it (3 floats), empty if there is no level surface yet.
+    pub fn refined_up(&self) -> Vec<f32> {
+        flatten::level_up(&self.planes, self.up)
+            .map(|v| vec![v[0] as f32, v[1] as f32, v[2] as f32])
+            .unwrap_or_default()
+    }
+    /// True when two walls meet at a clear corner (the ceiling is only built then).
+    pub fn corners_clear(&self) -> bool {
+        self.corner
     }
     /// Like `integrate_metric`, with a semantic class (ADE20K id, 255 = unknown) for every depth pixel.
     #[allow(clippy::too_many_arguments)]

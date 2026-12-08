@@ -501,9 +501,9 @@ function gravityUp(placed, kfs) {
  * The solved world is the first camera's frame: if the phone looked at the floor then, the whole scene is tilted.
  * Rotate all poses about the origin so that gravity points straight up (y), as the grid and the floor test expect.
  */
-function alignToGravity(placed, kfs) {
+function alignToGravity(placed, kfs, upIn) {
   if (!placed.length) return;
-  const u = gravityUp(placed, kfs), l = Math.hypot(...u);
+  const u = upIn || gravityUp(placed, kfs), l = Math.hypot(...u);
   if (!(l > 1e-6)) return;
   const up = u.map((v) => v / l);
   const c = up[1];                                  // cos of the angle between up and +y
@@ -765,7 +765,8 @@ async function fuseScene(kfs, placed, o, alive) {
     use.add(grp.reduce((best, f) => (f.err < best.err ? f : best), grp[0]).i);
   }
   const base = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
-  const up = gravityUp(placed, kfs);
+  let up = gravityUp(placed, kfs);
+  let retilt = true;
   // Two passes: the first finds the walls / floor / ceiling; in the second every view's depth on those surfaces is moved
   // onto them along its camera ray (a depth map tilts a floor differently in every view), then everything is fused again.
   const passes = o.passes ?? +(params.get('passes') || 2);
@@ -792,6 +793,16 @@ async function fuseScene(kfs, placed, o, alive) {
       if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
       state.dirty = true;
       if (!fl || fl[1] === 0) break;       // nothing to refine against
+      // a room is level: if the level surfaces found disagree with the gravity estimate, rotate the world to them and redo this pass
+      if (retilt && pass === 1) {
+        retilt = false;
+        const ru = engine.refined_up(), ul = Math.hypot(...up) || 1;
+        if (ru.length === 3 && (ru[0] * up[0] + ru[1] * up[1] + ru[2] * up[2]) / ul < 0.9998) {
+          alignToGravity(placed, kfs, Array.from(ru));
+          up = [0, 1, 0];
+          pass--; continue;
+        }
+      }
     }
   }
   } finally { state.hold = false; state.dirty = true; }
