@@ -560,7 +560,8 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
             rgba[o + 2] = c[2] as u8;
             rgba[o + 3] = 255;
         }
-        fill_holes(&mut rgba, w, h, FILL_REACH);
+        // a wall/floor is a rectangle: the whole bounding box is painted (near holes blended, far ones carried in)
+        fill_holes(&mut rgba, w, h, w.max(h).max(FILL_REACH));
         let (u, v) = plane_basis(pl);
         let at = |x: f32, y: f32| {
             [

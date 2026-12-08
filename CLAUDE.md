@@ -53,3 +53,4 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
   `wasm-bindgen target/wasm32-unknown-unknown/release/birdseye.wasm --target web --out-dir web/pkg --no-typescript`
   (`web/pkg` is committed so the site works without a build step).
 - Labelled non-structural surfels (bed, curtain, shelf, furniture; any class not in `structural_class`) never join plane cells (`planar_splats` takes `cls`) and their pixels are not painted onto planes (`View.labels`, `add_view` takes labels), so curtains/beds keep their depth and no extra boards grow from hole filling.
+- Planes are always full rectangles (`plane_textures` fills the whole bounding box, guesses replaced by real data as it grows). Passes default to up to 6 and stop early when the flattened point count changes <1 % between passes ("settled"); every new solve re-fuses, so refinement resumes with new frames. Not done: merging old/far data to cap memory on very long sessions.

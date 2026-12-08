@@ -788,10 +788,10 @@ async function fuseScene(kfs, placed, o, alive) {
   }
   const base = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
   let up = gravityUp(placed, kfs);
-  let retilt = true;
+  let retilt = true, prevFlat = -1;
   // Two passes: the first finds the walls / floor / ceiling; in the second every view's depth on those surfaces is moved
   // onto them along its camera ray (a depth map tilts a floor differently in every view), then everything is fused again.
-  const passes = o.passes ?? +(params.get('passes') || 2);
+  const passes = o.passes ?? +(params.get('passes') || 6);
   try {
   for (let pass = 1; pass <= passes && alive(); pass++) {
     state.hold = pass > 1;
@@ -815,6 +815,10 @@ async function fuseScene(kfs, placed, o, alive) {
       if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
       state.dirty = true;
       if (!fl || fl[1] === 0) break;       // nothing to refine against
+      // endless refinement, until it settles: stop when another pass flattens (nearly) the same points
+      const settled = pass > 2 && prevFlat > 0 && Math.abs(fl[2] - prevFlat) / prevFlat < 0.01;
+      prevFlat = fl[2];
+      if (settled) { state.fuseInfo += ` · settled after ${pass} passes`; break; }
       // a room is level: if the level surfaces found disagree with the gravity estimate, rotate the world to them and redo this pass
       if (retilt && pass === 1) {
         retilt = false;
