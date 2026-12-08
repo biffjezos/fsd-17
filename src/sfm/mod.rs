@@ -130,6 +130,8 @@ pub struct Sfm {
     pub err: Vec<f64>,
     /// Why sim3 verification failed, counted over all pairs: [few matches, no model, too few inliers, low inlier ratio].
     pub rej: [usize; 4],
+    /// A placed frame whose own matches still disagree by more than this (pixels at 640 px height) is dropped.
+    pub quarantine_px: f64,
     /// Adjacent pairs that failed both models: "i:matches/inliers".
     pub adj_fail: Vec<String>,
     last: (usize, usize),
@@ -146,6 +148,7 @@ impl Sfm {
             err: vec![],
             log: String::new(),
             rej: [0; 4],
+            quarantine_px: QUARANTINE_PX,
             adj_fail: vec![],
             last: (0, 0),
             seed: 0x9e3779b97f4a7c15,
@@ -606,7 +609,7 @@ impl Sfm {
 
         // quarantine: a frame whose own matches still disagree by several pixels is not trusted
         let errs = ba::frame_errors(&poses, &obs, &cam);
-        let limit = QUARANTINE_PX * self.frames[reg[0]].h as f64 / 640.0;
+        let limit = self.quarantine_px * self.frames[reg[0]].h as f64 / 640.0;
         self.err = vec![0.0; self.frames.len()];
         for (k, &i) in reg.iter().enumerate() {
             self.err[i] = errs[k] * 640.0 / self.frames[i].h as f64;
@@ -906,6 +909,9 @@ mod tests {
                 &gray, v[0], v[1], &depth, v[2], v[3], 1200,
             ));
             i += 1;
+        }
+        if let Ok(q) = std::env::var("QUAR") {
+            sfm.quarantine_px = q.parse().unwrap();
         }
         // SWEEP=1: placed frames per field of view (vertical, degrees of the long side as in the app), to see what connects
         if std::env::var("SWEEP").is_ok() {

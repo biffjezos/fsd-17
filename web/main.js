@@ -646,6 +646,7 @@ async function runFootageInner(token) {
     const { depth, labels } = d;
     d.w = d.dw; d.h = d.dh;
     rec ??= new Reconstruction(vfov(fr.w, fr.h));
+    if (params.get('quar')) rec.set_quarantine(+params.get('quar'));
     rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
     kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h, big: { rgba: big.rgba, w: big.w, h: big.h } });
     trimMemory(kfs);

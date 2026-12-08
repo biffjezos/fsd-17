@@ -138,3 +138,11 @@ What was checked against the docs, what was found, what was measured. All number
   fixes the same clip gave 2/89 (final). The solve is still noisy between calls; use `tools/render_footage.mjs --dump` + `SWEEP=1` / `COMPONENTS=1 FOV=..` on `real_dump` to look at it.
 - Not checked in the docs (performance only, no effect on these results): ONNX Runtime Web threads / `proxy` / WebGPU settings; the harness runs single-threaded CPU wasm.
 
+
+## 9 Dec 2026: the deployed build (a437f93) looked far worse on the owner's phone clip — what is known
+- Owner's screenshot (portrait plain-wall clip, points view): warped scene, slanted white wall slabs, a zig-zag camera trail. I do NOT have that clip, so this is NOT reproduced.
+- Second public clip (SLAM3R `office.zip`, 674 jpgs → 640×360/15 fps, 22 s, glass partitions, fast pans): old main (2610127) places **2/52** frames and renders almost nothing; current code places 86/90 (FOV 100-110°) and shows a recognisable but smeared office.
+  So on both public clips the PR #1 code is better than before; the regression the owner sees is on footage I cannot test.
+- **"Frames placed" is a poor quality metric.** On the office clip the mean match error of placed frames is ~5 px at every FOV, and the quarantine limit (`QUARANTINE_PX` = 8) admits frames at that error.
+  Stricter limit (dev override `p:quar`, `Reconstruction.set_quarantine`, `QUAR=` in `real_dump`): 5 px → 32/90 placed, a clean enclosure with a floor; 4 px → 17/90; 3 px → 1/90. The 8 px value was chosen because it placed more lobby frames, i.e. it was tuned to the very metric that hides warped geometry.
+- Next time: get the owner's clip (or a similar portrait plain-wall clip), render old vs new, look at the picture and at the error of placed frames; check ≥ 2 clips before changing a threshold.

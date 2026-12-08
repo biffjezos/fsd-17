@@ -719,6 +719,11 @@ impl Reconstruction {
         self.s.err.get(i as usize).copied().unwrap_or(0.0) as f32
     }
 
+    /// Developer knob: pixels (at 640 px height) of mean match disagreement above which a solved frame is dropped.
+    pub fn set_quarantine(&mut self, px: f64) {
+        self.s.quarantine_px = px;
+    }
+
     /// The phone's gyro orientation of frame `i` (camera-to-world, 16 floats, app convention). Used only to bridge adjacent
     /// frames whose features do not connect (rotation only).
     pub fn set_gyro(&mut self, i: u32, m: &[f32]) {

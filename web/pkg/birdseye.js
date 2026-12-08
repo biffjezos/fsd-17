@@ -563,6 +563,13 @@ export class Reconstruction {
         wasm.reconstruction_set_gyro(this.__wbg_ptr, val2, ptr0, len0);
     }
     /**
+     * Developer knob: pixels (at 640 px height) of mean match disagreement above which a solved frame is dropped.
+     * @param {number} px
+     */
+    set_quarantine(px) {
+        wasm.reconstruction_set_quarantine(this.__wbg_ptr, px);
+    }
+    /**
      * Match, verify, chain and bundle-adjust. Returns how many frames got a pose.
      * @returns {number}
      */
