@@ -5,10 +5,11 @@ import { SegModel } from './seg.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
 
 // ---------- setup ----------
-// ?threads=1 : register a service worker that makes the page cross-origin isolated, which lets the CPU
+// The service worker also caches the app (offline start). ?threads=1 : it makes the page cross-origin isolated, which lets the CPU
 // backend use several threads (GitHub Pages cannot send the headers itself).
-if (new URLSearchParams(location.search).get('threads') === '1' && !crossOriginIsolated && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./coi-sw.js').then(() => { if (!navigator.serviceWorker.controller) location.reload(); });
+if ('serviceWorker' in navigator) {
+  const coi = new URLSearchParams(location.search).get('threads') === '1' && !crossOriginIsolated;
+  navigator.serviceWorker.register(coi ? './coi-sw.js?coi' : './coi-sw.js').then(() => { if (coi && !navigator.serviceWorker.controller) location.reload(); }).catch(() => {});
 }
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -38,6 +39,7 @@ const state = {
   fps: 0, lastT: 0,
   inferMs: 0,
   starting: false, lastDraw: 0,
+  work: 0, idleLevel: 0, idleBusy: false,   // idle refinement (see idleTick)
   tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: params.get('source') || saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
@@ -500,6 +502,20 @@ async function decodeQueued(item) {
   return { big, small };
 }
 
+/**
+ * Memory cap: pictures (the 640 px copy and the small colour copy, ~1.5 MB per frame) are kept for at most ~120 frames,
+ * spread over the whole walk (every 2nd, 4th, ... frame as it grows). Depth, labels and the SfM features of every frame stay;
+ * a frame without its picture still helps the camera solve but is not fused or used for texture. Fusing is also limited to
+ * `maxFuse` frames per scene (`fuseScene`), and the live queue stops at 240 frames.
+ */
+const MAX_KEEP = +(params.get('maxKeep') || 120), MAX_FUSE = +(params.get('maxFuse') || 90);
+function trimMemory(kfs) {
+  let stride = 1;
+  while (kfs.length / stride > MAX_KEEP) stride *= 2;
+  if (stride === 1) return;
+  kfs.forEach((k, i) => { if (i % stride) { k.big = null; k.rgba = null; } });
+}
+
 /** Processes the queue in the background for as long as the camera session lives. */
 async function liveWorker(token) {
   while (token === live.token) {
@@ -518,6 +534,7 @@ async function liveWorker(token) {
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
       live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
       live.kfs.push(k);
+      trimMemory(live.kfs);
       window.birdseye.kfs = live.kfs;
       // growing footage: every few frames the whole set is solved again and the scene rebuilt
       if (live.kfs.length - live.solvedAt >= (live.solvedAt ? +(params.get('solveEvery') || 8) : 5) && !live.finishing) {
@@ -617,8 +634,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function runFootage(token) {
-  await keepAlive(true);
-  try { await runFootageInner(token); } finally { await keepAlive(false); }
+  await keepAlive(true); state.footageBusy = true;
+  try { await runFootageInner(token); } finally { state.footageBusy = false; await keepAlive(false); }
 }
 async function runFootageInner(token) {
   const vid = $('vid'), dur = vid.duration;
@@ -666,6 +683,7 @@ async function runFootageInner(token) {
 
 /** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
 async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
+  state.work++; state.idleLevel = 0;     // any new solve restarts the idle refinement
   $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
   await yieldNow(); await yieldNow();
   const t0 = performance.now();
@@ -685,10 +703,10 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
 }
 
 /** Keep a spread of the real frames inside the engine so the flat surfaces are painted with real pixels (see `texture_from_views`). */
-function textureViews(kfs, placed) {
+function textureViews(kfs, placed, n) {
   engine.clear_views();
   const cand = placed.filter((f) => kfs[f.i].big);
-  const take = Math.min(cand.length, +(params.get('texViews') || 36));
+  const take = Math.min(cand.length, n ?? +(params.get('texViews') || 36));
   if (!take || params.get('realtex') === '0') return;
   const t0 = performance.now();
   for (let t = 0; t < take; t++) {
@@ -707,15 +725,16 @@ function textureViews(kfs, placed) {
  */
 async function fuseScene(kfs, placed, o, alive) {
   const tick = yieldNow;
-  const step = o.step ?? +(params.get('every') || 3);
+  const usable = placed.filter((f) => kfs[f.i].rgba);
+  const step = Math.max(o.step ?? +(params.get('every') || 3), Math.ceil(usable.length / MAX_FUSE));
   engine.clear_views();   // the old frames belong to the old scene
   engine.set_param('prune', 0);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
   const use = new Set();
-  for (let g = 0; g < placed.length; g += step) {
-    const grp = placed.slice(g, g + step);
+  for (let g = 0; g < usable.length; g += step) {
+    const grp = usable.slice(g, g + step);
     use.add(grp.reduce((best, f) => (f.err < best.err ? f : best), grp[0]).i);
   }
   const base = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
@@ -726,7 +745,7 @@ async function fuseScene(kfs, placed, o, alive) {
   const passes = o.passes ?? +(params.get('passes') || 6);
   try {
   for (let pass = 1; pass <= passes && alive(); pass++) {
-    state.hold = pass > 1;
+    state.hold = pass > 1 || !!o.idle;
     engine.clear(); renderer.mesh.clear(); state.trail = [];
     state.fuseInfo = base;
     for (const f of placed) {
@@ -742,7 +761,7 @@ async function fuseScene(kfs, placed, o, alive) {
     }
     // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
     if (alive()) {
-      state.hold = false;
+      state.hold = !!o.idle;
       const fl = flattenMap(up, o);
       if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
       state.dirty = true;
@@ -764,9 +783,26 @@ async function fuseScene(kfs, placed, o, alive) {
     }
   }
   } finally { state.hold = false; state.dirty = true; }
-  if (alive()) textureViews(kfs, placed);
+  if (alive()) textureViews(kfs, placed, o.tex);
 }
 
+
+// ---------- idle refinement ----------
+// When nothing else is going on (no frames to process, no solve running) the finished scene is rebuilt with more of the frames
+// and more real-pixel views, level by level, until every frame is used. A new solve (more frames) starts over from level 0.
+const IDLE_LEVELS = [{ step: 2, tex: 64 }, { step: 1, tex: 100 }];
+setInterval(async () => {
+  const kfs = window.birdseye.kfs, placed = window.birdseye.solved;
+  if (state.idleBusy || !kfs || !placed || placed.length < 4 || state.kept || params.get('idle') === '0') return;
+  if (state.footageBusy || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
+  const lv = IDLE_LEVELS[state.idleLevel], work = state.work;
+  state.idleBusy = true;
+  try {
+    await fuseScene(kfs, placed, { idle: true, step: lv.step, tex: lv.tex }, () => state.work === work && !state.footageBusy && !live.queue.length && !live.busy);
+    if (state.work === work) { state.idleLevel++; state.fuseInfo = `${state.fuseInfo.split(' · refined')[0]} · refined ${state.idleLevel}/${IDLE_LEVELS.length} while idle`; }
+  } catch (e) { console.error('idle refine', e); state.idleLevel = IDLE_LEVELS.length; }
+  state.idleBusy = false; state.dirty = true;
+}, 3000);
 
 // ---------- UI ----------
 renderer.sizeScale = +(params.get('psize') || 0.6);
@@ -805,6 +841,7 @@ function buildMeshView() {
     const take = Math.min(placed.length, 60);
     for (let t = 0; t < take; t++) {
       const f = placed[Math.floor(t * placed.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
+      if (!k.rgba) continue;
       let depth = k.depth.map((v) => v * f.scale);
       const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
       if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, proj, p);

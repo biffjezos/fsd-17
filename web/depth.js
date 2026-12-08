@@ -62,11 +62,18 @@ export class DepthModel {
       };
       this.worker.onerror = (e) => reject(new Error('depth worker: ' + (e.message || 'failed to start')));
     });
-    this.worker.postMessage({ type: 'init', bytes, webgpu: hasWebGPU, ortBase: ORT_BASE, threads: Math.min(navigator.hardwareConcurrency || 1, 4) });
+    // which backend is faster on this phone is measured once (on a dummy image), then remembered per model
+    const key = `birdseye-ep:${this.size}:${navigator.hardwareConcurrency || 0}:${crossOriginIsolated ? 1 : 0}:${bytes.length}`;
+    const forced = new URLSearchParams(location.search).get('ep');
+    let want = !hasWebGPU ? 'wasm' : forced || localStorage.getItem(key) || 'auto';
+    if (!hasWebGPU || want === 'wasm' || want === 'webgpu') { /* decided */ } else want = 'auto';
+    this.worker.postMessage({ type: 'init', bytes, ep: want, ortBase: ORT_BASE, threads: Math.min(navigator.hardwareConcurrency || 1, 4) });
     const info = await ready;
     this.ep = info.ep;
+    this.bench = info.bench;
+    if (info.bench) { try { localStorage.setItem(key, info.ep); } catch { /* private mode */ } }
     this.fixed = info.fixed;
-    this.note = info.note || (hasWebGPU ? '' : 'no WebGPU adapter in this browser');
+    this.note = info.note || (info.bench ? `speed test: WebGPU ${info.bench.webgpu} ms vs CPU ${info.bench.wasm} ms per frame → ${info.ep}` : '') || (hasWebGPU ? '' : 'no WebGPU adapter in this browser');
     this.threads = info.threads;
     return this;
   }

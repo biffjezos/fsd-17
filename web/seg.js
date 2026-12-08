@@ -30,7 +30,7 @@ export class SegModel {
       };
       this.worker.onerror = (e) => reject(new Error('segmentation worker: ' + (e.message || 'failed to start')));
     });
-    this.worker.postMessage({ type: 'init', bytes, webgpu: false, ortBase: ORT_BASE, threads: Math.min(navigator.hardwareConcurrency || 1, 4) });
+    this.worker.postMessage({ type: 'init', bytes, ep: 'wasm', ortBase: ORT_BASE, threads: Math.min(navigator.hardwareConcurrency || 1, 4) });
     await ready;
     return this;
   }
