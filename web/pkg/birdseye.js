@@ -411,48 +411,6 @@ export class Engine {
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
 
 /**
- * Triangle mesh of one depth map (textured by that frame's camera image).
- */
-export class MeshData {
-    static __wrap(ptr) {
-        const obj = Object.create(MeshData.prototype);
-        obj.__wbg_ptr = ptr;
-        MeshDataFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        MeshDataFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_meshdata_free(ptr, 0);
-    }
-    /**
-     * @returns {Uint32Array}
-     */
-    indices() {
-        const ret = wasm.meshdata_indices(this.__wbg_ptr);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
-     * x, y, z, u, v per vertex.
-     * @returns {Float32Array}
-     */
-    verts() {
-        const ret = wasm.meshdata_verts(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-}
-if (Symbol.dispose) MeshData.prototype[Symbol.dispose] = MeshData.prototype.free;
-
-/**
  * Offline reconstruction of a whole video: add keyframes (image + depth), `solve`, read the poses.
  */
 export class Reconstruction {
@@ -518,6 +476,26 @@ export class Reconstruction {
         return ret;
     }
     /**
+     * Which frames to forget (1 = keep): too old (`max_age` s before the newest), too far (`max_radius` m from the newest placed
+     * camera, using the poses of the last solve) or beyond `max_frames` (oldest first). `times` = capture time of every frame.
+     * @param {Float64Array | number[]} times
+     * @param {number} max_age
+     * @param {number} max_radius
+     * @param {number} max_frames
+     * @returns {Uint8Array}
+     */
+    expire_mask(times, max_age, max_radius, max_frames) {
+        const val2 = +max_age;
+        const val3 = +max_radius;
+        const val4 = +max_frames;
+        const ptr0 = passArrayF64ToWasm0(times, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.reconstruction_expire_mask(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v5;
+    }
+    /**
      * @returns {string}
      */
     log() {
@@ -553,6 +531,17 @@ export class Reconstruction {
         return v1;
     }
     /**
+     * Forget the frames whose mask entry is 0 (poses are invalid until the next `solve`). Returns the frames left.
+     * @param {Uint8Array | number[]} keep
+     * @returns {number}
+     */
+    retain(keep) {
+        const ptr0 = passArray8ToWasm0(keep, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.reconstruction_retain(this.__wbg_ptr, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
      * Factor that turns frame `i`'s depth map into metres in the solved scene.
      * @param {number} i
      * @returns {number}
@@ -560,6 +549,18 @@ export class Reconstruction {
     scale(i) {
         const ret = wasm.reconstruction_scale(this.__wbg_ptr, i);
         return ret;
+    }
+    /**
+     * The phone's gyro orientation of frame `i` (camera-to-world, 16 floats, app convention). Used only to bridge adjacent
+     * frames whose features do not connect (rotation only).
+     * @param {number} i
+     * @param {Float32Array | number[]} m
+     */
+    set_gyro(i, m) {
+        const val2 = +i;
+        const ptr0 = passArrayF32ToWasm0(m, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.reconstruction_set_gyro(this.__wbg_ptr, val2, ptr0, len0);
     }
     /**
      * Match, verify, chain and bundle-adjust. Returns how many frames got a pose.
@@ -636,41 +637,6 @@ export class Scanner {
     }
 }
 if (Symbol.dispose) Scanner.prototype[Symbol.dispose] = Scanner.prototype.free;
-
-/**
- * @param {Float32Array | number[]} depth
- * @param {number} dw
- * @param {number} dh
- * @param {Float32Array | number[]} proj
- * @param {Float32Array | number[]} pose
- * @param {number} stride
- * @param {number} max_depth
- * @param {number} max_ratio
- * @returns {MeshData}
- */
-export function build_mesh(depth, dw, dh, proj, pose, stride, max_depth, max_ratio) {
-    const val4 = +dw;
-    const val5 = +dh;
-    const val6 = +stride;
-    const val7 = +max_depth;
-    const val8 = +max_ratio;
-    let ptr0, len0, ptr1, len1, ptr2, len2;
-    try {
-        ptr0 = passArrayF32ToWasm0(depth, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passArrayF32ToWasm0(proj, wasm.__wbindgen_malloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = passArrayF32ToWasm0(pose, wasm.__wbindgen_malloc);
-        len2 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
-        throw e;
-    }
-    const ret = wasm.build_mesh(ptr0, len0, val4, val5, ptr1, len1, ptr2, len2, val6, val7, val8);
-    return MeshData.__wrap(ret);
-}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -695,9 +661,6 @@ function __wbg_get_imports() {
 const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_engine_free(ptr, 1));
-const MeshDataFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_meshdata_free(ptr, 1));
 const ReconstructionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_reconstruction_free(ptr, 1));
