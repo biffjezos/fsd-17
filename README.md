@@ -25,7 +25,7 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
 you turn on the spot. Depth runs about every 0.3 s. It does not track walking.
 
 ## Views (☰ → Show)
-`both` points + textured keyframe meshes · `mesh` · `points` · `splats` (default; flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane) · `room` (walls, floor, ceiling as
+`planes` (default: every flat surface is one textured rectangle, points that are on no plane stay points) · `both` points + textured keyframe meshes · `mesh` · `points` · `splats` (flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane) · `room` (walls, floor, ceiling as
 rectangles snapped to the room's axes, `src/layout.rs`).
 Drag = orbit, pinch = zoom, two-finger drag = move, ◎/▣ = centre on the camera or the whole scene.
 

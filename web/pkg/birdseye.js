@@ -104,6 +104,48 @@ export class Engine {
         return v1;
     }
     /**
+     * 4 corners (12 floats) then width and height in texels of plane `i`'s texture.
+     * @param {number} i
+     * @returns {Float32Array}
+     */
+    plane_quad(i) {
+        const ret = wasm.engine_plane_quad(this.__wbg_ptr, i);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Splats (11 floats each) of the points that lie on no plane.
+     * @returns {Float32Array}
+     */
+    plane_rest() {
+        const ret = wasm.engine_plane_rest(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {number} i
+     * @returns {Uint8Array}
+     */
+    plane_rgba(i) {
+        const ret = wasm.engine_plane_rgba(this.__wbg_ptr, i);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Textured planes: finds the flat surfaces and renders each into a texture. Returns how many there are;
+     * read them with `plane_quad` / `plane_rgba`, and the points that are on no plane with `plane_rest`.
+     * @param {number} max_planes
+     * @param {number} cell
+     * @returns {number}
+     */
+    plane_textures(max_planes, cell) {
+        const ret = wasm.engine_plane_textures(this.__wbg_ptr, max_planes, cell);
+        return ret >>> 0;
+    }
+    /**
      * Pointer to count×[x, y, z, radius] f32 in WASM memory.
      * @returns {number}
      */
@@ -410,6 +452,11 @@ function getArrayF32FromWasm0(ptr, len) {
 function getArrayU32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
+function getArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
 }
 
 let cachedFloat32ArrayMemory0 = null;

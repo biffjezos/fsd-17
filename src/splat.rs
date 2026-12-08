@@ -230,7 +230,7 @@ pub fn planar_splats(
     col: &[u8],
     planes: &[Plane],
     cell: f32,
-) -> Vec<f32> {
+) -> Splatted {
     let n = pos.len() / 4;
     let mut owner = vec![u8::MAX; n];
     for i in 0..n {
@@ -249,6 +249,8 @@ pub fn planar_splats(
         owner[i] = best.1;
     }
     let mut out = Vec::with_capacity(n * 11);
+    let mut cell_out: Vec<f32> = vec![];
+    let mut meta: Vec<(u8, i32, i32)> = vec![];
     type Acc = ([f64; 3], [f64; 4], f64);
     let mut cells: HashMap<(u8, i32, i32), Acc> = HashMap::new();
     for i in 0..n {
@@ -350,9 +352,10 @@ pub fn planar_splats(
         }
         let _ = pl;
     }
-    for ((k, _, _), (p, c, w)) in cells.iter() {
+    for ((k, cx, cy), (p, c, w)) in cells.iter() {
         let pl = &planes[*k as usize];
-        out.extend_from_slice(&[
+        meta.push((*k, *cx, *cy));
+        cell_out.extend_from_slice(&[
             (p[0] / w) as f32,
             (p[1] / w) as f32,
             (p[2] / w) as f32,
@@ -368,6 +371,7 @@ pub fn planar_splats(
     }
     for (k, x, y, m) in fills {
         let pl = &planes[k as usize];
+        meta.push((k, x, y));
         let (u, v) = plane_basis(pl);
         let (fx, fy) = ((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell);
         let p = [
@@ -375,7 +379,7 @@ pub fn planar_splats(
             u[1] * fx + v[1] * fy - pl.n[1] * pl.d,
             u[2] * fx + v[2] * fy - pl.n[2] * pl.d,
         ];
-        out.extend_from_slice(&[
+        cell_out.extend_from_slice(&[
             p[0],
             p[1],
             p[2],
@@ -388,6 +392,97 @@ pub fn planar_splats(
             m[2] as f32,
             m[3] as f32,
         ]);
+    }
+    Splatted {
+        rest: out,
+        cells: cell_out,
+        meta,
+    }
+}
+
+/// Result of `planar_splats`: points that are on no plane, and one flat cell per occupied (or hole-filled)
+/// cell of every plane (`meta` = plane index, cell x, cell y).
+pub struct Splatted {
+    pub rest: Vec<f32>,
+    pub cells: Vec<f32>,
+    pub meta: Vec<(u8, i32, i32)>,
+}
+
+impl Splatted {
+    /// Rest and cells together, 11 floats per splat.
+    pub fn all(mut self) -> Vec<f32> {
+        self.rest.append(&mut self.cells);
+        self.rest
+    }
+}
+
+/// A flat surface as a texture: 4 corners (c00, c10, c11, c01; xyz each) and an RGBA image whose
+/// transparent texels are not part of the surface.
+pub struct PlaneTex {
+    pub corners: [f32; 12],
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// Textures for the planes: every plane's cells are written into one image.
+pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTex> {
+    let mut out = vec![];
+    for (k, pl) in planes.iter().enumerate() {
+        let items: Vec<(i32, i32, usize)> = sp
+            .meta
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.0 as usize == k)
+            .map(|(i, m)| (m.1, m.2, i))
+            .collect();
+        if items.len() < 100 {
+            continue;
+        }
+        let (x0, x1) = (
+            items.iter().map(|c| c.0).min().unwrap(),
+            items.iter().map(|c| c.0).max().unwrap(),
+        );
+        let (y0, y1) = (
+            items.iter().map(|c| c.1).min().unwrap(),
+            items.iter().map(|c| c.1).max().unwrap(),
+        );
+        let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+        if w > 1500 || h > 1500 {
+            continue;
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        for &(x, y, i) in &items {
+            let o = ((y - y0) as usize * w + (x - x0) as usize) * 4;
+            let c = &sp.cells[i * 11 + 7..i * 11 + 10];
+            rgba[o] = c[0] as u8;
+            rgba[o + 1] = c[1] as u8;
+            rgba[o + 2] = c[2] as u8;
+            rgba[o + 3] = 255;
+        }
+        let (u, v) = plane_basis(pl);
+        let at = |x: f32, y: f32| {
+            [
+                u[0] * x + v[0] * y - pl.n[0] * pl.d,
+                u[1] * x + v[1] * y - pl.n[1] * pl.d,
+                u[2] * x + v[2] * y - pl.n[2] * pl.d,
+            ]
+        };
+        let (fx0, fx1) = (x0 as f32 * cell, (x1 + 1) as f32 * cell);
+        let (fy0, fy1) = (y0 as f32 * cell, (y1 + 1) as f32 * cell);
+        let mut corners = [0.0f32; 12];
+        for (j, (x, y)) in [(fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)]
+            .iter()
+            .enumerate()
+        {
+            corners[j * 3..j * 3 + 3].copy_from_slice(&at(*x, *y));
+        }
+        out.push(PlaneTex {
+            corners,
+            w,
+            h,
+            rgba,
+        });
     }
     out
 }
@@ -490,7 +585,7 @@ mod tests {
             "ceiling offset {}",
             ceil.d
         );
-        let sp = planar_splats(&pos, &nrm, &col, &planes, 0.08);
+        let sp = planar_splats(&pos, &nrm, &col, &planes, 0.08).all();
         let cnt = sp.len() / 11;
         assert!(cnt < n / 3, "{cnt} splats from {n} points");
         // every flattened ceiling splat lies exactly on the plane

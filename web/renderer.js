@@ -130,7 +130,7 @@ const MESH_FS = `#version 300 es
 precision mediump float;
 uniform sampler2D u_tex;
 in vec2 v_uv; out vec4 o;
-void main() { o = vec4(texture(u_tex, v_uv).rgb, 1.0); }`;
+void main() { vec4 c = texture(u_tex, v_uv); if (c.a < 0.5) discard; o = vec4(c.rgb, 1.0); }`;
 
 /**
  * Textured keyframe meshes: each keyframe is a depth-map grid mesh textured with
@@ -263,6 +263,7 @@ export class SplatRenderer {
     }
     gl.bindVertexArray(null);
     this.showRoom = false;
+    this.showPlanes = false;
     this.showGauss = false;
     this.g = null;               // CPU copies for depth sorting: { pos, nrm, col, n }
     this.gSortedView = null; this.gSortAt = 0;
@@ -378,6 +379,7 @@ export class SplatRenderer {
     gl.drawArrays(gl.LINES, 0, this.lineCount);
 
     if (this.mesh && this.showMesh) this.mesh.draw(view, proj);
+    if (this.planes && this.showPlanes) this.planes.draw(view, proj);
 
     if (this.showRoom && this.roomTris > 0) {
       gl.useProgram(this.line);

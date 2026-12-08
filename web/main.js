@@ -21,6 +21,7 @@ const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
 if (!gl) { $('status').textContent = 'WebGL2 not available'; throw new Error('no webgl2'); }
 const renderer = new SplatRenderer(gl);
 renderer.mesh = new MeshRenderer(gl);
+renderer.planes = new MeshRenderer(gl, 64);   // textured flat surfaces
 const drone = new DroneCam();
 drone.attach(canvas);
 drone.attach($('overlay'));
@@ -37,7 +38,7 @@ const state = {
   inferMs: 0,
   starting: false, lastDraw: 0,
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: params.get('show') || 'splats',                 // splats | both | mesh | points | room
+  show: params.get('show') || 'planes',                 // planes | splats | both | mesh | points | room
   size: 196,
   fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
   orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
@@ -139,23 +140,46 @@ function syncRoom() {
 }
 
 let gaussN = -1, gaussAt = 0;
+function uploadSplats(sp) {
+  const m = sp.length / 11;
+  const pos = new Float32Array(m * 4), nrm = new Float32Array(m * 3), col = new Uint8Array(m * 4);
+  for (let i = 0; i < m; i++) {
+    const o = i * 11;
+    pos.set(sp.subarray(o, o + 4), i * 4); nrm.set(sp.subarray(o + 4, o + 7), i * 3);
+    col[i * 4] = sp[o + 7]; col[i * 4 + 1] = sp[o + 8]; col[i * 4 + 2] = sp[o + 9]; col[i * 4 + 3] = sp[o + 10];
+  }
+  renderer.uploadGauss(pos, nrm, col, m);
+  return m;
+}
 /** Gaussian splats: normals, flat surfaces (ceiling, floor, walls) flattened and merged, then uploaded. At most every 1.5 s. */
 function syncGauss() {
   const n = engine.count(), now = performance.now();
   if (n === gaussN || now - gaussAt < 1500) return;
   gaussN = n; gaussAt = now;
   try {
-    const sp = engine.splats(state.planes, state.cell);
-    const m = sp.length / 11;
-    const pos = new Float32Array(m * 4), nrm = new Float32Array(m * 3), col = new Uint8Array(m * 4);
-    for (let i = 0; i < m; i++) {
-      const o = i * 11;
-      pos.set(sp.subarray(o, o + 4), i * 4); nrm.set(sp.subarray(o + 4, o + 7), i * 3);
-      col[i * 4] = sp[o + 7]; col[i * 4 + 1] = sp[o + 8]; col[i * 4 + 2] = sp[o + 9]; col[i * 4 + 3] = sp[o + 10];
-    }
-    renderer.uploadGauss(pos, nrm, col, m);
+    const m = uploadSplats(engine.splats(state.planes, state.cell));
     state.gaussInfo = `${m.toLocaleString()} splats from ${n.toLocaleString()} points`;
   } catch (e) { $('status').textContent = 'Splat view failed: ' + e.message; }
+}
+
+let planeN = -1, planeAt = 0;
+const QUAD_IDX = Uint32Array.from([0, 1, 2, 0, 2, 3]);
+/** Textured planes: every flat surface is one textured rectangle; the points that are on no plane stay points. At most every 2 s. */
+function syncPlanes() {
+  const n = engine.count(), now = performance.now();
+  if (n === planeN || now - planeAt < 2000) return;
+  planeN = n; planeAt = now;
+  try {
+    const k = engine.plane_textures(state.planes, state.cell);
+    renderer.planes.clear();
+    for (let i = 0; i < k; i++) {
+      const q = engine.plane_quad(i);
+      const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
+      renderer.planes.add(verts, QUAD_IDX, engine.plane_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
+    }
+    const m = uploadSplats(engine.plane_rest());
+    state.gaussInfo = `${k} textured planes + ${m.toLocaleString()} loose points`;
+  } catch (e) { $('status').textContent = 'Plane view failed: ' + e.message; }
 }
 
 function setCam(pose) {
@@ -172,7 +196,7 @@ function stats() {
     `build ${BUILD} · ${engine.count().toLocaleString()} surfels` +
     (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
-    (state.show === 'splats' && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
+    ((state.show === 'splats' || state.show === 'planes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
     (state.show === 'room' && state.roomInfo ? ` · ${state.roomInfo}` : '') +
     (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
@@ -192,7 +216,8 @@ function updateButtons() {
   $('btnFov').textContent = `Fov ${state.fov}°`;
   $('btnShow').textContent = `Show: ${state.show}`;
   renderer.showRoom = state.show === 'room';
-  renderer.showGauss = state.show === 'splats';
+  renderer.showGauss = state.show === 'splats' || state.show === 'planes';
+  renderer.showPlanes = state.show === 'planes';
   renderer.showPoints = state.show === 'both' || state.show === 'points';
   renderer.showMesh = state.show === 'both' || state.show === 'mesh';
   $('btnEnv').textContent = `Env: ${state.env}`;
@@ -223,6 +248,7 @@ function frame(tms) {
   drone.follow(state.cam, dt);
   if (state.dirty) syncMap();
   if (state.show === 'splats') syncGauss();
+  if (state.show === 'planes') syncPlanes();
   if (state.show === 'room') syncRoom();
   renderer.setLines(state.cam, state.trail);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
@@ -511,7 +537,7 @@ async function fuseScene(kfs, placed, o, alive) {
     const k = kfs[f.i], depth = k.depth.map((v) => v * f.scale);
     const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p = Float32Array.from(f.pose);
     engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, p, f.i * 0.1);
-    if (o.mesh ?? state.show !== 'points') {
+    if (o.mesh ?? (state.show === 'mesh' || state.show === 'both')) {
       const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
       renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
       m.free();
@@ -551,8 +577,9 @@ $('btnFov').onclick = () => {
   store('fov', state.fov); updateButtons();
 };
 $('btnShow').onclick = () => {
-  const order = ['both', 'mesh', 'points', 'splats', 'room'];
+  const order = ['planes', 'splats', 'both', 'mesh', 'points', 'room'];
   state.show = order[(order.indexOf(state.show) + 1) % order.length];
+  gaussN = -1; planeN = -1;
   updateButtons();
 };
 $('btnMenu').onclick = () => {
@@ -589,7 +616,7 @@ $('fileModel').onchange = async (e) => {
     $('status').textContent = `Loaded ${f.name} (${(f.size / 1e6).toFixed(1)} MB) as the ${slot} model. It is used the next time you start.`;
   } catch (err) { $('status').textContent = 'Could not load model: ' + err.message; }
 };
-$('btnClear').onclick = () => { engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = []; state.dirty = true; };
+$('btnClear').onclick = () => { renderer.planes.clear(); gaussN = -1; planeN = -1; engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = []; state.dirty = true; };
 $('btnCam').onclick = () => {
   const order = ['chase', 'top', 'orbit'];
   drone.mode = order[(order.indexOf(drone.mode) + 1) % order.length];

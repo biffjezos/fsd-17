@@ -20,6 +20,8 @@ pub struct Engine {
     map: map::SurfelMap,
     /// Surfels forgotten since the last clear: carved, aged out, too far.
     forgot: [u32; 3],
+    tex: Vec<splat::PlaneTex>,
+    rest: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -29,6 +31,8 @@ impl Engine {
         Engine {
             map: map::SurfelMap::new(map::Config::default()),
             forgot: [0; 3],
+            tex: vec![],
+            rest: vec![],
         }
     }
 
@@ -120,7 +124,32 @@ impl Engine {
     pub fn splats(&self, max_planes: u32, cell: f32) -> Vec<f32> {
         let nrm = splat::normals(&self.map.pos);
         let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
-        splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell)
+        splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell).all()
+    }
+    /// Textured planes: finds the flat surfaces and renders each into a texture. Returns how many there are;
+    /// read them with `plane_quad` / `plane_rgba`, and the points that are on no plane with `plane_rest`.
+    pub fn plane_textures(&mut self, max_planes: u32, cell: f32) -> u32 {
+        let nrm = splat::normals(&self.map.pos);
+        let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        let sp = splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell);
+        self.tex = splat::plane_textures(&sp, &planes, cell);
+        self.rest = sp.rest;
+        self.tex.len() as u32
+    }
+    /// 4 corners (12 floats) then width and height in texels of plane `i`'s texture.
+    pub fn plane_quad(&self, i: u32) -> Vec<f32> {
+        let t = &self.tex[i as usize];
+        let mut v = t.corners.to_vec();
+        v.push(t.w as f32);
+        v.push(t.h as f32);
+        v
+    }
+    pub fn plane_rgba(&self, i: u32) -> Vec<u8> {
+        self.tex[i as usize].rgba.clone()
+    }
+    /// Splats (11 floats each) of the points that lie on no plane.
+    pub fn plane_rest(&self) -> Vec<f32> {
+        self.rest.clone()
     }
     /// Flatten walls, floor and ceiling in place: points that form several thin sheets are moved onto one
     /// plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
