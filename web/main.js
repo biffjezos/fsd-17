@@ -1,8 +1,8 @@
 import { BUILD } from './version.js';
-import init, { Engine, Reconstruction, build_mesh } from './pkg/birdseye.js';
+import init, { Engine, Reconstruction, Scanner, build_mesh } from './pkg/birdseye.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
 import { SegModel } from './seg.js';
-import { quality, thumb, change, selectKeyframes } from './frames.js';
+import { pickKeyframes, OVERLAP } from './frames.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
 
 // ---------- setup ----------
@@ -256,7 +256,7 @@ const vfov = (w, h) => { const f = state.fov * Math.PI / 180; return w >= h ? 2 
 const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const MESH_STRIDE = 2, MESH_RATIO = +(params.get('meshRatio') || 1.08);   // max depth ratio across one triangle: lower = fewer stretched shards
 const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
-window.birdseye = { state, live, engine, renderer, drone };   // for tests and the console
+window.birdseye = { state, live, engine, renderer, drone, wasmMB: () => wasm.memory.buffer.byteLength / 1048576, mem: () => ({ appMB: Math.round(appMemoryMB()), budgetMB: Math.round(BUDGET_MB), keepMB: Math.round(frameBudgetMB()) }) };   // for tests and the console
 window.birdseye.resplat = (cell, planes) => { state.cell = cell; state.planes = planes; gaussN = -1; gaussAt = 0; };
 window.birdseye.dump = () => {
   const n = engine.count();
@@ -334,7 +334,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.rAvg = 0; live.lastTh = null; live.lastQueued = -1e9; live.lastSensor = null;
+    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; if (live.sc) { live.sc.free(); live.sc = null; } live.keyId = null; live.prev = null; live.cntAvg = 0;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
@@ -489,41 +489,44 @@ function flattenMap(up, o = {}) {
 }
 
 function liveCapture(t) {
-  // Capture is cheap and runs at its own pace: sharp frames are stored as JPEGs in a queue and processed
-  // (depth, segmentation, structure from motion) as fast as the device manages (a phone: seconds per frame).
+  // Capture is cheap and runs at its own pace: frames are stored as JPEGs in a queue and processed (depth, segmentation,
+  // structure from motion) as fast as the device manages (a phone: seconds per frame). Which frames are kept is decided by the
+  // features they share with the last keyframe (frames.js): a keyframe is taken when the overlap falls below OVERLAP.
   const vid = $('vid');
-  if (live.capturing || live.finishing || t - live.last < (+(params.get('interval') || (params.get('select') === 'change' ? 0.3 : 0.5))) || !vid.videoWidth) return;
+  if (live.capturing || live.finishing || t - live.last < 0.4 || !vid.videoWidth) return;
   if (live.queue.length + live.kfs.length >= MAX_QUEUE || memPressure() > 1.1) {
     if (!live.full) $('status').textContent = 'Memory limit reached: no more frames are captured (the scene so far keeps refining). Stop the camera to finish.';
     live.full = true; return;
   }
   live.capturing = true; live.last = t;
-  const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy (as for footage)
+  const big = grabFrame(640);                                  // features come from a bigger copy (as for footage)
   const done = () => { live.capturing = false; };
   if (!big) return done();
-  let sh;
-  if (params.get('select') === 'change') {
-    // blurry frames cannot be matched, near-duplicates add nothing (see frames.js); fast turning (gyro) is blurry by definition
-    const q = quality(big), th = thumb(big);
-    live.rAvg = live.rAvg ? live.rAvg * 0.8 + q.r * 0.2 : q.r;
-    let speed = 0;
-    if (sensor.ok && live.lastSensor) {
-      const dang = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-      speed = Math.hypot(dang(sensor.a, live.lastSensor.a), dang(sensor.b, live.lastSensor.b), dang(sensor.g, live.lastSensor.g)) / Math.max(0.05, t - (live.last0 ?? t - 0.3));
-    }
-    live.lastSensor = { a: sensor.a, b: sensor.b, g: sensor.g }; live.last0 = t;
-    if (q.r > 0.85 || q.r > live.rAvg + 0.2 || speed > 120) return done();
-    const moved = live.lastTh ? change(th, live.lastTh) : Infinity;
-    if (moved < 0.1 && t - live.lastQueued < 0.8) return done();
-    sh = 1 - q.r;
-    live.lastTh = th; live.lastQueued = t;
-  } else {
-    sh = sharpness(big);                                       // blurry frames cannot be matched
-    live.sharpAvg = live.sharpAvg ? live.sharpAvg * 0.8 + sh * 0.2 : sh;
-    if (sh < 0.5 * live.sharpAvg) return done();
-  }
-  const item = { t, pose: sensorPose(big.rotate), sh };
-  live.canvas.toBlob((blob) => { if (blob) { item.blob = blob; live.queue.push(item); } done(); }, 'image/jpeg', 0.92);
+  const sc = live.sc ??= new Scanner();
+  const id = sc.add(big.rgba, big.w, big.h), cnt = sc.count(id);
+  live.cntAvg = live.cntAvg ? live.cntAvg * 0.9 + cnt * 0.1 : cnt;
+  if (cnt < 30 || cnt < 0.4 * live.cntAvg) { sc.release(id); return done(); }     // blurry / plain: too few features
+  const cur = { id, item: { t, pose: sensorPose(big.rotate), sh: cnt } };
+  live.canvas.toBlob((blob) => {
+    if (blob) {
+      cur.item.blob = blob;
+      const push = (c) => { live.queue.push(c.item); };
+      if (live.keyId == null) { push(cur); live.keyId = id; live.prev = null; }
+      else {
+        const m = sc.matches(live.keyId, id) / Math.max(1, sc.count(live.keyId));
+        if (m < OVERLAP) {
+          const pick = live.prev && live.prev.id !== live.keyId ? live.prev : cur;   // last well-connected frame, or a jump
+          push(pick); sc.release(live.keyId); live.keyId = pick.id;
+          if (live.prev && live.prev.id !== pick.id) sc.release(live.prev.id);
+          live.prev = pick === cur ? null : cur;
+        } else {
+          if (live.prev && live.prev.id !== live.keyId) sc.release(live.prev.id);
+          live.prev = cur;
+        }
+      }
+    } else sc.release(id);
+    done();
+  }, 'image/jpeg', 0.92);
 }
 
 /** Decode a queued frame into the big (features) and small (depth, colour) RGBA copies. */
@@ -547,24 +550,34 @@ async function decodeQueued(item) {
  * a frame without its picture still helps the camera solve but is not fused or used for texture. Fusing is also limited to
  * `maxFuse` frames per scene (`fuseScene`), and the live queue stops at 240 frames.
  */
-// Budget from the device: ~30 % of its RAM (navigator.deviceMemory, GB, rounded down by the browser) and at most half of the JS heap limit
-// (Chrome); the developer override p:mem (MB) replaces it. A 2 GB machine gets ~600 MB for frames, depth maps, wasm memory and textures, leaving the rest to
-// the browser, the depth model and the OS. All caps below follow from it, and `memPressure` watches the real usage.
-const MEM_MB = +(params.get('mem') || Math.max(256, Math.min((navigator.deviceMemory || 4) * 1024 * 0.3, performance.memory ? performance.memory.jsHeapSizeLimit / 1048576 * 0.5 : Infinity)));
-const MAX_KEEP = +(params.get('maxKeep') || Math.max(12, Math.min(120, Math.floor(MEM_MB * 0.45 / 1.6))));   // ~1.6 MB per kept picture pair
+// Budget from the device: 55 % of its RAM (navigator.deviceMemory is in GB, rounded down by the browser; 4 if unknown), at most 3 GB.
+// The rest is the OS and the other tabs. `performance.memory.usedJSHeapSize` does NOT count typed arrays (pictures, depth maps), so the app
+// adds up its own memory (`appMemoryMB`): browser baseline + models + wasm memory + the pictures/depth/labels it keeps + the live queue.
+// Every cap below follows from the budget.
+const BUDGET_MB = +(params.get('mem') || Math.min(3000, Math.max(700, (navigator.deviceMemory || 4) * 1024 * 0.55)));
+const BASE_MB = 250;                                                            // page, WebGL, workers, wasm runtime
 const MAX_FUSE = +(params.get('maxFuse') || 90);
-const MAX_TEX = Math.max(8, Math.min(100, Math.floor(MEM_MB * 0.15 / 1.7)));                          // real frames handed to the engine
-const MAX_QUEUE = Math.max(40, Math.min(240, Math.floor(MEM_MB * 0.2 / 0.5)));                        // frames in a live session
-/** 0..1+: how full the memory budget is (JS heap where the browser tells, always the wasm memory). */
-function memPressure() {
+const bytesOf = (k) => (k.rgba?.length || 0) + (k.big?.rgba?.length || 0) + (k.depth?.byteLength || 0) + (k.labels?.length || 0);
+function modelMB() { return (model ? model.mb * 2.5 : 0) + 60; }
+/** What the app holds right now, in MB (the number the budget is checked against). */
+function appMemoryMB() {
   const wasmMB = wasm.memory.buffer.byteLength / 1048576;
-  const heap = performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0;
-  return Math.max((wasmMB + heap) / MEM_MB, performance.memory ? performance.memory.usedJSHeapSize / performance.memory.jsHeapSizeLimit / 0.8 : 0);
+  let frames = 0; for (const k of window.birdseye.kfs || []) frames += bytesOf(k);
+  return BASE_MB + modelMB() + wasmMB + frames / 1048576 + live.queue.length * 0.08;
 }
+/** 0..1+: how full the memory budget is. */
+function memPressure() { return appMemoryMB() / BUDGET_MB; }
+/** Room left for kept pictures: the budget minus the rest (wasm memory grows with the scene: a third of the budget is reserved for it). */
+function frameBudgetMB() { return Math.max(60, BUDGET_MB - BASE_MB - modelMB() - BUDGET_MB * 0.33); }
+const MAX_KEEP = 120;
+const MAX_TEX = () => Math.max(8, Math.min(100, Math.floor(frameBudgetMB() * 0.3 / 1.7)));              // real frames handed to the engine
+const MAX_QUEUE = Math.max(40, Math.min(240, Math.floor(BUDGET_MB * 0.2 / 0.5)));                          // frames in a live session
 function trimMemory(kfs) {
+  // keep every 2nd, 4th, ... picture until the pictures fit the frame budget (and at most MAX_KEEP); depth, labels and features stay
+  const budget = frameBudgetMB() * (memPressure() > 0.9 ? 0.6 : 1);
+  const size = (stride) => kfs.reduce((t, k, i) => t + (i % stride ? (k.depth?.byteLength || 0) + (k.labels?.length || 0) : bytesOf(k)), 0) / 1048576;
   let stride = 1;
-  const keep = memPressure() > 0.9 ? Math.floor(MAX_KEEP / 2) : MAX_KEEP;     // under pressure keep fewer pictures
-  while (kfs.length / stride > keep) stride *= 2;
+  while (stride < 64 && (kfs.length / stride > MAX_KEEP || size(stride) > budget)) stride *= 2;
   if (stride === 1) return;
   kfs.forEach((k, i) => { if (i % stride) { k.big = null; k.rgba = null; } });
 }
@@ -648,17 +661,6 @@ async function finishLive() {
  * loop closure, global bundle adjustment with the depth as a prior) → every depth map is fused with its
  * solved pose. No frame is placed by guesswork.
  */
-/** Sharpness of a grabbed frame: variance of a simple Laplacian on a subsampled grey image. */
-function sharpness({ rgba, w, h }) {
-  let sum = 0, sum2 = 0, n = 0;
-  const g = (x, y) => { const o = (y * w + x) * 4; return 0.3 * rgba[o] + 0.59 * rgba[o + 1] + 0.11 * rgba[o + 2]; };
-  for (let y = 2; y < h - 2; y += 2) for (let x = 2; x < w - 2; x += 2) {
-    const l = 4 * g(x, y) - g(x - 1, y) - g(x + 1, y) - g(x, y - 1) - g(x, y + 1);
-    sum += l; sum2 += l * l; n++;
-  }
-  return sum2 / n - (sum / n) ** 2;
-}
-
 // Background work: a hidden tab throttles timers to ~1 s and may be frozen. A message-channel yield is not
 // throttled, a held Web Lock plus a silent audio stream keep the page from being frozen, and the wake lock keeps
 // the screen on while it works in the foreground. (A live camera stream is stopped by Android when the page is hidden.)
@@ -694,44 +696,28 @@ async function runFootageInner(token) {
   const vid = $('vid'), dur = vid.duration;
   const seek = (t) => new Promise((r) => { vid.onseeked = () => r(); vid.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
   const tick = yieldNow;
-  const useNew = params.get('select') === 'change';        // the change-based selection is opt-in (it connected fewer frames on the hotel clip)
-  let picks = null, n = Math.min(+(params.get('frames') || 90), Math.max(8, Math.floor(dur / 0.3)));
-  if (useNew) {
-    // 1. scan the whole video densely on small copies: blur and change of every moment (see frames.js)
-    const dt = Math.max(0.1, dur / 300), cands = [];
-    for (let t = dt / 2; t < dur && token === live.token; t += dt) {
-      await seek(t);
-      const g = grabFrame(160);
-      if (g) cands.push({ t, ...quality(g), th: thumb(g) });
-      if (cands.length % 8 === 0) { $('status').textContent = `Choosing the keyframes: scanning the video ${Math.round(100 * t / dur)} %`; await tick(); }
-    }
-    // 2. keyframes by change (parallax), the sharpest frame of each stretch; blurry stretches are skipped
-    const { keys, T } = selectKeyframes(cands, +(params.get('frames') || 90), { change0: +(params.get('change') || 0.1), maxGap: +(params.get('gap') || 0.4) });
-    picks = keys.map((i) => cands[i]);
-    window.birdseye.picks = picks.map((c) => ({ t: +c.t.toFixed(2), r: +c.r.toFixed(2) }));
-    console.log(`keyframes: ${picks.length} of ${cands.length} moments (change threshold ${T.toFixed(2)})`, window.birdseye.picks);
-    n = picks.length;
-    if (n < 2) { stopLive(); $('status').textContent = 'Too few usable (sharp, different) frames in this video.'; return; }
+  // 1. scan the whole video densely: features of every candidate (small copies)
+  const sc = new Scanner(), dt = Math.max(0.1, dur / 400), ids = [], times = [];
+  for (let t = dt / 2; t < dur && token === live.token; t += dt) {
+    await seek(t);
+    const g = grabFrame(480);
+    if (g) { ids.push(sc.add(g.rgba, g.w, g.h)); times.push(t); }
+    if (ids.length % 8 === 0) { $('status').textContent = `Choosing the keyframes: scanning the video ${Math.round(100 * t / dur)} %`; await tick(); }
   }
+  // 2. keyframes by shared features (frames.js): as many as the motion needs, at most 90
+  const keys = pickKeyframes(sc, ids, +(params.get('frames') || 90));
+  const picks = keys.map((k) => times[k]);
+  sc.free();
+  window.birdseye.picks = picks.map((t) => +t.toFixed(2));
+  console.log(`keyframes: ${picks.length} of ${ids.length} moments`, window.birdseye.picks);
+  const n = picks.length;
+  if (n < 2) { stopLive(); $('status').textContent = 'Too few usable frames in this video (not enough features).'; return; }
   const kfs = [];
+  window.birdseye.kfs = kfs;
   let rec = null, solvedAt = 0, lastPlaced = 0;
   for (let i = 0; i < n && token === live.token; i++) {
-    let big = null;
-    if (picks) {
-      await seek(picks[i].t);
-      big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
-    } else {
-      // blurry frames cannot be matched: of three moments around this slot take the sharpest
-      let bestSharp = -1, bestT = 0;
-      for (const off of [0, -0.3, 0.3]) {
-        const t = Math.min(dur - 0.01, Math.max(0, (i + 0.5 + off) * dur / n));
-        await seek(t);
-        const g = grabFrame(+(params.get('featWidth') || 640));
-        const sh = g ? sharpness(g) : 0;
-        if (sh > bestSharp) { bestSharp = sh; big = g; bestT = t; }
-      }
-      await seek(bestT);
-    }
+    await seek(picks[i]);
+    const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
     const fr = grabFrame();
     if (!fr || !big) continue;
     const d = await perceive(fr);
@@ -797,7 +783,7 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
 function textureViews(kfs, placed, n) {
   engine.clear_views();
   const cand = placed.filter((f) => kfs[f.i].big);
-  const take = Math.min(cand.length, MAX_TEX, n ?? +(params.get('texViews') || 36));
+  const take = Math.min(cand.length, MAX_TEX(), n ?? +(params.get('texViews') || 36));
   if (!take || params.get('realtex') === '0') return;
   const t0 = performance.now();
   for (let t = 0; t < take; t++) {
@@ -888,7 +874,7 @@ setInterval(async () => {
   if (state.footageBusy || memPressure() > 1 || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
   const lv = IDLE_LEVELS[state.idleLevel];
   // the finer levels would make millions of surfels: stay inside the memory budget (~70 bytes per surfel, 30 % of it)
-  if (Math.ceil(placed.length / lv.step) * kfs[0].dw * kfs[0].dh / (lv.stride ** 2) * 70 > MEM_MB * 1e6 * 0.3) { state.idleLevel = IDLE_LEVELS.length; return; }
+  if (Math.ceil(placed.length / lv.step) * kfs[0].dw * kfs[0].dh / (lv.stride ** 2) * 70 > BUDGET_MB * 1e6 * 0.15) { state.idleLevel = IDLE_LEVELS.length; return; }
   state.idleBusy = true; updateButtons();
   $('status').textContent = `Refining the scene while idle (${state.idleLevel + 1}/${IDLE_LEVELS.length}: ${lv.step === 1 ? 'every frame' : 'every ' + lv.step + 'nd frame'}, ${lv.tex} texture views)…`;
   try {

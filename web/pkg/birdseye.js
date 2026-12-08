@@ -573,6 +573,71 @@ export class Reconstruction {
 if (Symbol.dispose) Reconstruction.prototype[Symbol.dispose] = Reconstruction.prototype.free;
 
 /**
+ * Keyframe selection by shared features (what SLAM systems do): every candidate frame gets ORB features, and a new keyframe is
+ * due when the last keyframe's features are no longer matched well in the candidate. Blurry or plain frames find few features,
+ * so they are skipped without any separate blur test.
+ */
+export class Scanner {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ScannerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_scanner_free(ptr, 0);
+    }
+    /**
+     * Find the features of a frame (w×h rgba); returns its id.
+     * @param {Uint8Array | number[]} rgba
+     * @param {number} w
+     * @param {number} h
+     * @returns {number}
+     */
+    add(rgba, w, h) {
+        const val2 = +w;
+        const val3 = +h;
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.scanner_add(this.__wbg_ptr, ptr0, len0, val2, val3);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} i
+     * @returns {number}
+     */
+    count(i) {
+        const ret = wasm.scanner_count(this.__wbg_ptr, i);
+        return ret >>> 0;
+    }
+    /**
+     * How many features of frame `i` are matched (ratio test + cross-check) in frame `j`.
+     * @param {number} i
+     * @param {number} j
+     * @returns {number}
+     */
+    matches(i, j) {
+        const ret = wasm.scanner_matches(this.__wbg_ptr, i, j);
+        return ret >>> 0;
+    }
+    constructor() {
+        const ret = wasm.scanner_new();
+        this.__wbg_ptr = ret;
+        ScannerFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Free the features of a frame that is no longer needed.
+     * @param {number} i
+     */
+    release(i) {
+        wasm.scanner_release(this.__wbg_ptr, i);
+    }
+}
+if (Symbol.dispose) Scanner.prototype[Symbol.dispose] = Scanner.prototype.free;
+
+/**
  * @param {Float32Array | number[]} depth
  * @param {number} dw
  * @param {number} dh
@@ -636,6 +701,9 @@ const MeshDataFinalization = (typeof FinalizationRegistry === 'undefined')
 const ReconstructionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_reconstruction_free(ptr, 1));
+const ScannerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_scanner_free(ptr, 1));
 
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;

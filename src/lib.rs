@@ -749,3 +749,57 @@ impl Reconstruction {
         self.s.pose_gl(i as usize).map(|p| p.1).unwrap_or(1.0)
     }
 }
+
+/// Keyframe selection by shared features (what SLAM systems do): every candidate frame gets ORB features, and a new keyframe is
+/// due when the last keyframe's features are no longer matched well in the candidate. Blurry or plain frames find few features,
+/// so they are skipped without any separate blur test.
+#[wasm_bindgen]
+pub struct Scanner {
+    feats: Vec<Vec<[u64; 4]>>,
+}
+
+#[wasm_bindgen]
+impl Scanner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Scanner {
+        Scanner { feats: vec![] }
+    }
+    /// Find the features of a frame (w×h rgba); returns its id.
+    pub fn add(&mut self, rgba: &[u8], w: u32, h: u32) -> u32 {
+        let (w, h) = (w as usize, h as usize);
+        let gray: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(w * h)
+            .map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8)
+            .collect();
+        let f = sfm::orb::extract(&gray, w, h, 800);
+        self.feats.push(f.desc);
+        (self.feats.len() - 1) as u32
+    }
+    pub fn count(&self, i: u32) -> u32 {
+        self.feats.get(i as usize).map_or(0, |f| f.len() as u32)
+    }
+    /// How many features of frame `i` are matched (ratio test + cross-check) in frame `j`.
+    pub fn matches(&self, i: u32, j: u32) -> u32 {
+        match (self.feats.get(i as usize), self.feats.get(j as usize)) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+                sfm::orb::match_features(a, b, 0.8).len() as u32
+            }
+            _ => 0,
+        }
+    }
+    /// Free the features of a frame that is no longer needed.
+    pub fn release(&mut self, i: u32) {
+        if let Some(f) = self.feats.get_mut(i as usize) {
+            *f = vec![];
+        }
+    }
+}
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
