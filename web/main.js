@@ -242,7 +242,7 @@ function frame(tms) {
   state.lastDraw = tms;
   const dt = tickFps(tms / 1000);
   if (state.mode === 'live' && !live.file) {
-    setCam(sensorPose(live.rotate));
+    if (!live.sfmOn) setCam(sensorPose(live.rotate));
     liveCapture(tms / 1000);
   }
   resize();
@@ -373,6 +373,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; live.last = -1; live.orient = null;
+    live.rec = null; live.kfs = []; live.solvedAt = 0; live.sfmOn = false; live.finishing = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = null;
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
     engine.set_param('max_age', +(params.get('max_age') || 1e9));
@@ -465,24 +466,66 @@ function flattenMap(up, o = {}) {
 
 function liveCapture(t) {
   const vid = $('vid');
-  if (live.busy || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
+  if (live.busy || live.finishing || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
   live.busy = true; live.last = t;
+  const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy (as for footage)
   const fr = grabFrame();
   const pose = sensorPose(fr.rotate);
-  perceive(fr).then((d) => {
-    const k = { rgba: fr.rgba, w: fr.w, h: fr.h, labels: d.labels, dw: d.dw, dh: d.dh };
-    integrateFrame(k, d.depth, pose, t);
-    live.upAcc ??= [0, 0, 0]; live.nFrames = (live.nFrames || 0) + 1;
-    for (let i = 0; i < 3; i++) live.upAcc[i] += pose[4 + i];
-    // same flatten step as the footage path, every few frames (gravity = the phone's up, averaged)
-    if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) {
-      const f = flattenMap(live.upAcc);
-      if (f) state.fuseInfo = `flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
+  perceive(fr).then(async (d) => {
+    const k = { rgba: fr.rgba, w: fr.w, h: fr.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth };
+    if (!live.sfmOn) {
+      // preview until the first solve: gyro rotation, fixed position
+      integrateFrame(k, d.depth, pose, t);
+      live.upAcc ??= [0, 0, 0]; live.nFrames = (live.nFrames || 0) + 1;
+      for (let i = 0; i < 3; i++) live.upAcc[i] += pose[4 + i];
+      if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) {
+        const f = flattenMap(live.upAcc);
+        if (f) state.fuseInfo = `flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
+      }
+      state.dirty = true;
     }
-    state.dirty = true;
+    addLiveKeyframe(big, k);
+    // growing footage: every few keyframes the whole set is solved again and the scene rebuilt
+    if (live.kfs.length - live.solvedAt >= +(params.get('solveEvery') || 8) && live.kfs.length <= 120) {
+      live.solvedAt = live.kfs.length;
+      const n = await solveAndFuse(live.rec, live.kfs, live.token, () => state.mode === 'live', `live ${live.kfs.length} frames`);
+      if (n >= 4) live.sfmOn = true;
+    }
     if (engine.count() > 0 && $('status').textContent.startsWith('Waiting')) $('status').textContent = '';
   }).catch((e) => { $('status').textContent = 'Depth error: ' + e.message; })
     .finally(() => { live.busy = false; });
+}
+
+/** Live camera keyframes for the structure-from-motion: sharp frames only (blurry ones cannot be matched). */
+function addLiveKeyframe(big, k) {
+  if (!big || live.kfs.length >= 120) return;
+  const sh = sharpness(big);
+  live.sharpAvg = live.sharpAvg ? live.sharpAvg * 0.8 + sh * 0.2 : sh;
+  if (sh < 0.5 * live.sharpAvg) return;
+  live.rec ??= new Reconstruction(vfov(k.w, k.h));
+  live.rec.add_frame(big.rgba, big.w, big.h, k.depth, k.dw, k.dh);
+  live.kfs.push(k);
+  window.birdseye.kfs = live.kfs;
+}
+
+/** Stop the camera, then solve all keyframes once more from scratch for the best final scene. */
+async function finishLive() {
+  const token = live.token;
+  if (live.finishing) return;
+  if (!live.rec || live.kfs.length < 6) { stopLive(); return; }
+  live.finishing = true;
+  if (live.stream) live.stream.getTracks().forEach((t) => t.stop());
+  await keepAlive(true);
+  try {
+    while (live.busy) await new Promise((r) => setTimeout(r, 50));
+    const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `final, ${live.kfs.length} frames`);
+    if (token === live.token) {
+      const info = state.fuseInfo;
+      stopLive();
+      $('status').textContent = n >= 2 ? `Done. ${info}` : 'Could not connect the frames: move slowly and keep the view overlapping.';
+      state.dirty = true;
+    }
+  } finally { live.finishing = false; await keepAlive(false); }
 }
 
 
@@ -564,8 +607,14 @@ async function runFootageInner(token) {
   }
   window.birdseye.kfs = kfs;
   if (token !== live.token || !rec) return;
-  $('status').textContent = 'Solving the camera positions (matching features across the whole video)…';
-  await tick(); await tick();
+  await solveAndFuse(rec, kfs, token, () => token === live.token, 'footage');
+  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
+}
+
+/** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
+async function solveAndFuse(rec, kfs, token, alive, what) {
+  $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
+  await yieldNow(); await yieldNow();
   const t0 = performance.now();
   const reg = rec.solve();
   const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
@@ -576,8 +625,8 @@ async function runFootageInner(token) {
   for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push({ i, pose: rec.pose(i), scale: rec.scale(i), err: rec.error(i) });
   window.birdseye.solved = placed;
   window.birdseye.refuse = (o) => fuseScene(kfs, placed, o, () => true);
-  await fuseScene(kfs, placed, {}, () => token === live.token);
-  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
+  if (placed.length >= 2 && alive()) await fuseScene(kfs, placed, {}, alive);
+  return placed.length;
 }
 
 /**
@@ -656,7 +705,11 @@ $('fileFootage').onchange = (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (f) startLive(f);
 };
-$('btnLive').onclick = () => { if (state.mode === 'live' || state.starting) stopLive(); else startLive(); };
+$('btnLive').onclick = () => {
+  if (state.mode === 'live' && !live.file && !live.finishing) finishLive();
+  else if (state.mode === 'live' || state.starting) stopLive();
+  else startLive();
+};
 $('btnSave').onclick = async () => {
   try {
     $('status').textContent = (await saveModelToFile('metric', state.env)) ? 'Model saved to a file.' : 'No model downloaded yet. Start once to download it, then save.';
