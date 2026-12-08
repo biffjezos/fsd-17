@@ -246,15 +246,17 @@ function frame(tms) {
   state.lastDraw = tms;
   const dt = tickFps(tms / 1000);
   if (state.mode === 'live' && !live.file) {
-    if (!live.sfmOn) setCam(sensorPose(live.rotate));
+    if (!live.solved) setCam(sensorPose(live.rotate));   // the gyro only moves the camera marker until the first solve
     liveCapture(tms / 1000);
   }
   resize();
   drone.follow(state.cam, dt);
-  if (state.dirty) syncMap();
-  if (state.show === 'splats') syncGauss();
-  if (state.show === 'planes') syncPlanes();
-  if (state.show === 'room') syncRoom();
+  if (!state.hold) {          // while the second pass rebuilds the map the last finished scene stays on screen
+    if (state.dirty) syncMap();
+    if (state.show === 'splats') syncGauss();
+    if (state.show === 'planes') syncPlanes();
+    if (state.show === 'room') syncRoom();
+  }
   renderer.setLines(state.cam, state.trail);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -377,7 +379,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.sfmOn = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = [0, 0, 0];
+    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
@@ -577,24 +579,16 @@ async function liveWorker(token) {
       const d = await perceive(small);
       if (token !== live.token) break;
       const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null };
-      if (!live.sfmOn) {
-        // preview until the first solve: the gyro rotation at capture time, fixed position
-        integrateFrame(k, d.depth, item.pose, item.t);
-        live.nFrames++;
-        for (let i = 0; i < 3; i++) live.upAcc[i] += item.pose[4 + i];
-        if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) flattenMap(sensor.ok ? [0, 1, 0] : live.upAcc);
-        state.dirty = true;
-      }
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
       live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
       live.kfs.push(k);
       window.birdseye.kfs = live.kfs;
       // growing footage: every few frames the whole set is solved again and the scene rebuilt
-      if (live.kfs.length - live.solvedAt >= +(params.get('solveEvery') || 8) && !live.finishing) {
+      if (live.kfs.length - live.solvedAt >= (live.solvedAt ? +(params.get('solveEvery') || 8) : 5) && !live.finishing) {
         live.solvedAt = live.kfs.length;
         const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `live ${live.kfs.length} frames`, Math.ceil(0.7 * live.lastPlaced));
         if (!state.kept) live.lastPlaced = n;
-        if (n >= 4 && !state.kept) live.sfmOn = true;
+        if (n >= 4 && !state.kept) live.solved = true;
       } else if (live.finishing) {
         $('status').textContent = `Processing the recorded frames: ${live.queue.length} left`;
       }
@@ -696,7 +690,7 @@ async function runFootageInner(token) {
   const seek = (t) => new Promise((r) => { vid.onseeked = () => r(); vid.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
   const tick = yieldNow;
   const kfs = [];
-  let rec = null;
+  let rec = null, solvedAt = 0, lastPlaced = 0;
   for (let i = 0; i < n && token === live.token; i++) {
     // blurry frames cannot be matched: of three moments around this slot take the sharpest
     let big = null, bestSharp = -1, bestT = 0;
@@ -718,11 +712,20 @@ async function runFootageInner(token) {
     kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h });
     $('status').textContent = `Reading the video: depth for frame ${i + 1}/${n}`;
     await tick();
+    // the scene grows while the video is read: solve and show after 5 frames, then every 8
+    if (kfs.length - solvedAt >= (solvedAt ? 8 : 5) && i < n - 1) {
+      solvedAt = kfs.length;
+      const np = await solveAndFuse(rec, kfs, token, () => token === live.token, `${kfs.length} of ${n} frames read`, Math.ceil(0.7 * lastPlaced));
+      if (!state.kept) lastPlaced = np;
+    }
   }
   window.birdseye.kfs = kfs;
   if (token !== live.token || !rec) return;
-  await solveAndFuse(rec, kfs, token, () => token === live.token, 'footage');
-  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
+  const np = await solveAndFuse(rec, kfs, token, () => token === live.token, 'final', Math.ceil(0.8 * lastPlaced));
+  if (token === live.token) {
+    const info = state.kept ? `The final solve connected only ${np} frames (the earlier one had ${lastPlaced}), so the earlier scene was kept. ${state.fuseInfo}` : state.fuseInfo;
+    stopLive(); $('status').textContent = `Footage finished. ${info}`; state.dirty = true;
+  }
 }
 
 /** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
@@ -766,7 +769,9 @@ async function fuseScene(kfs, placed, o, alive) {
   // Two passes: the first finds the walls / floor / ceiling; in the second every view's depth on those surfaces is moved
   // onto them along its camera ray (a depth map tilts a floor differently in every view), then everything is fused again.
   const passes = o.passes ?? +(params.get('passes') || 2);
+  try {
   for (let pass = 1; pass <= passes && alive(); pass++) {
+    state.hold = pass > 1;
     engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
     state.fuseInfo = base;
     for (const f of placed) {
@@ -782,12 +787,14 @@ async function fuseScene(kfs, placed, o, alive) {
     }
     // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
     if (alive()) {
+      state.hold = false;
       const fl = flattenMap(up, o);
       if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
       state.dirty = true;
       if (!fl || fl[1] === 0) break;       // nothing to refine against
     }
   }
+  } finally { state.hold = false; state.dirty = true; }
 }
 
 

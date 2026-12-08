@@ -425,6 +425,87 @@ pub struct PlaneTex {
     pub rgba: Vec<u8>,
 }
 
+/// How far (texels) a hole in a flat surface is filled in from its edges.
+const FILL_REACH: usize = 10;
+
+/// Guess the texels of a flat surface that no frame has seen: colour is carried in from the nearest seen texel (smoothed,
+/// a little darker so a guess can be told from data) up to `reach` texels away. Seen texels are never touched; the
+/// textures are rebuilt from the map every time, so a frame that later sees the spot replaces the guess.
+pub fn fill_holes(rgba: &mut [u8], w: usize, h: usize, reach: usize) {
+    let mut dist = vec![u16::MAX; w * h];
+    let mut queue = std::collections::VecDeque::new();
+    for i in 0..w * h {
+        if rgba[i * 4 + 3] > 0 {
+            dist[i] = 0;
+            queue.push_back(i);
+        }
+    }
+    let mut guessed = vec![];
+    while let Some(i) = queue.pop_front() {
+        let d = dist[i];
+        if d as usize >= reach {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let mut nb = [usize::MAX; 4];
+        if x > 0 {
+            nb[0] = i - 1;
+        }
+        if x + 1 < w {
+            nb[1] = i + 1;
+        }
+        if y > 0 {
+            nb[2] = i - w;
+        }
+        if y + 1 < h {
+            nb[3] = i + w;
+        }
+        for j in nb {
+            if j != usize::MAX && dist[j] == u16::MAX {
+                dist[j] = d + 1;
+                for k in 0..3 {
+                    rgba[j * 4 + k] = rgba[i * 4 + k];
+                }
+                guessed.push(j);
+                queue.push_back(j);
+            }
+        }
+    }
+    // soften the carried-in colour: average over the neighbours that are seen or already guessed
+    for _ in 0..3 {
+        let snap: Vec<[u8; 3]> = (0..w * h)
+            .map(|i| [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]])
+            .collect();
+        for &i in &guessed {
+            let (x, y) = (i % w, i / w);
+            let mut s = [snap[i][0] as u32, snap[i][1] as u32, snap[i][2] as u32];
+            let mut n = 1;
+            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if dist[j] != u16::MAX {
+                    for k in 0..3 {
+                        s[k] += snap[j][k] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            for k in 0..3 {
+                rgba[i * 4 + k] = (s[k] / n) as u8;
+            }
+        }
+    }
+    for &i in &guessed {
+        for k in 0..3 {
+            rgba[i * 4 + k] = (rgba[i * 4 + k] as f32 * 0.88) as u8;
+        }
+        rgba[i * 4 + 3] = 255;
+    }
+}
+
 /// Textures for the planes: every plane's cells are written into one image.
 pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTex> {
     let mut out = vec![];
@@ -460,6 +541,7 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
             rgba[o + 2] = c[2] as u8;
             rgba[o + 3] = 255;
         }
+        fill_holes(&mut rgba, w, h, FILL_REACH);
         let (u, v) = plane_basis(pl);
         let at = |x: f32, y: f32| {
             [
@@ -512,6 +594,33 @@ fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holes_in_a_flat_surface_are_filled_near_seen_texels_only() {
+        let (w, h) = (60usize, 5usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in (0..10).chain(50..60) {
+                let o = (y * w + x) * 4;
+                rgba[o..o + 4].copy_from_slice(&[200, 100, 50, 255]);
+            }
+        }
+        let seen = rgba.clone();
+        fill_holes(&mut rgba, w, h, 10);
+        let at = |x: usize| rgba[(2 * w + x) * 4 + 3];
+        assert_eq!(at(15), 255, "a hole 5 texels from the edge is filled");
+        assert_eq!(
+            at(30),
+            0,
+            "the middle, 20 texels from any data, stays empty"
+        );
+        for i in 0..w * h {
+            if seen[i * 4 + 3] > 0 {
+                assert_eq!(&rgba[i * 4..i * 4 + 4], &seen[i * 4..i * 4 + 4]);
+            }
+        }
+        assert!(rgba[(2 * w + 15) * 4] < 200, "guesses are a little darker");
+    }
 
     #[test]
     fn a_flat_wall_gets_a_normal_pointing_out_of_it() {
