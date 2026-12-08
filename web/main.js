@@ -373,7 +373,8 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.solvedAt = 0; live.sfmOn = false; live.finishing = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = null;
+    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.sfmOn = false; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = [0, 0, 0];
+    if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
     engine.set_param('max_age', +(params.get('max_age') || 1e9));
@@ -397,6 +398,7 @@ function stopLive() {
   live.token++;
   const wasStarting = state.starting; state.starting = false;
   if (wasStarting) { $('status').textContent = 'Cancelled.'; updateButtons(); }
+  if (live.recorder?.state === 'recording') live.recorder.stop();
   if (live.stream) live.stream.getTracks().forEach((t) => t.stop());
   live.stream = null;
   const v = $('vid');
@@ -465,63 +467,110 @@ function flattenMap(up, o = {}) {
 }
 
 function liveCapture(t) {
+  // Capture is cheap and runs at its own pace: sharp frames are stored as JPEGs in a queue and processed
+  // (depth, segmentation, structure from motion) as fast as the device manages (a phone: seconds per frame).
   const vid = $('vid');
-  if (live.busy || live.finishing || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
-  live.busy = true; live.last = t;
+  if (live.capturing || live.finishing || t - live.last < (+(params.get('interval') || 0.5)) || !vid.videoWidth) return;
+  if (live.queue.length + live.kfs.length >= 240) { live.full = true; return; }
+  live.capturing = true; live.last = t;
   const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy (as for footage)
-  const fr = grabFrame();
-  const pose = sensorPose(fr.rotate);
-  perceive(fr).then(async (d) => {
-    const k = { rgba: fr.rgba, w: fr.w, h: fr.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth };
-    if (!live.sfmOn) {
-      // preview until the first solve: gyro rotation, fixed position
-      integrateFrame(k, d.depth, pose, t);
-      live.upAcc ??= [0, 0, 0]; live.nFrames = (live.nFrames || 0) + 1;
-      for (let i = 0; i < 3; i++) live.upAcc[i] += pose[4 + i];
-      if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) {
-        const f = flattenMap(live.upAcc);
-        if (f) state.fuseInfo = `flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
-      }
-      state.dirty = true;
-    }
-    addLiveKeyframe(big, k);
-    // growing footage: every few keyframes the whole set is solved again and the scene rebuilt
-    if (live.kfs.length - live.solvedAt >= +(params.get('solveEvery') || 8) && live.kfs.length <= 120) {
-      live.solvedAt = live.kfs.length;
-      const n = await solveAndFuse(live.rec, live.kfs, live.token, () => state.mode === 'live', `live ${live.kfs.length} frames`);
-      if (n >= 4) live.sfmOn = true;
-    }
-    if (engine.count() > 0 && $('status').textContent.startsWith('Waiting')) $('status').textContent = '';
-  }).catch((e) => { $('status').textContent = 'Depth error: ' + e.message; })
-    .finally(() => { live.busy = false; });
-}
-
-/** Live camera keyframes for the structure-from-motion: sharp frames only (blurry ones cannot be matched). */
-function addLiveKeyframe(big, k) {
-  if (!big || live.kfs.length >= 120) return;
-  const sh = sharpness(big);
+  const done = () => { live.capturing = false; };
+  if (!big) return done();
+  const sh = sharpness(big);                                   // blurry frames cannot be matched
   live.sharpAvg = live.sharpAvg ? live.sharpAvg * 0.8 + sh * 0.2 : sh;
-  if (sh < 0.5 * live.sharpAvg) return;
-  live.rec ??= new Reconstruction(vfov(k.w, k.h));
-  live.rec.add_frame(big.rgba, big.w, big.h, k.depth, k.dw, k.dh);
-  live.kfs.push(k);
-  window.birdseye.kfs = live.kfs;
+  if (sh < 0.5 * live.sharpAvg) return done();
+  const item = { t, pose: sensorPose(big.rotate), sh };
+  live.canvas.toBlob((blob) => { if (blob) { item.blob = blob; live.queue.push(item); } done(); }, 'image/jpeg', 0.92);
 }
 
-/** Stop the camera, then solve all keyframes once more from scratch for the best final scene. */
+/** Decode a queued frame into the big (features) and small (depth, colour) RGBA copies. */
+async function decodeQueued(item) {
+  const bmp = await createImageBitmap(item.blob);
+  const grab = (w) => {
+    const h = Math.round(w * bmp.height / bmp.width), c = live.work ??= document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, w, h);
+    return { rgba: new Uint8Array(ctx.getImageData(0, 0, w, h).data.buffer), w, h };
+  };
+  const big = grab(bmp.width), small = grab(+(params.get('capWidth') || 256));
+  bmp.close();
+  return { big, small };
+}
+
+/** Processes the queue in the background for as long as the camera session lives. */
+async function liveWorker(token) {
+  while (token === live.token) {
+    const item = live.queue.shift();
+    if (!item) {
+      if (live.finishing) break;
+      await new Promise((r) => setTimeout(r, 100));
+      continue;
+    }
+    live.busy = true;
+    try {
+      const { big, small } = await decodeQueued(item);
+      const d = await perceive(small);
+      if (token !== live.token) break;
+      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth };
+      if (!live.sfmOn) {
+        // preview until the first solve: the gyro rotation at capture time, fixed position
+        integrateFrame(k, d.depth, item.pose, item.t);
+        live.nFrames++;
+        for (let i = 0; i < 3; i++) live.upAcc[i] += item.pose[4 + i];
+        if (live.nFrames % +(params.get('flatEvery') || 6) === 0 && engine.count() > 3000) flattenMap(live.upAcc);
+        state.dirty = true;
+      }
+      live.rec ??= new Reconstruction(vfov(k.w, k.h));
+      live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
+      live.kfs.push(k);
+      window.birdseye.kfs = live.kfs;
+      // growing footage: every few frames the whole set is solved again and the scene rebuilt
+      if (live.kfs.length - live.solvedAt >= +(params.get('solveEvery') || 8) && !live.finishing) {
+        live.solvedAt = live.kfs.length;
+        const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `live ${live.kfs.length} frames`);
+        if (n >= 4) live.sfmOn = true;
+      } else if (live.finishing) {
+        $('status').textContent = `Processing the recorded frames: ${live.queue.length} left`;
+      }
+    } catch (e) { $('status').textContent = 'Depth error: ' + e.message; }
+    live.busy = false;
+  }
+  live.busy = false;
+}
+
+/** MediaRecorder over the camera stream, so the whole feed can be saved as a video once stopped. */
+function startRecording(stream) {
+  live.video = null; live.chunks = []; $('btnVideo').disabled = true;
+  try {
+    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
+    live.recorder = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 2_500_000 } : {});
+    live.recorder.ondataavailable = (e) => { if (e.data.size) live.chunks.push(e.data); };
+    live.recorder.onstop = () => { live.video = new Blob(live.chunks, { type: live.recorder.mimeType || 'video/webm' }); live.chunks = []; $('btnVideo').disabled = false; };
+    live.recorder.start(2000);
+  } catch { live.recorder = null; }
+}
+
+/** Stop the camera, finish processing the queued frames, then solve all keyframes once more from scratch. */
 async function finishLive() {
   const token = live.token;
   if (live.finishing) return;
-  if (!live.rec || live.kfs.length < 6) { stopLive(); return; }
-  live.finishing = true;
+  if (live.recorder?.state === 'recording') live.recorder.stop();
   if (live.stream) live.stream.getTracks().forEach((t) => t.stop());
+  if (live.kfs.length + live.queue.length < 6) { stopLive(); $('status').textContent = 'Too few sharp frames were captured.'; return; }
+  live.finishing = true;
   await keepAlive(true);
   try {
-    while (live.busy) await new Promise((r) => setTimeout(r, 50));
+    while (token === live.token && (live.queue.length || live.busy)) {
+      $('status').textContent = `Processing the recorded frames: ${live.queue.length} left`;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (token !== live.token) return;
     const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `final, ${live.kfs.length} frames`);
     if (token === live.token) {
       const info = state.fuseInfo;
-      stopLive();
+      const keepVideo = live.video;
+      stopLive(); live.video = keepVideo;
       $('status').textContent = n >= 2 ? `Done. ${info}` : 'Could not connect the frames: move slowly and keep the view overlapping.';
       state.dirty = true;
     }
@@ -709,6 +758,13 @@ $('btnLive').onclick = () => {
   if (state.mode === 'live' && !live.file && !live.finishing) finishLive();
   else if (state.mode === 'live' || state.starting) stopLive();
   else startLive();
+};
+$('btnVideo').onclick = () => {
+  if (!live.video) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(live.video);
+  a.download = `camera-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.${live.video.type.includes('mp4') ? 'mp4' : 'webm'}`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 };
 $('btnSave').onclick = async () => {
   try {
