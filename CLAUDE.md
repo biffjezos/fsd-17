@@ -1,0 +1,39 @@
+# CLAUDE.md — handoff notes for birdseye
+
+This project started in a claude.ai chat with Biff (the repo owner) and moved here.
+Read README.md first for the architecture. This file has the context the README doesn't.
+
+## Goal (from Biff)
+A very simple app: phone camera feed → live 3D **bird's-eye / drone shot** that keeps
+expanding as you walk, turn and go straight. It should auto-discard data that is too far,
+too old or obstructed. Rust + WASM embedded in an HTML page. The inspiration is Tesla FSD v15
+"Reality View" (Nov 2026: a generative overhead visualization). The long-term aim is a
+**very realistic textured** reconstruction. The coloured point cloud is only the starter,
+and the design must allow evolving towards that (see the README roadmap: oriented surfels → soft
+blending → online 3D Gaussian Splatting → or TSDF mesh).
+
+## Decisions Biff made
+- Target device: **Android Chrome** (no WebXR any more: camera + gyro, or loaded footage). iPhone is out of scope.
+- Depth: pretrained metric Depth Anything V2 Small (ONNX via onnxruntime-web), poses from our own SfM.
+  aligned to metric with ARCore depth samples / hit-test.
+- Delivery: Rust source + build. Hosted on GitHub.
+- He prefers being asked clarifying questions before big/detailed work.
+
+## Layout
+See README.md ("Layout"). Short version: `src/sfm/` solves camera poses of a whole video (ORB features,
+matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs` fuses depth into surfels;
+`src/splat.rs` + `src/layout.rs` make flat splats and room rectangles; `web/main.js` wires camera/footage/UI.
+
+## State (Dec 2026)
+- Footage → SfM → fused scene works end to end on the owner's real video (about 66/90 keyframes connect; fast
+  blurry stretches do not and are reported in the status line). Nothing is verified on a real phone yet.
+- Live camera = gyro rotation + fixed position + metric depth. Tracker, ICP, pose graph, epipolar tracking,
+  AR/WebXR, relative-depth model, fusion/smooth/stitch/overlap options were all removed as not working.
+- Open: focal-length refinement in BA, connecting blurry segments, Manhattan snap of the SfM result,
+  windows/doors, texture refinement. See docs/PIPELINE.md.
+
+## Build quirks
+- `rustc 1.97`; CI clippy is newer (`-D warnings`). `wasm-opt` disabled in Cargo.toml metadata.
+- Rebuild: `cargo build --release --target wasm32-unknown-unknown` then
+  `wasm-bindgen target/wasm32-unknown-unknown/release/birdseye.wasm --target web --out-dir web/pkg --no-typescript`
+  (`web/pkg` is committed so the site works without a build step).

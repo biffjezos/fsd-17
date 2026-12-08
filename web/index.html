@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>birdseye — live drone view from your phone camera</title>
+  <style>
+    :root { color-scheme: dark; --fg: #e8ecf1; --mut: #8b95a3; --acc: #38bdf8; }
+    html, body { margin: 0; height: 100%; background: #0a0c10; color: var(--fg); font: 14px/1.35 system-ui, sans-serif; overflow: hidden; }
+    #gl { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+    #overlay { position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; }
+    #bar { pointer-events: auto; position: relative; display: flex; flex-wrap: wrap; gap: 6px;
+           padding: 10px; padding-top: max(10px, env(safe-area-inset-top)); background: linear-gradient(#000a, #0000); }
+    button { font: inherit; color: var(--fg); background: #1b212bdd; border: 1px solid #2c3542; border-radius: 10px; padding: 8px 12px; }
+    button:disabled { opacity: .4; }
+    #menu { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+    #menu[hidden] { display: none; }
+    #btnFocus { pointer-events: auto; position: absolute; right: 10px; top: 45%; width: 46px; height: 46px; padding: 0; font-size: 22px; border-radius: 50%; }
+    button.primary { background: #0c4a6e; border-color: #0369a1; }
+    #info { position: relative; padding: 0 10px; font-size: 12px; color: var(--mut); text-shadow: 0 1px 2px #000; }
+    #status { color: var(--fg); margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <video id="vid" playsinline muted hidden></video>
+  <canvas id="gl"></canvas>
+  <div id="overlay">
+    <div id="bar">
+      <button id="btnMenu" aria-label="Settings" aria-expanded="false">☰</button>
+      <button id="btnLive" class="primary">Start camera</button>
+      <div id="menu" hidden>
+        <button id="btnFootage">Load footage</button>
+        <button id="btnCam">Cam: chase</button>
+        <button id="btnShow">Show: both</button>
+        <button id="btnEnv">Env: indoor</button>
+        <button id="btnFov">Fov 67°</button>
+        <button id="btnOrient">Orient: auto</button>
+        <button id="btnSmall">Points −</button>
+        <button id="btnBig">Points +</button>
+        <button id="btnClear">Clear</button>
+        <button id="btnSave">Save model</button>
+        <button id="btnLoad">Load model</button>
+        <button id="btnReset">Reset models</button>
+        <input id="fileFootage" type="file" accept="video/*,image/*" hidden>
+        <input id="fileModel" type="file" accept=".onnx" hidden>
+      </div>
+    </div>
+    <button id="btnFocus" title="Centre on camera / on the whole scene" aria-label="Centre view">◎</button>
+    <div id="info"><div id="stats"></div><div id="status">Loading…</div></div>
+  </div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -1,0 +1,321 @@
+//! birdseye — footage / phone camera → textured 3D room seen from above.
+//!
+//! JS delivers frames with metric depth from a mono depth network. `sfm` solves
+//! the camera poses of a whole video (features, matching, bundle adjustment with
+//! the depth as a prior); `map` fuses the depth into a surfel map that `splat`
+//! and `layout` turn into flat splats and room rectangles.
+
+pub mod layout;
+pub mod map;
+pub mod math;
+pub mod mesh;
+pub mod sfm;
+pub mod splat;
+
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub struct Engine {
+    map: map::SurfelMap,
+    /// Surfels forgotten since the last clear: carved, aged out, too far.
+    forgot: [u32; 3],
+}
+
+#[wasm_bindgen]
+impl Engine {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Engine {
+        Engine {
+            map: map::SurfelMap::new(map::Config::default()),
+            forgot: [0; 3],
+        }
+    }
+
+    /// Tune at runtime: base_voxel, levels, max_depth, max_age, max_radius,
+    /// max_surfels, stride, edge_thresh, carve_margin, weight_cap.
+    pub fn set_param(&mut self, name: &str, v: f32) -> bool {
+        let c = &mut self.map.cfg;
+        match name {
+            "base_voxel" => c.base_voxel = v.max(0.005),
+            "levels" => c.levels = (v as u8).clamp(1, 8),
+            "max_depth" => c.max_depth = v,
+            "max_age" => c.max_age = v,
+            "max_radius" => c.max_radius = v,
+            "max_surfels" => c.max_surfels = v as usize,
+            "stride" => c.stride = (v as usize).max(1),
+            "phase" => c.phase = v.max(0.0) as usize,
+            "edge_thresh" => c.edge_thresh = v,
+            "carve_margin" => c.carve_margin = v,
+            "weight_cap" => c.weight_cap = v.max(1.0),
+            "assoc" => c.assoc = v.max(0.0),
+            "prune" => c.prune = v > 0.5,
+            "quality" => c.quality = v > 0.5,
+            "frame_q" => c.frame_q = v.clamp(0.0, 1.0),
+            _ => return false,
+        }
+        true
+    }
+
+    /// RGBA (w×h) → normalized NCHW float tensor (mw×mh) for the depth network
+    /// (ImageNet mean/std, bilinear resize).
+    pub fn preprocess(&self, rgba: &[u8], w: u32, h: u32, mw: u32, mh: u32) -> Vec<f32> {
+        preprocess(rgba, w as usize, h as usize, mw as usize, mh as usize)
+    }
+
+    /// Fuse one frame: colour image, metric depth, projection and camera-to-world pose.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrate_metric(
+        &mut self,
+        rgba: &[u8],
+        cw: u32,
+        ch: u32,
+        depth: &[f32],
+        dw: u32,
+        dh: u32,
+        proj: &[f32],
+        pose: &[f32],
+        time: f32,
+    ) {
+        self.integrate_inner(
+            rgba,
+            cw,
+            ch,
+            depth,
+            dw as usize,
+            dh as usize,
+            proj,
+            pose,
+            time,
+        );
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.forgot = [0; 3];
+    }
+
+    /// Surfels forgotten since the last clear: [carved (seen through), aged out, too far].
+    pub fn forgot(&self) -> Vec<u32> {
+        self.forgot.to_vec()
+    }
+
+    pub fn count(&self) -> u32 {
+        self.map.len() as u32
+    }
+    /// Pointer to count×[x, y, z, radius] f32 in WASM memory.
+    pub fn pos_ptr(&self) -> *const f32 {
+        self.map.pos.as_ptr()
+    }
+    /// Pointer to count×[r, g, b, a] u8 in WASM memory.
+    pub fn col_ptr(&self) -> *const u8 {
+        self.map.col.as_ptr()
+    }
+    /// count×[nx, ny, nz] f32: surface normal of every surfel ((0,0,0) when unknown).
+    pub fn normals(&self) -> Vec<f32> {
+        splat::normals(&self.map.pos)
+    }
+    /// Splats for the Gaussian view, 11 floats each (x y z radius, nx ny nz, r g b a): flat surfaces
+    /// (ceiling, floor, walls) are found, flattened and merged into big cells; the rest stays as is.
+    pub fn splats(&self, max_planes: u32, cell: f32) -> Vec<f32> {
+        let nrm = splat::normals(&self.map.pos);
+        let planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell)
+    }
+    /// Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
+    pub fn room(&self) -> Vec<f32> {
+        layout::room_layout(&self.map.pos, &self.map.col)
+    }
+    pub fn stat_added(&self) -> u32 {
+        self.map.last.added
+    }
+    pub fn stat_removed(&self) -> u32 {
+        let s = self.map.last;
+        s.carved + s.aged + s.far
+    }
+}
+
+impl Engine {
+    #[allow(clippy::too_many_arguments)]
+    fn integrate_inner(
+        &mut self,
+        rgba: &[u8],
+        cw: u32,
+        ch: u32,
+        depth: &[f32],
+        dw: usize,
+        dh: usize,
+        proj: &[f32],
+        pose: &[f32],
+        time: f32,
+    ) {
+        let f = map::Frame {
+            rgba,
+            cw: cw as usize,
+            ch: ch as usize,
+            depth,
+            dw,
+            dh,
+            proj: math::to_m4(proj),
+            cam_to_world: math::to_m4(pose),
+            time,
+        };
+        let st = self.map.integrate(&f);
+        self.forgot[0] += st.carved;
+        self.forgot[1] += st.aged;
+        self.forgot[2] += st.far;
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn preprocess(rgba: &[u8], w: usize, h: usize, mw: usize, mh: usize) -> Vec<f32> {
+    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let plane = mw * mh;
+    let mut out = vec![0f32; plane * 3];
+    for y in 0..mh {
+        let sy = ((y as f32 + 0.5) * h as f32 / mh as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, fy) = (sy as usize, sy.fract());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..mw {
+            let sx = ((x as f32 + 0.5) * w as f32 / mw as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, fx) = (sx as usize, sx.fract());
+            let x1 = (x0 + 1).min(w - 1);
+            for c in 0..3 {
+                let p = |xx: usize, yy: usize| rgba[(yy * w + xx) * 4 + c] as f32;
+                let v = (p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx) * (1.0 - fy)
+                    + (p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx) * fy;
+                out[c * plane + y * mw + x] = (v / 255.0 - MEAN[c]) / STD[c];
+            }
+        }
+    }
+    out
+}
+
+/// Triangle mesh of one depth map (textured by that frame's camera image).
+#[wasm_bindgen]
+pub struct MeshData {
+    m: mesh::Mesh,
+}
+
+#[wasm_bindgen]
+impl MeshData {
+    /// x, y, z, u, v per vertex.
+    pub fn verts(&self) -> Vec<f32> {
+        self.m.verts.clone()
+    }
+    pub fn indices(&self) -> Vec<u32> {
+        self.m.idx.clone()
+    }
+}
+
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn build_mesh(
+    depth: &[f32],
+    dw: u32,
+    dh: u32,
+    proj: &[f32],
+    pose: &[f32],
+    stride: u32,
+    max_depth: f32,
+    max_ratio: f32,
+) -> MeshData {
+    MeshData {
+        m: mesh::build(
+            depth,
+            dw as usize,
+            dh as usize,
+            &math::to_m4(proj),
+            &math::to_m4(pose),
+            stride as usize,
+            max_depth,
+            max_ratio,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_unproject_roundtrip() {
+        let p = math::perspective(1.0, 0.75, 0.1, 100.0);
+        let i = math::Intr::from_proj(&p);
+        let pc = i.unproject(0.3, 0.8, 4.0);
+        let (u, v, d) = i.project(pc).unwrap();
+        assert!((u - 0.3).abs() < 1e-5 && (v - 0.8).abs() < 1e-5 && (d - 4.0).abs() < 1e-4);
+    }
+}
+
+/// Offline reconstruction of a whole video: add keyframes (image + depth), `solve`, read the poses.
+#[wasm_bindgen]
+pub struct Reconstruction {
+    s: sfm::Sfm,
+}
+
+#[wasm_bindgen]
+impl Reconstruction {
+    #[wasm_bindgen(constructor)]
+    pub fn new(fov_y: f64) -> Reconstruction {
+        Reconstruction {
+            s: sfm::Sfm::new(fov_y),
+        }
+    }
+
+    /// Add a keyframe. Features are found in `feat_rgba` (a larger copy of the frame, fw×fh);
+    /// `depth` (dw×dh, metric) is sampled at their positions. Returns the frame count.
+    pub fn add_frame(
+        &mut self,
+        feat_rgba: &[u8],
+        fw: u32,
+        fh: u32,
+        depth: &[f32],
+        dw: u32,
+        dh: u32,
+    ) -> u32 {
+        let (w, h) = (fw as usize, fh as usize);
+        let gray: Vec<u8> = feat_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(w * h)
+            .map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8)
+            .collect();
+        let fr = sfm::Frame::from_image(&gray, w, h, depth, dw as usize, dh as usize, 1200);
+        self.s.frames.push(fr);
+        self.s.frames.len() as u32
+    }
+
+    /// Match, verify, chain and bundle-adjust. Returns how many frames got a pose.
+    pub fn solve(&mut self) -> u32 {
+        self.s.solve() as u32
+    }
+
+    pub fn log(&self) -> String {
+        self.s.log.clone()
+    }
+
+    /// Camera-to-world pose of frame `i` (16 floats, app convention), empty if not registered.
+    pub fn pose(&self, i: u32) -> Vec<f32> {
+        self.s
+            .pose_gl(i as usize)
+            .map(|p| p.0.to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Mean reprojection error of frame `i` in pixels (at 640 px height): lower is more trustworthy.
+    pub fn error(&self, i: u32) -> f32 {
+        self.s.err.get(i as usize).copied().unwrap_or(0.0) as f32
+    }
+
+    /// Factor that turns frame `i`'s depth map into metres in the solved scene.
+    pub fn scale(&self, i: u32) -> f32 {
+        self.s.pose_gl(i as usize).map(|p| p.1).unwrap_or(1.0)
+    }
+}

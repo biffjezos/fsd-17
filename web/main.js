@@ -1,0 +1,521 @@
+import { BUILD } from './version.js';
+import init, { Engine, Reconstruction, build_mesh } from './pkg/birdseye.js';
+import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
+import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
+
+// ---------- setup ----------
+// ?threads=1 : register a service worker that makes the page cross-origin isolated, which lets the CPU
+// backend use several threads (GitHub Pages cannot send the headers itself).
+if (new URLSearchParams(location.search).get('threads') === '1' && !crossOriginIsolated && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./coi-sw.js').then(() => { if (!navigator.serviceWorker.controller) location.reload(); });
+}
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const wasm = await init();
+const engine = new Engine();
+const TUNABLES = ['base_voxel', 'levels', 'max_depth', 'max_age', 'max_radius', 'max_surfels', 'stride', 'edge_thresh', 'carve_margin', 'weight_cap'];
+for (const k of TUNABLES) if (params.has(k)) engine.set_param(k, +params.get(k));
+
+const canvas = $('gl');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
+if (!gl) { $('status').textContent = 'WebGL2 not available'; throw new Error('no webgl2'); }
+const renderer = new SplatRenderer(gl);
+renderer.mesh = new MeshRenderer(gl);
+const drone = new DroneCam();
+drone.attach(canvas);
+drone.attach($('overlay'));
+drone.onModeChange = () => updateButtons();
+
+const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+const saved = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const state = {
+  mode: 'idle',            // idle | live
+  cam: null,               // { pose, pos }
+  trail: [],
+  dirty: false,
+  fps: 0, lastT: 0,
+  inferMs: 0,
+  starting: false, lastDraw: 0,
+  env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
+  show: params.get('show') || 'both',                   // both | mesh | points | splats | room
+  size: 196,
+  fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
+  orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
+  fuseInfo: '',
+};
+
+// ---------- scene views ----------
+let boundsAt = 0;
+/** Robust bounding box of the map (2nd..98th percentile per axis, so a few stray points don't count). */
+function updateBounds(pos, n) {
+  const now = performance.now();
+  if (now - boundsAt < 700 || n < 50) return;
+  boundsAt = now;
+  const step = Math.max(1, Math.floor(n / 4000)), xs = [], ys = [], zs = [];
+  for (let i = 0; i < n; i += step) { xs.push(pos[i * 4]); ys.push(pos[i * 4 + 1]); zs.push(pos[i * 4 + 2]); }
+  const q = (a, f) => { a.sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.floor(a.length * f))]; };
+  const lo = [q(xs, 0.02), q(ys, 0.02), q(zs, 0.02)], hi = [q(xs, 0.98), q(ys, 0.98), q(zs, 0.98)];
+  drone.scene = {
+    center: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2],
+    size: Math.max(hi[0] - lo[0], hi[2] - lo[2], (hi[1] - lo[1]) * 1.5),
+  };
+}
+
+function syncMap() {
+  const n = engine.count();
+  if (n === 0) { renderer.upload(new Float32Array(0), new Uint8Array(0), 0); return; }
+  // zero-copy views into WASM memory (re-created each time: memory may grow)
+  const pos = new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4);
+  const col = new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4);
+  renderer.upload(pos, col, n);
+  updateBounds(pos, n);
+  state.dirty = false;
+}
+
+let roomN = -1, roomAt = 0;
+/** Room layout: walls, floor and ceiling as rectangles snapped to the room's axes. At most every 2 s. */
+function syncRoom() {
+  const n = engine.count(), now = performance.now();
+  if (n === roomN || now - roomAt < 2000) return;
+  roomN = n; roomAt = now;
+  try { const r = engine.room(); renderer.setRoom(r); state.roomInfo = `${(r.length / 15) | 0} room surfaces`; }
+  catch (e) { $('status').textContent = 'Room view failed: ' + e.message; }
+}
+
+let gaussN = -1, gaussAt = 0;
+/** Gaussian splats: normals, flat surfaces (ceiling, floor, walls) flattened and merged, then uploaded. At most every 1.5 s. */
+function syncGauss() {
+  const n = engine.count(), now = performance.now();
+  if (n === gaussN || now - gaussAt < 1500) return;
+  gaussN = n; gaussAt = now;
+  try {
+    const sp = engine.splats(+(params.get('planes') || 10), +(params.get('cell') || 0.08));
+    const m = sp.length / 11;
+    const pos = new Float32Array(m * 4), nrm = new Float32Array(m * 3), col = new Uint8Array(m * 4);
+    for (let i = 0; i < m; i++) {
+      const o = i * 11;
+      pos.set(sp.subarray(o, o + 4), i * 4); nrm.set(sp.subarray(o + 4, o + 7), i * 3);
+      col[i * 4] = sp[o + 7]; col[i * 4 + 1] = sp[o + 8]; col[i * 4 + 2] = sp[o + 9]; col[i * 4 + 3] = sp[o + 10];
+    }
+    renderer.uploadGauss(pos, nrm, col, m);
+    state.gaussInfo = `${m.toLocaleString()} splats from ${n.toLocaleString()} points`;
+  } catch (e) { $('status').textContent = 'Splat view failed: ' + e.message; }
+}
+
+function setCam(pose) {
+  const pos = [pose[12], pose[13], pose[14]];
+  state.cam = { pose, pos };
+  const last = state.trail[state.trail.length - 1];
+  if (!last || Math.hypot(pos[0] - last[0], pos[1] - last[1], pos[2] - last[2]) > 0.1) {
+    state.trail.push(pos);
+    if (state.trail.length > 3000) state.trail.shift();
+  }
+}
+function stats() {
+  $('stats').textContent =
+    `build ${BUILD} · ${engine.count().toLocaleString()} surfels` +
+    (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
+    (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
+    (state.show === 'splats' && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
+    (state.show === 'room' && state.roomInfo ? ` · ${state.roomInfo}` : '') +
+    (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
+    (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
+    (state.fuseInfo ? ` · ${state.fuseInfo}` : '') +
+    ` · ${state.fps.toFixed(0)} fps`;
+}
+
+function tickFps(t) {
+  const dt = Math.max(1e-3, t - state.lastT);
+  state.lastT = t;
+  state.fps = state.fps * 0.9 + (1 / dt) * 0.1;
+  return Math.min(dt, 0.1);
+}
+
+function updateButtons() {
+  $('btnCam').textContent = `Cam: ${drone.mode}`;
+  $('btnFov').textContent = `Fov ${state.fov}°`;
+  $('btnShow').textContent = `Show: ${state.show}`;
+  renderer.showRoom = state.show === 'room';
+  renderer.showGauss = state.show === 'splats';
+  renderer.showPoints = state.show === 'both' || state.show === 'points';
+  renderer.showMesh = state.show === 'both' || state.show === 'mesh';
+  $('btnEnv').textContent = `Env: ${state.env}`;
+  $('btnOrient').textContent = `Orient: ${state.orient}`;
+  $('btnFocus').textContent = drone.focus === 'scene' ? '▣' : '◎';
+  $('btnFocus').title = drone.focus === 'scene' ? 'Centred on the whole scene (tap for camera)' : 'Centred on the camera (tap for whole scene)';
+  $('btnLive').textContent = state.mode === 'live' ? (live.file ? 'Stop footage' : 'Stop camera') : state.starting ? 'Starting… (tap to cancel)' : 'Start camera';
+}
+
+// ---------- drawing ----------
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+
+function frame(tms) {
+  requestAnimationFrame(frame);
+  // the phone GPU is shared with the depth network: draw less often while it works
+  if (state.mode === 'live' && live.busy && tms - state.lastDraw < 150) return;
+  state.lastDraw = tms;
+  const dt = tickFps(tms / 1000);
+  if (state.mode === 'live' && !live.file) {
+    setCam(sensorPose(live.rotate));
+    liveCapture(tms / 1000);
+  }
+  resize();
+  drone.follow(state.cam, dt);
+  if (state.dirty) syncMap();
+  if (state.show === 'splats') syncGauss();
+  if (state.show === 'room') syncRoom();
+  renderer.setLines(state.cam, state.trail);
+  const { view, proj } = drone.matrices(canvas.width / canvas.height);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  renderer.draw(view, proj, [0, 0, canvas.width, canvas.height]);
+  stats();
+}
+requestAnimationFrame(frame);
+
+// ---------- depth model ----------
+let model = null;
+function dropModel() { if (model?.worker) model.worker.terminate(); model = null; }
+async function ensureModel() {
+  if (model) return model;
+  $('status').textContent = 'Loading depth model…';
+  const size = sizeFor(state.env, live.hq ? 336 : 196);
+  model = await new DepthModel(engine, {
+    kind: 'metric', env: state.env,
+    modelUrl: params.get('metricModel') || undefined,
+    longSide: +(params.get('netSize') || 196),
+    size,
+  }).load((got, total) => {
+    $('status').textContent = `Downloading depth model ${(got / 1e6).toFixed(1)}${total ? ' / ' + (total / 1e6).toFixed(1) : ''} MB (once, then cached)`;
+  }, (stage, mb, gpu) => {
+    $('status').textContent = stage === 'file'
+      ? `Using the model file you loaded (${mb.toFixed(0)} MB), no download needed…`
+      : `Preparing the model on ${gpu ? 'the GPU (WebGPU)' : 'the CPU'} (${mb.toFixed(0)} MB, this can take a minute)…`;
+  });
+  state.size = model.fixed ? model.fixed[0] : size;
+  return model;
+}
+
+// ---------- camera / footage ----------
+// field of view along the image's LONG side (phone main cameras are roughly 65-70 degrees)
+const vfov = (w, h) => { const f = state.fov * Math.PI / 180; return w >= h ? 2 * Math.atan(Math.tan(f / 2) * h / w) : f; };
+const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const MESH_STRIDE = 2, MESH_RATIO = +(params.get('meshRatio') || 1.08);   // max depth ratio across one triangle: lower = fewer stretched shards
+const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
+window.birdseye = { state, live, engine, renderer };   // for tests and the console
+
+// ---- device orientation (gyro) -> camera rotation, so the scene persists as you turn on the spot ----
+// Position is assumed fixed (you turn on the spot); rotation comes from the phone's sensors.
+const sensor = { ok: false, a: 0, b: 0, g: 0, listening: false };
+function onOrient(e) {
+  if (e.alpha == null || e.beta == null || e.gamma == null) return;
+  sensor.ok = true; sensor.a = e.alpha; sensor.b = e.beta; sensor.g = e.gamma;
+}
+async function startSensors() {
+  if (sensor.listening) return;
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      await DeviceOrientationEvent.requestPermission();   // iOS: must be called from a tap
+    }
+  } catch { /* denied: the camera then stays fixed */ }
+  window.addEventListener('deviceorientation', onOrient);
+  sensor.listening = true;
+}
+const mul3 = (A, B) => A.map((_, i) => [0, 1, 2].map((j) => A[i][0] * B[0][j] + A[i][1] * B[1][j] + A[i][2] * B[2][j]));
+const rotX = (t) => [[1, 0, 0], [0, Math.cos(t), -Math.sin(t)], [0, Math.sin(t), Math.cos(t)]];
+const rotY = (t) => [[Math.cos(t), 0, Math.sin(t)], [0, 1, 0], [-Math.sin(t), 0, Math.cos(t)]];
+const rotZ = (t) => [[Math.cos(t), -Math.sin(t), 0], [Math.sin(t), Math.cos(t), 0], [0, 0, 1]];
+/** Camera-to-world matrix (column-major, GL: y up, camera looks down -Z) from the phone's orientation. */
+function sensorPose(rotated) {
+  if (!sensor.ok || live.file) return IDENTITY;   // footage: the phone's own gyro says nothing about the recording
+  const d = Math.PI / 180;
+  const screenAngle = (screen.orientation ? screen.orientation.angle : window.orientation || 0) * d;
+  let R = mul3(mul3(rotZ(sensor.a * d), rotX(sensor.b * d)), rotY(sensor.g * d));   // device -> earth (E, N, U)
+  R = mul3(R, rotZ(-screenAngle));                                                    // screen rotation
+  if (rotated) R = mul3(R, rotZ(Math.PI / 2));                                        // frame rotated by the Orient setting
+  const W = [[1, 0, 0], [0, 0, 1], [0, -1, 0]];                                       // earth -> GL world
+  R = mul3(W, R);
+  return (Float32Array.from([R[0][0], R[1][0], R[2][0], 0, R[0][1], R[1][1], R[2][1], 0, R[0][2], R[1][2], R[2][2], 0, 0, 0, 0, 1]));
+}
+
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return Float32Array.from([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+
+async function startLive(file) {
+  stopLive();
+  const token = ++live.token;
+  live.file = !!file;
+  live.hq = !!file && file.type.startsWith('video/');   // video: step through it offline, no hurry
+  state.starting = true; updateButtons();
+  const sensorsP = file ? Promise.resolve() : startSensors();   // iOS permission prompt must come straight from the tap
+  try {
+    await sensorsP;
+    await ensureModel();
+    if (token !== live.token) return;   // cancelled
+    $('status').textContent = `Depth model ready: ${model.kind} (${model.ep}${model.threads > 1 ? ' ×' + model.threads : ''}, ${model.source}, ${model.mb.toFixed(0)} MB). ` +
+      (model.note ? `NOTE: ${model.note}. ` : '') + (file ? 'Opening ' + file.name + '…' : 'Starting camera…');
+    const vid = $('vid');
+    if (file) {
+      live.url = URL.createObjectURL(file);
+      if (file.type.startsWith('image/')) {
+        const img = new Image(); img.src = live.url; await img.decode(); live.img = img;
+      } else {
+        vid.srcObject = null; vid.src = live.url; vid.muted = true; vid.loop = false; vid.playsInline = true;
+        await new Promise((r) => { vid.onloadeddata = r; if (vid.readyState >= 2) r(); }); vid.pause();
+      }
+      if (token !== live.token) return;
+    } else {
+      live.stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 } }, audio: false,
+      });
+      if (token !== live.token) { live.stream.getTracks().forEach((t) => t.stop()); live.stream = null; return; }
+      vid.srcObject = live.stream;
+      await vid.play();
+    }
+    engine.clear(); renderer.mesh.clear(); live.last = -1; live.orient = null;
+    // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
+    engine.set_param('prune', file ? 0 : 1);
+    engine.set_param('max_age', +(params.get('max_age') || 1e9));
+    engine.set_param('carve_margin', +(params.get('carve_margin') || 0.6));
+    engine.set_param('assoc', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1); engine.set_param('stride', +(params.get('stride') || 3));
+    state.trail = []; state.dirty = true; state.fuseInfo = '';
+    renderer.groundY = -1.4;
+    setCam(sensorPose(false));
+    state.mode = 'live'; state.starting = false;
+    $('status').textContent = file ? 'Reading the footage…' : 'Waiting for the first depth frame (a large model can take several seconds per frame)…';
+    updateButtons();
+    if (live.hq) runFootage(token);
+  } catch (e) {
+    state.mode = 'idle'; state.starting = false; updateButtons();
+    live.file = false; live.hq = false;
+    $('status').textContent = file ? 'Could not open that file: ' + e.message : 'Could not start camera: ' + e.message + ' (needs camera permission and HTTPS).';
+  }
+}
+
+function stopLive() {
+  live.token++;
+  const wasStarting = state.starting; state.starting = false;
+  if (wasStarting) { $('status').textContent = 'Cancelled.'; updateButtons(); }
+  if (live.stream) live.stream.getTracks().forEach((t) => t.stop());
+  live.stream = null;
+  const v = $('vid');
+  v.srcObject = null; v.onended = null;
+  if (live.url) { v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(live.url); live.url = null; }
+  live.img = null;
+  if (state.mode === 'live') {
+    live.file = false; live.hq = false;
+    state.mode = 'idle'; updateButtons();
+    $('status').textContent = 'Stopped. Drag / pinch to inspect the scene.';
+  }
+}
+
+/** Draw the current video frame into a small canvas (honouring the Orient setting) and read it back. */
+function grabFrame(width) {
+  const vid = live.img || $('vid');
+  const vw = live.img ? live.img.naturalWidth : vid.videoWidth, vh = live.img ? live.img.naturalHeight : vid.videoHeight;
+  if (!vw) return null;
+  // orientation: 'auto' follows the device; 'portrait' / 'landscape' force it by rotating the frame
+  const natural = vw >= vh ? 'landscape' : 'portrait';
+  const want = state.orient === 'auto' ? natural : state.orient;
+  const rotate = want !== natural;
+  live.rotate = rotate;
+  const [sw, sh] = rotate ? [vh, vw] : [vw, vh];           // source size after rotation
+  const w = width || +(params.get('capWidth') || (live.hq ? 384 : 256)), h = Math.round(w * sh / sw);
+  if (live.orient !== want) {                                // camera was turned: the old cloud no longer lines up
+    if (live.orient && (!sensor.ok || live.file)) { engine.clear(); state.dirty = true; }
+    live.orient = want;
+  }
+  const c = live.canvas; c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (rotate) { ctx.setTransform(0, 1, -1, 0, w, 0); ctx.drawImage(vid, 0, 0, h, w); ctx.setTransform(1, 0, 0, 1, 0, 0); }
+  else ctx.drawImage(vid, 0, 0, w, h);
+  return { rgba: new Uint8Array(ctx.getImageData(0, 0, w, h).data.buffer), w, h, rotate };
+}
+
+/** Live camera: one depth frame about every 0.3 s, fused at the gyro's rotation (position fixed: turn on the spot). */
+function liveCapture(t) {
+  const vid = $('vid');
+  if (live.busy || t - live.last < (+(params.get('interval') || 0.3)) || !vid.videoWidth) return;
+  live.busy = true; live.last = t;
+  const fr = grabFrame();
+  const { rgba, w, h } = fr;
+  const pose = sensorPose(fr.rotate);
+  const mdl = model;
+  mdl.run(rgba, w, h).then((d) => {
+    state.inferMs = mdl.lastMs;
+    const depth = new Float32Array(d.disp.length);
+    for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
+    const proj = perspective(vfov(w, h), w / h, 0.05, 100);
+    engine.integrate_metric(rgba, w, h, depth, d.w, d.h, proj, pose, t);
+    if (state.show !== 'points') {
+      const m = build_mesh(depth, d.w, d.h, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
+      renderer.mesh.add(m.verts(), m.indices(), rgba, w, h, pose, t, 1.0, {});
+      m.free();
+    }
+    state.dirty = true;
+    if (engine.count() > 0 && $('status').textContent.startsWith('Waiting')) $('status').textContent = '';
+  }).catch((e) => { $('status').textContent = 'Depth error: ' + e.message; })
+    .finally(() => { live.busy = false; });
+}
+
+
+/**
+ * Video → scene, offline: keyframes (image + metric depth) → structure from motion (features, matching,
+ * loop closure, global bundle adjustment with the depth as a prior) → every depth map is fused with its
+ * solved pose. No frame is placed by guesswork.
+ */
+/** Sharpness of a grabbed frame: variance of a simple Laplacian on a subsampled grey image. */
+function sharpness({ rgba, w, h }) {
+  let sum = 0, sum2 = 0, n = 0;
+  const g = (x, y) => { const o = (y * w + x) * 4; return 0.3 * rgba[o] + 0.59 * rgba[o + 1] + 0.11 * rgba[o + 2]; };
+  for (let y = 2; y < h - 2; y += 2) for (let x = 2; x < w - 2; x += 2) {
+    const l = 4 * g(x, y) - g(x - 1, y) - g(x + 1, y) - g(x, y - 1) - g(x, y + 1);
+    sum += l; sum2 += l * l; n++;
+  }
+  return sum2 / n - (sum / n) ** 2;
+}
+
+async function runFootage(token) {
+  const vid = $('vid'), dur = vid.duration;
+  const n = Math.min(+(params.get('frames') || 90), Math.max(8, Math.floor(dur / 0.3)));
+  const seek = (t) => new Promise((r) => { vid.onseeked = () => r(); vid.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const kfs = [];
+  let rec = null;
+  for (let i = 0; i < n && token === live.token; i++) {
+    // blurry frames cannot be matched: of three moments around this slot take the sharpest
+    let big = null, bestSharp = -1, bestT = 0;
+    for (const off of [0, -0.3, 0.3]) {
+      const t = Math.min(dur - 0.01, Math.max(0, (i + 0.5 + off) * dur / n));
+      await seek(t);
+      const g = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
+      const sh = g ? sharpness(g) : 0;
+      if (sh > bestSharp) { bestSharp = sh; big = g; bestT = t; }
+    }
+    await seek(bestT);
+    const fr = grabFrame();
+    if (!fr || !big) continue;
+    const d = await model.run(fr.rgba, fr.w, fr.h);
+    state.inferMs = model.lastMs;
+    const depth = new Float32Array(d.disp.length);
+    for (let k = 0; k < depth.length; k++) { const z = d.disp[k]; depth[k] = z > 0.1 && Number.isFinite(z) ? z : 0; }
+    rec ??= new Reconstruction(vfov(fr.w, fr.h));
+    rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
+    kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, dw: d.w, dh: d.h });
+    $('status').textContent = `Reading the video: depth for frame ${i + 1}/${n}`;
+    await tick();
+  }
+  window.birdseye.kfs = kfs;
+  if (token !== live.token || !rec) return;
+  $('status').textContent = 'Solving the camera positions (matching features across the whole video)…';
+  await tick(); await tick();
+  const t0 = performance.now();
+  const reg = rec.solve();
+  const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
+  const info = `${reg}/${kfs.length} frames placed${lost.length ? ` (not connected: ${lost.length > 8 ? lost.length + ' frames' : lost.join(', ')} — too fast, blurry or too little overlap)` : ''} · ${rec.log()} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  console.log('reconstruction:', info);
+  state.fuseInfo = info;
+  engine.clear(); renderer.mesh.clear(); state.trail = [];
+    // Fuse only a subset: of every STEP placed frames the one that fits best (lowest reprojection error).
+  // Fewer, reliable frames stack up less than all of them; a badly fitting stretch gets its neighbour instead.
+  const STEP = +(params.get('every') || 3), placed = [];
+  for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push(i);
+  const use = new Set();
+  for (let g = 0; g < placed.length; g += STEP) {
+    const grp = placed.slice(g, g + STEP);
+    use.add(grp.reduce((best, i) => (rec.error(i) < rec.error(best) ? i : best), grp[0]));
+  }
+  state.fuseInfo = `${info} · fusing ${use.size} of ${placed.length}`;
+  for (let i = 0; i < kfs.length && token === live.token; i++) {
+    const pose = rec.pose(i);
+    if (!pose.length || !use.has(i)) continue;
+    const k = kfs[i], sc = rec.scale(i), depth = k.depth.map((v) => v * sc);
+    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p = Float32Array.from(pose);
+    engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, p, i * 0.1);
+    if (state.show !== 'points') {
+      const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
+      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, i * 0.1, 0, { keepAll: true });   // footage: every solved view stays
+      m.free();
+    }
+    state.trail.push([p[12], p[13], p[14]]);
+    state.dirty = true; setCam(p);
+    $('status').textContent = `Building the scene: ${i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
+    await tick();
+  }
+  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
+}
+
+
+// ---------- UI ----------
+renderer.sizeScale = +(params.get('psize') || 0.6);
+$('btnSmall').onclick = () => { renderer.sizeScale = Math.max(0.05, renderer.sizeScale / 1.4); };
+$('btnBig').onclick = () => { renderer.sizeScale = Math.min(4, renderer.sizeScale * 1.4); };
+$('btnOrient').onclick = () => {
+  const order = ['auto', 'portrait', 'landscape'];
+  state.orient = order[(order.indexOf(state.orient) + 1) % order.length];
+  store('orient', state.orient); updateButtons();
+};
+$('btnEnv').onclick = () => {
+  state.env = state.env === 'indoor' ? 'outdoor' : 'indoor';
+  store('env', state.env); dropModel(); updateButtons();
+  $('status').textContent = `Environment: ${state.env}. The ${state.env} depth model loads the next time you start.`;
+};
+$('btnFov').onclick = () => {
+  const order = [55, 60, 65, 67, 70, 75, 80, 85];
+  state.fov = order[(Math.max(0, order.indexOf(state.fov)) + 1) % order.length];
+  store('fov', state.fov); updateButtons();
+};
+$('btnShow').onclick = () => {
+  const order = ['both', 'mesh', 'points', 'splats', 'room'];
+  state.show = order[(order.indexOf(state.show) + 1) % order.length];
+  updateButtons();
+};
+$('btnMenu').onclick = () => {
+  const open = $('menu').hidden;
+  $('menu').hidden = !open;
+  $('btnMenu').setAttribute('aria-expanded', String(open));
+  $('btnMenu').textContent = open ? '✕' : '☰';
+};
+$('btnFocus').onclick = () => { drone.setFocus(drone.focus === 'camera' ? 'scene' : 'camera'); updateButtons(); };
+$('btnFootage').onclick = () => $('fileFootage').click();
+$('fileFootage').onchange = (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (f) startLive(f);
+};
+$('btnLive').onclick = () => { if (state.mode === 'live' || state.starting) stopLive(); else startLive(); };
+$('btnSave').onclick = async () => {
+  try {
+    $('status').textContent = (await saveModelToFile('metric', state.env)) ? 'Model saved to a file.' : 'No model downloaded yet. Start once to download it, then save.';
+  } catch (e) { $('status').textContent = 'Could not save model: ' + e.message; }
+};
+$('btnReset').onclick = async () => {
+  stopLive(); dropModel();
+  await resetModels();
+  $('status').textContent = 'All stored models removed. The next start downloads the depth model again.';
+};
+$('btnLoad').onclick = () => $('fileModel').click();
+$('fileModel').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const slot = await loadModelFromFile(f, slotOf('metric', state.env));
+    if (slot.startsWith('metric')) { state.env = slot.split('-')[1]; store('env', state.env); updateButtons(); }
+    dropModel();
+    $('status').textContent = `Loaded ${f.name} (${(f.size / 1e6).toFixed(1)} MB) as the ${slot} model. It is used the next time you start.`;
+  } catch (err) { $('status').textContent = 'Could not load model: ' + err.message; }
+};
+$('btnClear').onclick = () => { engine.clear(); renderer.mesh.clear(); state.trail = []; state.dirty = true; };
+$('btnCam').onclick = () => {
+  const order = ['chase', 'top', 'orbit'];
+  drone.mode = order[(order.indexOf(drone.mode) + 1) % order.length];
+  updateButtons();
+};
+for (const b of document.querySelectorAll('#bar button')) b.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+$('status').textContent = 'Tap "Start camera" for a live view, or open Settings → "Load footage" to build a 3D room from a video.';
+updateButtons();
