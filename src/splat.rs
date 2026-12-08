@@ -428,8 +428,8 @@ pub struct PlaneTex {
 /// How far (texels) a hole in a flat surface is filled in from its edges.
 const FILL_REACH: usize = 10;
 
-/// Guess the texels of a flat surface that no frame has seen: colour is carried in from the nearest seen texel (smoothed,
-/// a little darker so a guess can be told from data) up to `reach` texels away. Seen texels are never touched; the
+/// Guess the texels of a flat surface that no frame has seen: colour is carried in from the nearest seen
+/// texels and relaxed so it blends with the colours around the hole, up to `reach` texels away. Seen texels are never touched; the
 /// textures are rebuilt from the map every time, so a frame that later sees the spot replaces the guess.
 pub fn fill_holes(rgba: &mut [u8], w: usize, h: usize, reach: usize) {
     let mut dist = vec![u16::MAX; w * h];
@@ -471,15 +471,22 @@ pub fn fill_holes(rgba: &mut [u8], w: usize, h: usize, reach: usize) {
             }
         }
     }
-    // soften the carried-in colour: average over the neighbours that are seen or already guessed
-    for _ in 0..3 {
-        let snap: Vec<[u8; 3]> = (0..w * h)
-            .map(|i| [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]])
-            .collect();
+    // blend into the surroundings: relax the guessed texels towards the average of their neighbours (seen texels stay
+    // fixed), which is a smooth interpolation of the colours around the hole instead of a copy of the nearest one
+    let mut cur: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            [
+                rgba[i * 4] as f32,
+                rgba[i * 4 + 1] as f32,
+                rgba[i * 4 + 2] as f32,
+            ]
+        })
+        .collect();
+    for _ in 0..40 {
+        let prev = cur.clone();
         for &i in &guessed {
             let (x, y) = (i % w, i / w);
-            let mut s = [snap[i][0] as u32, snap[i][1] as u32, snap[i][2] as u32];
-            let mut n = 1;
+            let (mut acc, mut n) = ([0f32; 3], 0f32);
             for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
                 let (nx, ny) = (x as i32 + dx, y as i32 + dy);
                 if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
@@ -488,19 +495,21 @@ pub fn fill_holes(rgba: &mut [u8], w: usize, h: usize, reach: usize) {
                 let j = ny as usize * w + nx as usize;
                 if dist[j] != u16::MAX {
                     for k in 0..3 {
-                        s[k] += snap[j][k] as u32;
+                        acc[k] += prev[j][k];
                     }
-                    n += 1;
+                    n += 1.0;
                 }
             }
-            for k in 0..3 {
-                rgba[i * 4 + k] = (s[k] / n) as u8;
+            if n > 0.0 {
+                for k in 0..3 {
+                    cur[i][k] = acc[k] / n;
+                }
             }
         }
     }
     for &i in &guessed {
         for k in 0..3 {
-            rgba[i * 4 + k] = (rgba[i * 4 + k] as f32 * 0.88) as u8;
+            rgba[i * 4 + k] = cur[i][k].round().clamp(0.0, 255.0) as u8;
         }
         rgba[i * 4 + 3] = 255;
     }
@@ -619,7 +628,10 @@ mod tests {
                 assert_eq!(&rgba[i * 4..i * 4 + 4], &seen[i * 4..i * 4 + 4]);
             }
         }
-        assert!(rgba[(2 * w + 15) * 4] < 200, "guesses are a little darker");
+        assert!(
+            rgba[(2 * w + 15) * 4] > 190,
+            "a guess takes the colour around it"
+        );
     }
 
     #[test]
