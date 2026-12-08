@@ -53,6 +53,7 @@ impl Engine {
             "carve_margin" => c.carve_margin = v,
             "weight_cap" => c.weight_cap = v.max(1.0),
             "assoc" => c.assoc = v.max(0.0),
+            "layer" => c.layer = v.max(0.0),
             "prune" => c.prune = v > 0.5,
             "quality" => c.quality = v > 0.5,
             "frame_q" => c.frame_q = v.clamp(0.0, 1.0),

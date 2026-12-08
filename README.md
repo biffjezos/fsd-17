@@ -17,7 +17,7 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
    **bundle adjustment** per frame (rotation, position and depth scale) with reprojection and log-depth
    residuals. Frames that fit badly are dropped and named in the status line;
 3. of every three placed frames the best-fitting one is kept; its depth map is scaled, placed at its solved pose and
-   fused into one surfel map (depth merged along pixel rays, so a wall is one layer);
+   fused into one surfel map. Depth is merged along pixel rays; a point on the same ray as an existing one, with a similar colour but a different depth (up to 35 %), joins it, and the better-observed one wins (`?layer=`, 0 = off), so a wall is one layer;
 4. **flatten** (`src/flatten.rs`): points on one wall / floor / ceiling that have slightly different depths are moved
    onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, `?flatten=` metres, 0 = off).
 

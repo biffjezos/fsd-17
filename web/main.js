@@ -369,7 +369,7 @@ async function startLive(file) {
     engine.set_param('prune', file ? 0 : 1);
     engine.set_param('max_age', +(params.get('max_age') || 1e9));
     engine.set_param('carve_margin', +(params.get('carve_margin') || 0.6));
-    engine.set_param('assoc', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1); engine.set_param('stride', +(params.get('stride') || 3));
+    engine.set_param('assoc', +(params.get('assoc') || 0.08)); engine.set_param('layer', +(params.get('layer') || 0.35)); engine.set_param('quality', 0); engine.set_param('frame_q', 1); engine.set_param('stride', +(params.get('stride') || 3));
     state.trail = []; state.dirty = true; state.fuseInfo = '';
     renderer.groundY = -1.4;
     setCam(sensorPose(false));
@@ -525,6 +525,7 @@ async function fuseScene(kfs, placed, o, alive) {
   engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
   engine.set_param('prune', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
+  engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
   const use = new Set();
   for (let g = 0; g < placed.length; g += step) {

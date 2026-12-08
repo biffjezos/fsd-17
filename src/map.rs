@@ -42,6 +42,10 @@ pub struct Config {
     /// within this of an existing surfel along the same pixel ray updates that surfel
     /// (running average) instead of creating a second one. 0 = off (voxel merge only).
     pub assoc: f32,
+    /// Layer merging (relative depth, 0 = off): a sample that lands on the nearest surfel of its pixel ray but is
+    /// further apart than `assoc` still joins it when the colours agree (a camera sees one surface per ray, so two
+    /// same-coloured layers on one ray are one wall with wrong depth). The better-observed surfel wins.
+    pub layer: f32,
     /// Forget stale / far / seen-through surfels on each frame. Progressive passes of one
     /// frame switch this off after the first so a frame cannot carve three times.
     pub prune: bool,
@@ -67,6 +71,7 @@ impl Default for Config {
             carve_margin: 0.12,
             weight_cap: 12.0,
             assoc: 0.0,
+            layer: 0.0,
             prune: true,
             quality: false,
             frame_q: 1.0,
@@ -396,20 +401,28 @@ impl SurfelMap {
                     if d <= 0.0 || d > self.cfg.max_depth || edges[idx] || ib[idx] == u32::MAX {
                         continue;
                     }
-                    if (zb[idx] - d).abs() > self.cfg.assoc * d + 0.02 {
-                        continue;
+                    let u = (x as f32 + 0.5) / f.dw as f32;
+                    let v = (y as f32 + 0.5) / f.dh as f32;
+                    let cx = ((u * f.cw as f32) as usize).min(f.cw - 1);
+                    let cy = ((v * f.ch as f32) as usize).min(f.ch - 1);
+                    let ci = (cy * f.cw + cx) * 4;
+                    let gap = (zb[idx] - d).abs();
+                    if gap > self.cfg.assoc * d + 0.02 {
+                        let m = &self.meta[ib[idx] as usize];
+                        let cd = (0..3)
+                            .map(|a| (f.rgba[ci + a] as f32 - m.rgb[a]).abs())
+                            .sum::<f32>()
+                            / 3.0;
+                        if self.cfg.layer <= 0.0 || gap > self.cfg.layer * d || cd > 45.0 {
+                            continue;
+                        }
                     }
                     merged[idx] = true;
                     let i = ib[idx] as usize;
                     if self.meta[i].upd == self.frame_no {
                         continue;
                     }
-                    let u = (x as f32 + 0.5) / f.dw as f32;
-                    let v = (y as f32 + 0.5) / f.dh as f32;
                     let pw = xform_point(&f.cam_to_world, intr.unproject(u, v, d));
-                    let cx = ((u * f.cw as f32) as usize).min(f.cw - 1);
-                    let cy = ((v * f.ch as f32) as usize).min(f.ch - 1);
-                    let ci = (cy * f.cw + cx) * 4;
                     let qs = self.sample_quality(d);
                     let (k, nw, nq) = self.blend(self.meta[i].w, self.meta[i].q, qs, cap);
                     let m = &mut self.meta[i];
@@ -594,6 +607,44 @@ mod tests {
         assert!(
             merged * 10 < plain * 7,
             "association should avoid a second wall: {plain} vs {merged}"
+        );
+    }
+
+    #[test]
+    fn layer_merging_joins_a_same_coloured_copy_far_behind() {
+        let (w, h) = (96, 72);
+        let proj = perspective(1.0, w as f32 / h as f32, 0.05, 100.0);
+        let rgba = vec![100u8; w * h * 4];
+        let id = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let run = |layer: f32| {
+            let mut m = SurfelMap::new(Config {
+                carve_margin: 5.0,
+                ..Config::default()
+            });
+            m.cfg.assoc = 0.08;
+            m.cfg.layer = layer;
+            for (k, z) in [3.0f32, 3.9].iter().enumerate() {
+                let depth = vec![*z; w * h]; // the same wall, 30 % further away the second time
+                m.integrate(&Frame {
+                    rgba: &rgba,
+                    cw: w,
+                    ch: h,
+                    depth: &depth,
+                    dw: w,
+                    dh: h,
+                    proj,
+                    cam_to_world: id,
+                    time: k as f32,
+                });
+            }
+            m.len()
+        };
+        let (plain, layered) = (run(0.0), run(0.4));
+        assert!(
+            layered * 10 < plain * 7,
+            "layers on one ray should merge: {plain} vs {layered}"
         );
     }
 
