@@ -770,9 +770,13 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   // (first solve: wide range; later ones: around the current value). Not when the Fov button or ?fov decided it.
   if (state.fovAuto && kfs.length >= 4) {
     const k0 = kfs[0], toY = (deg) => { const f = deg * Math.PI / 180; return k0.w >= k0.h ? 2 * Math.atan(Math.tan(f / 2) * k0.h / k0.w) : f; };
-    const cands = (rec.fovDone ? [0.9, 1, 1.1].map((m) => state.fov * m) : [50, 60, 67, 75, 85, 95, 105]).map(toY);
-    const fy = rec.estimate_fov(Float64Array.from(cands));
-    const deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
+    // coarse search once, then ever finer around the best value (each solve of a growing video refines it further)
+    const stages = rec.fovDone ? [[0.97, 1, 1.03]] : [[50, 60, 67, 75, 85, 95, 105].map((d) => d / state.fov), [0.94, 0.97, 1, 1.03, 1.06]];
+    let fy = 0, deg = state.fov;
+    for (const st of stages) {
+      fy = rec.estimate_fov(Float64Array.from(st.map((m) => toY(deg * m))));
+      deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
+    }
     state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
     $('btnFov').textContent = `Fov ${state.fov}° (auto)`;
   }
