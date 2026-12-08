@@ -37,11 +37,12 @@ const state = {
   inferMs: 0,
   starting: false, lastDraw: 0,
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: params.get('show') || 'both',                   // both | mesh | points | splats | room
+  show: params.get('show') || 'splats',                 // splats | both | mesh | points | room
   size: 196,
   fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
   orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
   fuseInfo: '',
+  planes: +(params.get('planes') || 16), cell: +(params.get('cell') || 0.05),   // splat view: planes searched, size of a flattened cell (m)
 };
 
 // ---------- scene views ----------
@@ -89,7 +90,7 @@ function syncGauss() {
   if (n === gaussN || now - gaussAt < 1500) return;
   gaussN = n; gaussAt = now;
   try {
-    const sp = engine.splats(+(params.get('planes') || 10), +(params.get('cell') || 0.08));
+    const sp = engine.splats(state.planes, state.cell);
     const m = sp.length / 11;
     const pos = new Float32Array(m * 4), nrm = new Float32Array(m * 3), col = new Uint8Array(m * 4);
     for (let i = 0; i < m; i++) {
@@ -205,7 +206,8 @@ const vfov = (w, h) => { const f = state.fov * Math.PI / 180; return w >= h ? 2 
 const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const MESH_STRIDE = 2, MESH_RATIO = +(params.get('meshRatio') || 1.08);   // max depth ratio across one triangle: lower = fewer stretched shards
 const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
-window.birdseye = { state, live, engine, renderer };   // for tests and the console
+window.birdseye = { state, live, engine, renderer, drone };   // for tests and the console
+window.birdseye.resplat = (cell, planes) => { state.cell = cell; state.planes = planes; gaussN = -1; gaussAt = 0; };
 window.birdseye.dump = () => {
   const n = engine.count();
   return { pos: Array.from(new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4)), col: Array.from(new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4)) };

@@ -273,26 +273,7 @@ pub fn planar_splats(
         let pl = &planes[owner[i] as usize];
         let d = dist(pl, q);
         let f = [q[0] - d * pl.n[0], q[1] - d * pl.n[1], q[2] - d * pl.n[2]]; // flattened onto the plane
-                                                                              // 2D coordinates on the plane: two axes perpendicular to the normal
-        let a = if pl.n[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        let u = {
-            let c = [
-                pl.n[1] * a[2] - pl.n[2] * a[1],
-                pl.n[2] * a[0] - pl.n[0] * a[2],
-                pl.n[0] * a[1] - pl.n[1] * a[0],
-            ];
-            let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-            [c[0] / l, c[1] / l, c[2] / l]
-        };
-        let v = [
-            pl.n[1] * u[2] - pl.n[2] * u[1],
-            pl.n[2] * u[0] - pl.n[0] * u[2],
-            pl.n[0] * u[1] - pl.n[1] * u[0],
-        ];
+        let (u, v) = plane_basis(pl);
         let (x, y) = (
             f[0] * u[0] + f[1] * u[1] + f[2] * u[2],
             f[0] * v[0] + f[1] * v[1] + f[2] * v[2],
@@ -312,8 +293,65 @@ pub fn planar_splats(
         }
         e.2 += 1.0;
     }
-    for ((k, _, _), (p, c, w)) in cells {
-        let pl = &planes[k as usize];
+    // holes inside a flat surface (nothing seen there: occlusion, a window's dark glass) are closed:
+    // an empty cell with filled cells to its left, right, above and below within `REACH` cells takes their colour
+    const REACH: i32 = 8;
+    let mut fills: Vec<(u8, i32, i32, [f64; 4])> = vec![];
+    for (k, pl) in planes.iter().enumerate() {
+        let k = k as u8;
+        let keys: Vec<(i32, i32)> = cells
+            .keys()
+            .filter(|c| c.0 == k)
+            .map(|c| (c.1, c.2))
+            .collect();
+        if keys.len() < 150 {
+            continue;
+        }
+        let (x0, x1) = (
+            keys.iter().map(|c| c.0).min().unwrap(),
+            keys.iter().map(|c| c.0).max().unwrap(),
+        );
+        let (y0, y1) = (
+            keys.iter().map(|c| c.1).min().unwrap(),
+            keys.iter().map(|c| c.1).max().unwrap(),
+        );
+        if (x1 - x0 + 1) as i64 * (y1 - y0 + 1) as i64 > 4_000_000 {
+            continue;
+        }
+        let colour = |x: i32, y: i32| -> Option<[f64; 4]> {
+            cells
+                .get(&(k, x, y))
+                .map(|(_, c, w)| [c[0] / w, c[1] / w, c[2] / w, c[3] / w])
+        };
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if cells.contains_key(&(k, x, y)) {
+                    continue;
+                }
+                let mut seen = [None; 4];
+                for (j, (dx, dy)) in [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().enumerate() {
+                    for r in 1..=REACH {
+                        if let Some(c) = colour(x + dx * r, y + dy * r) {
+                            seen[j] = Some(c);
+                            break;
+                        }
+                    }
+                }
+                if seen.iter().all(|s| s.is_some()) {
+                    let mut m = [0.0; 4];
+                    for c in seen.iter().flatten() {
+                        for t in 0..4 {
+                            m[t] += c[t] / 4.0;
+                        }
+                    }
+                    fills.push((k, x, y, m));
+                }
+            }
+        }
+        let _ = pl;
+    }
+    for ((k, _, _), (p, c, w)) in cells.iter() {
+        let pl = &planes[*k as usize];
         out.extend_from_slice(&[
             (p[0] / w) as f32,
             (p[1] / w) as f32,
@@ -328,7 +366,52 @@ pub fn planar_splats(
             (c[3] / w) as f32,
         ]);
     }
+    for (k, x, y, m) in fills {
+        let pl = &planes[k as usize];
+        let (u, v) = plane_basis(pl);
+        let (fx, fy) = ((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell);
+        let p = [
+            u[0] * fx + v[0] * fy - pl.n[0] * pl.d,
+            u[1] * fx + v[1] * fy - pl.n[1] * pl.d,
+            u[2] * fx + v[2] * fy - pl.n[2] * pl.d,
+        ];
+        out.extend_from_slice(&[
+            p[0],
+            p[1],
+            p[2],
+            cell * 0.75,
+            pl.n[0],
+            pl.n[1],
+            pl.n[2],
+            m[0] as f32,
+            m[1] as f32,
+            m[2] as f32,
+            m[3] as f32,
+        ]);
+    }
     out
+}
+
+/// Two unit axes lying in the plane.
+fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
+    let a = if pl.n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let c = [
+        pl.n[1] * a[2] - pl.n[2] * a[1],
+        pl.n[2] * a[0] - pl.n[0] * a[2],
+        pl.n[0] * a[1] - pl.n[1] * a[0],
+    ];
+    let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    let u = [c[0] / l, c[1] / l, c[2] / l];
+    let v = [
+        pl.n[1] * u[2] - pl.n[2] * u[1],
+        pl.n[2] * u[0] - pl.n[0] * u[2],
+        pl.n[0] * u[1] - pl.n[1] * u[0],
+    ];
+    (u, v)
 }
 
 #[cfg(test)]
