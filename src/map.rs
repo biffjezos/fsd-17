@@ -266,6 +266,18 @@ impl SurfelMap {
         self.meta.clear();
     }
 
+    /// Drop every surfel whose `kill` flag is set.
+    pub fn remove_flagged(&mut self, kill: &[bool]) -> usize {
+        let mut n = 0;
+        for i in (0..self.meta.len().min(kill.len())).rev() {
+            if kill[i] {
+                self.remove(i);
+                n += 1;
+            }
+        }
+        n
+    }
+
     fn remove(&mut self, i: usize) {
         let key = self.meta[i].key;
         self.index.remove(&key);

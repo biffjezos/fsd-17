@@ -198,7 +198,7 @@ function frame(tms) {
     if (state.show === 'splats') syncGauss();
     if (state.show === 'planes') syncPlanes();
   }
-  renderer.setLines(state.cam, state.trail);
+  renderer.setLines(state.cam, state.trail, state.camAspect || 4 / 3);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   renderer.draw(view, proj, [0, 0, canvas.width, canvas.height]);
@@ -376,6 +376,7 @@ function grabFrame(width) {
     live.orient = want;
   }
   const c = live.canvas; c.width = w; c.height = h;
+  state.camAspect = w / h;                                   // the camera marker follows the picture's shape
   const ctx = c.getContext('2d', { willReadFrequently: true });
   if (rotate) { ctx.setTransform(0, 1, -1, 0, w, 0); ctx.drawImage(vid, 0, 0, h, w); ctx.setTransform(1, 0, 0, 1, 0, 0); }
   else ctx.drawImage(vid, 0, 0, w, h);
@@ -478,7 +479,10 @@ function liveCapture(t) {
   // (depth, segmentation, structure from motion) as fast as the device manages (a phone: seconds per frame).
   const vid = $('vid');
   if (live.capturing || live.finishing || t - live.last < (+(params.get('interval') || 0.5)) || !vid.videoWidth) return;
-  if (live.queue.length + live.kfs.length >= 240) { live.full = true; return; }
+  if (live.queue.length + live.kfs.length >= MAX_QUEUE || memPressure() > 1.1) {
+    if (!live.full) $('status').textContent = 'Memory limit reached: no more frames are captured (the scene so far keeps refining). Stop the camera to finish.';
+    live.full = true; return;
+  }
   live.capturing = true; live.last = t;
   const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy (as for footage)
   const done = () => { live.capturing = false; };
@@ -511,10 +515,24 @@ async function decodeQueued(item) {
  * a frame without its picture still helps the camera solve but is not fused or used for texture. Fusing is also limited to
  * `maxFuse` frames per scene (`fuseScene`), and the live queue stops at 240 frames.
  */
-const MAX_KEEP = +(params.get('maxKeep') || 120), MAX_FUSE = +(params.get('maxFuse') || 90);
+// Budget from the device: ~30 % of its RAM (navigator.deviceMemory, GB, rounded down by the browser) and at most half of the JS heap limit
+// (Chrome); `?mem=MB` overrides. A 2 GB machine gets ~600 MB for frames, depth maps, wasm memory and textures, leaving the rest to
+// the browser, the depth model and the OS. All caps below follow from it, and `memPressure` watches the real usage.
+const MEM_MB = +(params.get('mem') || Math.max(256, Math.min((navigator.deviceMemory || 4) * 1024 * 0.3, performance.memory ? performance.memory.jsHeapSizeLimit / 1048576 * 0.5 : Infinity)));
+const MAX_KEEP = +(params.get('maxKeep') || Math.max(12, Math.min(120, Math.floor(MEM_MB * 0.45 / 1.6))));   // ~1.6 MB per kept picture pair
+const MAX_FUSE = +(params.get('maxFuse') || 90);
+const MAX_TEX = Math.max(8, Math.min(100, Math.floor(MEM_MB * 0.15 / 1.7)));                          // real frames handed to the engine
+const MAX_QUEUE = Math.max(40, Math.min(240, Math.floor(MEM_MB * 0.2 / 0.5)));                        // frames in a live session
+/** 0..1+: how full the memory budget is (JS heap where the browser tells, always the wasm memory). */
+function memPressure() {
+  const wasmMB = wasm.memory.buffer.byteLength / 1048576;
+  const heap = performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0;
+  return Math.max((wasmMB + heap) / MEM_MB, performance.memory ? performance.memory.usedJSHeapSize / performance.memory.jsHeapSizeLimit / 0.8 : 0);
+}
 function trimMemory(kfs) {
   let stride = 1;
-  while (kfs.length / stride > MAX_KEEP) stride *= 2;
+  const keep = memPressure() > 0.9 ? Math.floor(MAX_KEEP / 2) : MAX_KEEP;     // under pressure keep fewer pictures
+  while (kfs.length / stride > keep) stride *= 2;
   if (stride === 1) return;
   kfs.forEach((k, i) => { if (i % stride) { k.big = null; k.rgba = null; } });
 }
@@ -666,6 +684,7 @@ async function runFootageInner(token) {
     rec ??= new Reconstruction(vfov(fr.w, fr.h));
     rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
     kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h, big: { rgba: big.rgba, w: big.w, h: big.h } });
+    trimMemory(kfs);
     $('status').textContent = `Reading the video: depth for frame ${i + 1}/${n}`;
     await tick();
     // the scene grows while the video is read: solve and show after 5 frames, then every 8
@@ -709,7 +728,7 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
 function textureViews(kfs, placed, n) {
   engine.clear_views();
   const cand = placed.filter((f) => kfs[f.i].big);
-  const take = Math.min(cand.length, n ?? +(params.get('texViews') || 36));
+  const take = Math.min(cand.length, MAX_TEX, n ?? +(params.get('texViews') || 36));
   if (!take || params.get('realtex') === '0') return;
   const t0 = performance.now();
   for (let t = 0; t < take; t++) {
@@ -758,7 +777,7 @@ async function fuseScene(kfs, placed, o, alive) {
       if (pass > 1 && k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p);
       integrateFrame(k, depth, p, f.i * 0.1, { mesh: o.mesh, keepAll: true, fade: 0 });
       state.trail.push([p[12], p[13], p[14]]);
-      state.dirty = true; setCam(p);
+      state.dirty = true; state.camAspect = k.w / k.h; setCam(p);
       $('status').textContent = `Building the scene (pass ${pass}/${passes}): frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
       await tick();
     }
@@ -766,7 +785,7 @@ async function fuseScene(kfs, placed, o, alive) {
     if (alive()) {
       state.hold = !!o.idle;
       const fl = flattenMap(up, o);
-      if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
+      if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces${fl[4] ? `, removed ${fl[4].toLocaleString()} hidden points behind them` : ""}`;
       state.dirty = true;
       if (!fl || fl[1] === 0) break;       // nothing to refine against
       // endless refinement, until it settles: stop when another pass flattens (nearly) the same points
@@ -796,7 +815,7 @@ async function fuseScene(kfs, placed, o, alive) {
 setInterval(async () => {
   const kfs = window.birdseye.kfs, placed = window.birdseye.solved, work = state.work;
   if (state.idleBusy || !kfs || !placed || placed.length < 4 || state.kept || !state.refine) return;
-  if (state.footageBusy || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
+  if (state.footageBusy || memPressure() > 1 || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
   const lv = IDLE_LEVELS[state.idleLevel];
   state.idleBusy = true; updateButtons();
   $('status').textContent = `Refining the scene while idle (${state.idleLevel + 1}/${IDLE_LEVELS.length}: ${lv.step === 1 ? 'every frame' : 'every ' + lv.step + 'nd frame'}, ${lv.tex} texture views)…`;

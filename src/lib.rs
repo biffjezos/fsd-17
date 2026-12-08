@@ -27,6 +27,8 @@ pub struct Engine {
     corner: bool,
     /// Real camera frames for texturing the planes (see `add_view`).
     views: Vec<splat::View>,
+    /// Camera positions of the fused frames (for hidden-point culling).
+    cams: Vec<[f64; 3]>,
 }
 
 #[wasm_bindgen]
@@ -41,6 +43,7 @@ impl Engine {
             up: [0.0, 1.0, 0.0],
             corner: false,
             views: vec![],
+            cams: vec![],
         }
     }
 
@@ -104,6 +107,7 @@ impl Engine {
 
     pub fn clear(&mut self) {
         self.map.clear();
+        self.cams.clear();
     }
 
     pub fn count(&self) -> u32 {
@@ -206,12 +210,92 @@ impl Engine {
         );
         self.planes = s.planes.clone();
         self.corner = flatten::corners_clear(&self.planes, self.up);
+        let hidden = self.cull_hidden();
         vec![
             s.directions as u32,
             s.surfaces as u32,
             s.snapped as u32,
             s.points as u32,
+            hidden as u32,
         ]
+    }
+    /// Remove points that lie behind a wall / floor / ceiling: every camera is on one side of such a surface, so
+    /// whatever is on the other side (within the surface's extent) cannot have been seen and is a depth error.
+    /// Surfaces with windows or doors in them are skipped (the view through them is real).
+    pub fn cull_hidden(&mut self) -> usize {
+        let n = self.map.len();
+        if self.cams.is_empty() || self.planes.is_empty() || n == 0 {
+            return 0;
+        }
+        let cls = self.map.classes();
+        let mut kill = vec![false; n];
+        for &(nm, d) in &self.planes {
+            let side = |p: [f64; 3]| nm[0] * p[0] + nm[1] * p[1] + nm[2] * p[2] + d;
+            let pos_c = self.cams.iter().filter(|&&c| side(c) > 0.05).count();
+            let neg_c = self.cams.iter().filter(|&&c| side(c) < -0.05).count();
+            if pos_c.min(neg_c) * 20 > self.cams.len() || pos_c + neg_c == 0 {
+                continue; // cameras on both sides: nothing is "behind"
+            }
+            let sign = if pos_c >= neg_c { 1.0 } else { -1.0 };
+            let a = if nm[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let u = {
+                let c = [
+                    nm[1] * a[2] - nm[2] * a[1],
+                    nm[2] * a[0] - nm[0] * a[2],
+                    nm[0] * a[1] - nm[1] * a[0],
+                ];
+                let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-12);
+                [c[0] / l, c[1] / l, c[2] / l]
+            };
+            let v = [
+                nm[1] * u[2] - nm[2] * u[1],
+                nm[2] * u[0] - nm[0] * u[2],
+                nm[0] * u[1] - nm[1] * u[0],
+            ];
+            let at = |i: usize| {
+                let q = &self.map.pos[i * 4..i * 4 + 3];
+                [q[0] as f64, q[1] as f64, q[2] as f64]
+            };
+            let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            let (mut inl, mut see_through) = (0usize, 0usize);
+            for (i, &c) in cls.iter().enumerate() {
+                let p = at(i);
+                if side(p).abs() < 0.06 {
+                    inl += 1;
+                    if c == 8 || c == 14 {
+                        see_through += 1;
+                    }
+                    let (x, y) = (
+                        u[0] * p[0] + u[1] * p[1] + u[2] * p[2],
+                        v[0] * p[0] + v[1] * p[1] + v[2] * p[2],
+                    );
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+            if inl < 150 || see_through * 12 > inl {
+                continue;
+            }
+            for (i, k) in kill.iter_mut().enumerate() {
+                let p = at(i);
+                if side(p) * sign < -0.12 {
+                    let (x, y) = (
+                        u[0] * p[0] + u[1] * p[1] + u[2] * p[2],
+                        v[0] * p[0] + v[1] * p[1] + v[2] * p[2],
+                    );
+                    if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                        *k = true;
+                    }
+                }
+            }
+        }
+        self.map.remove_flagged(&kill)
     }
     /// Forget the camera frames kept for texturing.
     pub fn clear_views(&mut self) {
@@ -350,6 +434,10 @@ impl Engine {
             time,
             labels,
         };
+        if pose.len() >= 15 {
+            self.cams
+                .push([pose[12] as f64, pose[13] as f64, pose[14] as f64]);
+        }
         self.map.integrate(&f);
     }
 }

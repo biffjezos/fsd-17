@@ -65,7 +65,9 @@ export class DepthModel {
     // which backend is faster on this phone is measured once (on a dummy image), then remembered per model
     const key = `birdseye-ep:${this.size}:${navigator.hardwareConcurrency || 0}:${crossOriginIsolated ? 1 : 0}:${bytes.length}`;
     const forced = new URLSearchParams(location.search).get('ep');
-    let want = !hasWebGPU ? 'wasm' : forced || localStorage.getItem(key) || 'auto';
+    // the speed test holds two copies of the model: on a low-memory device with a big model do not race, use the CPU
+    const tight = (navigator.deviceMemory || 4) <= 2 && bytes.length > 60e6;
+    let want = !hasWebGPU || (tight && !forced) ? 'wasm' : forced || localStorage.getItem(key) || 'auto';
     if (!hasWebGPU || want === 'wasm' || want === 'webgpu') { /* decided */ } else want = 'auto';
     this.worker.postMessage({ type: 'init', bytes, ep: want, ortBase: ORT_BASE, threads: Math.min(navigator.hardwareConcurrency || 1, 4) });
     const info = await ready;

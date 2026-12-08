@@ -92,6 +92,16 @@ export class Engine {
         return ret >>> 0;
     }
     /**
+     * Remove points that lie behind a wall / floor / ceiling: every camera is on one side of such a surface, so
+     * whatever is on the other side (within the surface's extent) cannot have been seen and is a depth error.
+     * Surfaces with windows or doors in them are skipped (the view through them is real).
+     * @returns {number}
+     */
+    cull_hidden() {
+        const ret = wasm.engine_cull_hidden(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Flatten walls, floor and ceiling in place: points that form several thin sheets are moved onto one
      * plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
      * Returns [directions, surfaces, snapped points, points].

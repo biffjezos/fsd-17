@@ -331,7 +331,7 @@ export class SplatRenderer {
   }
 
   /** Overlay lines: ground grid, camera trail, camera frustum. */
-  setLines(cam, trail) {
+  setLines(cam, trail, aspect = 4 / 3) {
     const v = [];
     const push = (a, b, c) => { v.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2], c[0], c[1], c[2]); };
     const g = 0.18, gy = this.groundY ?? 0;
@@ -345,7 +345,8 @@ export class SplatRenderer {
       // frustum: apex at camera, 4 corners 0.5 m ahead
       const m = cam.pose, o = cam.pos;
       const P = (x, y, z) => [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
-      const c = [P(-0.2, 0.3, -0.5), P(0.2, 0.3, -0.5), P(0.2, -0.3, -0.5), P(-0.2, -0.3, -0.5)];
+      const hh = 0.25, hw = hh * aspect;        // wider than high for landscape footage, taller only for portrait
+      const c = [P(-hw, hh, -0.5), P(hw, hh, -0.5), P(hw, -hh, -0.5), P(-hw, -hh, -0.5)];
       const y = [1, 0.85, 0.2];
       for (let i = 0; i < 4; i++) { push(o, c[i], y); push(c[i], c[(i + 1) % 4], y); }
     }
