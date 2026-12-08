@@ -226,6 +226,16 @@ export class Engine {
         const ret = wasm.engine_stat_removed(this.__wbg_ptr);
         return ret >>> 0;
     }
+    /**
+     * How often each surfel was observed.
+     * @returns {Float32Array}
+     */
+    weights() {
+        const ret = wasm.engine_weights(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
 }
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
 

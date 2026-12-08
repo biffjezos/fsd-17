@@ -32,6 +32,9 @@ matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs`
 - Tried and rejected: a per-frame depth offset in the bundle adjustment (cost only 4 % lower, renders slightly worse).
 - Done since: depth merged along rays, flatten step, splat view default with hole filling. Mesh view still shows per-frame
   slabs (it is built from raw per-frame depth, not from the flattened map).
+- Flatten only touches wall-like clusters (large, thin, plain colour); a patterned blanket test guards this. Literature basis:
+  planar priors apply only to planar/low-texture regions (ManhattanSDF, PlanarGS use semantics for that; we use size, thickness
+  and colour as a proxy), COLMAP fuses only depth that is consistent across views (we merge same-ray layers instead).
 - Open: focal-length refinement in BA, connecting blurry segments, Manhattan snap of the SfM result,
   windows/doors, texture refinement. See docs/PIPELINE.md.
 

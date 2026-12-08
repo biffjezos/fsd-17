@@ -248,6 +248,11 @@ impl SurfelMap {
         (zb, ib)
     }
 
+    /// How often each surfel has been observed (running-average weight, capped).
+    pub fn weights(&self) -> Vec<f32> {
+        self.meta.iter().map(|m| m.w).collect()
+    }
+
     pub fn clear(&mut self) {
         self.index.clear();
         self.pos.clear();

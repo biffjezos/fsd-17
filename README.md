@@ -19,7 +19,9 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
 3. of every three placed frames the best-fitting one is kept; its depth map is scaled, placed at its solved pose and
    fused into one surfel map. Depth is merged along pixel rays; a point on the same ray as an existing one, with a similar colour but a different depth (up to 35 %), joins it, and the better-observed one wins (`?layer=`, 0 = off), so a wall is one layer;
 4. **flatten** (`src/flatten.rs`): points on one wall / floor / ceiling that have slightly different depths are moved
-   onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, `?flatten=` metres, 0 = off).
+   onto one plane (Manhattan axes plus other big planes, offsets clustered within 20 cm, `?flatten=` metres, 0 = off). Only
+   clusters that look like a wall / floor / ceiling are flattened: large (≥ 0.5 m²), thin (spread of repeatedly seen points ≤ 3.5 cm,
+   or ≤ 5–10 cm when plain-coloured and large). Anything with relief and pattern (bed, blanket, furniture) keeps its detail.
 
 **Start camera** (live). The phone's gyro gives the rotation, the position is fixed, so the scene fills in as
 you turn on the spot. Depth runs about every 0.3 s. It does not track walking.

@@ -22,14 +22,106 @@ pub struct FlatStats {
 }
 
 const BIN: f64 = 0.03;
+/// A cluster counts as a wall / floor / ceiling only if it is thin and large. Thickness is judged on points that
+/// were seen more than once (a single sighting may be a wrong-depth ghost; repeated sightings are real shape):
+/// a blanket or a bed has real relief and fails this test, so it keeps its detail.
+/// Flat enough to be a plane whatever its colour.
+const VERY_FLAT: f64 = 0.035;
+const MAX_SPREAD: f64 = 0.05;
+/// Thicker than that is allowed for a large surface of plain colour (depth noise grows with distance).
+const MAX_SPREAD_PLAIN: f64 = 0.10;
+const PLAIN_COLOUR: f64 = 35.0;
+/// Smallest area (m²) of a flat surface.
+const MIN_AREA: f64 = 0.5;
+
+fn is_flat_surface(
+    pos: &[f32],
+    col: &[u8],
+    wt: &[f32],
+    axis: V,
+    centre: f64,
+    members: &[usize],
+) -> bool {
+    let a = if axis[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cr = |p: V, q: V| {
+        [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ]
+    };
+    let c = cr(axis, a);
+    let l = dot(c, c).sqrt().max(1e-12);
+    let u = [c[0] / l, c[1] / l, c[2] / l];
+    let v = cr(axis, u);
+    let (mut us, mut vs): (Vec<f64>, Vec<f64>) = (vec![], vec![]);
+    let mut off: Vec<f64> = vec![];
+    let repeated = members.iter().filter(|&&i| wt[i] >= 2.0).count();
+    let use_repeated = repeated * 4 >= members.len();
+    for &i in members {
+        let q = [
+            pos[i * 4] as f64,
+            pos[i * 4 + 1] as f64,
+            pos[i * 4 + 2] as f64,
+        ];
+        us.push(dot(q, u));
+        vs.push(dot(q, v));
+        if !use_repeated || wt[i] >= 2.0 {
+            off.push(dot(q, axis) - centre);
+        }
+    }
+    off.sort_by(|a, b| a.total_cmp(b));
+    let med = off[off.len() / 2];
+    let mut dev: Vec<f64> = off.iter().map(|o| (o - med).abs()).collect();
+    dev.sort_by(|a, b| a.total_cmp(b));
+    let spread = 1.4826 * dev[dev.len() / 2];
+    us.sort_by(|a, b| a.total_cmp(b));
+    vs.sort_by(|a, b| a.total_cmp(b));
+    let pct = |s: &[f64], f: f64| s[((s.len() - 1) as f64 * f) as usize];
+    let area = (pct(&us, 0.97) - pct(&us, 0.03)) * (pct(&vs, 0.97) - pct(&vs, 0.03));
+    #[cfg(test)]
+    eprintln!(
+        "cluster axis {:.2?} n {} spread {spread:.3} area {area:.2} repeated {repeated}",
+        axis,
+        members.len()
+    );
+    // plain colour is the other sign of a wall (low-texture surfaces are the planar regions of the literature)
+    let (mut s, mut s2) = ([0.0f64; 3], [0.0f64; 3]);
+    for &i in members {
+        for k in 0..3 {
+            let c = col[i * 4 + k] as f64;
+            s[k] += c;
+            s2[k] += c * c;
+        }
+    }
+    let nm = members.len() as f64;
+    let cstd = ((0..3)
+        .map(|k| (s2[k] / nm - (s[k] / nm).powi(2)).max(0.0))
+        .sum::<f64>()
+        / 3.0)
+        .sqrt();
+    #[cfg(test)]
+    eprintln!("   colour std {cstd:.1}");
+    area >= MIN_AREA
+        && (spread <= VERY_FLAT
+            || (cstd <= PLAIN_COLOUR
+                && (spread <= MAX_SPREAD || (spread <= MAX_SPREAD_PLAIN && area >= 2.5))))
+}
 /// How closely a point's normal must follow a direction to count for it (cosine, about 22°).
 const ALIGN: f64 = 0.92;
 
 /// Offsets along `axis` for points whose normal follows it, clustered into surfaces.
 /// Returns (centre, member point indices) per surface, biggest first.
+#[allow(clippy::too_many_arguments)]
 fn surfaces(
     pos: &[f32],
     nrm: &[f32],
+    col: &[u8],
+    wt: &[f32],
     skip: &[bool],
     axis: V,
     reach: f64,
@@ -116,7 +208,7 @@ fn surfaces(
                 }
             }
         }
-        if members.len() >= min_pts {
+        if members.len() >= min_pts && is_flat_surface(pos, col, wt, axis, centre, &members) {
             out.push((centre, members));
         }
     }
@@ -125,7 +217,7 @@ fn surfaces(
 
 /// Move points onto planes, in place. `reach` is how far (metres) from a plane's centre a point may
 /// lie and still be pulled onto it.
-pub fn flatten(pos: &mut [f32], reach: f64) -> FlatStats {
+pub fn flatten(pos: &mut [f32], col: &[u8], wt: &[f32], reach: f64) -> FlatStats {
     let n = pos.len() / 4;
     let mut st = FlatStats {
         points: n,
@@ -157,7 +249,7 @@ pub fn flatten(pos: &mut [f32], reach: f64) -> FlatStats {
     let mut done = vec![false; n];
     let mut found: Vec<(V, f64)> = vec![];
     for axis in dirs {
-        for (centre, members) in surfaces(pos, &nrm, &done, axis, reach, min_pts) {
+        for (centre, members) in surfaces(pos, &nrm, col, wt, &done, axis, reach, min_pts) {
             st.surfaces += 1;
             found.push((axis, centre));
             for i in members {
@@ -220,7 +312,9 @@ mod tests {
             let z = [0.0, 0.06, 0.11][(r() * 3.0) as usize % 3];
             pos.extend([r() * 4.0, r() * 2.5, z, 0.03]);
         }
-        let s = flatten(&mut pos, 0.12);
+        let wt = vec![3.0f32; pos.len() / 4];
+        let col = vec![200u8; pos.len()];
+        let s = flatten(&mut pos, &col, &wt, 0.12);
         eprintln!("{s:?}");
         assert!(s.surfaces >= 4, "{s:?}");
         let mut zs: Vec<f32> = (0..pos.len() / 4)
@@ -239,6 +333,66 @@ mod tests {
             tight as f32 / zs.len() as f32 > 0.97,
             "only {tight} of {} in one sheet",
             zs.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod keeps_relief {
+    use super::*;
+
+    #[test]
+    fn a_patterned_blanket_keeps_its_relief_while_the_walls_go_flat() {
+        let mut seed = 77u32;
+        let mut r = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        let (mut pos, mut col) = (vec![], vec![]);
+        let mut add = |p: [f32; 3], c: [u8; 3]| {
+            pos.extend([p[0], p[1], p[2], 0.03]);
+            col.extend([c[0], c[1], c[2], 255]);
+        };
+        for _ in 0..8000 {
+            // two walls and a floor, plain colour, each seen with 3 cm depth noise
+            add([r() * 4.0, r() * 2.5, (r() - 0.5) * 0.06], [225, 225, 220]);
+            add([(r() - 0.5) * 0.06, r() * 2.5, r() * 4.0], [225, 225, 220]);
+            add(
+                [r() * 4.0, (r() - 0.5) * 0.06 - 0.02, r() * 4.0],
+                [190, 170, 140],
+            );
+        }
+        let blanket: Vec<usize> = (3 * 8000..3 * 8000 + 3000).collect();
+        for _ in 0..3000 {
+            // a blanket on a bed: 1.6 x 1 m, folds up to 8 cm high, loud pattern
+            let (x, z) = (1.0 + r() * 1.6, 1.0 + r() * 1.0);
+            let y = 0.5 + 0.08 * (x * 9.0).sin() * (z * 7.0).cos();
+            let c = if ((x * 12.0) as i32 + (z * 12.0) as i32) % 2 == 0 {
+                [30, 90, 200]
+            } else {
+                [230, 230, 240]
+            };
+            add([x, y, z], c);
+        }
+        let before: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
+        let wt = vec![3.0f32; pos.len() / 4];
+        let s = flatten(&mut pos, &col, &wt, 0.2);
+        let after: Vec<f32> = blanket.iter().map(|&i| pos[i * 4 + 1]).collect();
+        let moved = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| (**a - **b).abs() > 1e-4)
+            .count();
+        assert!(s.surfaces >= 3, "{s:?}");
+        assert!(moved < 300, "{moved} of 3000 blanket points were flattened");
+        // the walls are flat now
+        let mut zs: Vec<f32> = (0..8000).map(|k| pos[(k * 3) * 4 + 2]).collect();
+        zs.sort_by(|a, b| a.total_cmp(b));
+        let med = zs[zs.len() / 2];
+        let tight = zs.iter().filter(|z| (**z - med).abs() < 0.005).count();
+        assert!(
+            tight > 7000,
+            "only {tight} of 8000 wall points are on the plane"
         );
     }
 }
@@ -266,7 +420,17 @@ mod dev {
             .map(|c| f32::from_le_bytes(*c))
             .collect();
         let t = std::time::Instant::now();
-        let s = flatten(&mut pos, reach);
+        let wt: Vec<f32> = std::fs::read(format!("{dir}/map_w.f32"))
+            .map(|b| {
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect()
+            })
+            .unwrap_or_else(|_| vec![3.0; pos.len() / 4]);
+        let col = std::fs::read(format!("{dir}/map_col.u8")).unwrap();
+        let s = flatten(&mut pos, &col, &wt, reach);
         eprintln!("{s:?} in {:?}", t.elapsed());
         let out: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(format!("{dir}/flat_pos.f32"), out).unwrap();

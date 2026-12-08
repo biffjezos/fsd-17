@@ -156,13 +156,18 @@ impl Engine {
     /// plane per surface. `reach` (metres) is how far from a plane's centre a point is still pulled in.
     /// Returns [directions, surfaces, snapped points, points].
     pub fn flatten(&mut self, reach: f32) -> Vec<u32> {
-        let s = flatten::flatten(&mut self.map.pos, reach as f64);
+        let wt = self.map.weights();
+        let s = flatten::flatten(&mut self.map.pos, &self.map.col, &wt, reach as f64);
         vec![
             s.directions as u32,
             s.surfaces as u32,
             s.snapped as u32,
             s.points as u32,
         ]
+    }
+    /// How often each surfel was observed.
+    pub fn weights(&self) -> Vec<f32> {
+        self.map.weights()
     }
     /// Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
     pub fn room(&self) -> Vec<f32> {

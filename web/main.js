@@ -291,7 +291,7 @@ window.birdseye = { state, live, engine, renderer, drone };   // for tests and t
 window.birdseye.resplat = (cell, planes) => { state.cell = cell; state.planes = planes; gaussN = -1; gaussAt = 0; };
 window.birdseye.dump = () => {
   const n = engine.count();
-  return { pos: Array.from(new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4)), col: Array.from(new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4)) };
+  return { w: Array.from(engine.weights()), pos: Array.from(new Float32Array(wasm.memory.buffer, engine.pos_ptr(), n * 4)), col: Array.from(new Uint8Array(wasm.memory.buffer, engine.col_ptr(), n * 4)) };
 };
 
 // ---- device orientation (gyro) -> camera rotation, so the scene persists as you turn on the spot ----
