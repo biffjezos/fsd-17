@@ -420,34 +420,46 @@ async function runFootage(token) {
   const info = `${reg}/${kfs.length} frames placed${lost.length ? ` (not connected: ${lost.length > 8 ? lost.length + ' frames' : lost.join(', ')} — too fast, blurry or too little overlap)` : ''} · ${rec.log()} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   console.log('reconstruction:', info);
   state.fuseInfo = info;
+  const placed = [];
+  for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push({ i, pose: rec.pose(i), scale: rec.scale(i), err: rec.error(i) });
+  window.birdseye.solved = placed;
+  window.birdseye.refuse = (o) => fuseScene(kfs, placed, o, () => true);
+  await fuseScene(kfs, placed, {}, () => token === live.token);
+  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
+}
+
+/**
+ * Fuse solved keyframes into one scene. Of every `step` placed frames only the best-fitting one (lowest
+ * reprojection error) is used: fewer, reliable frames stack up less, and a bad stretch gets its neighbour.
+ */
+async function fuseScene(kfs, placed, o, alive) {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const step = o.step ?? +(params.get('every') || 3);
   engine.clear(); renderer.mesh.clear(); state.trail = [];
-    // Fuse only a subset: of every STEP placed frames the one that fits best (lowest reprojection error).
-  // Fewer, reliable frames stack up less than all of them; a badly fitting stretch gets its neighbour instead.
-  const STEP = +(params.get('every') || 3), placed = [];
-  for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push(i);
+  engine.set_param('prune', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1);
+  engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
+  engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
   const use = new Set();
-  for (let g = 0; g < placed.length; g += STEP) {
-    const grp = placed.slice(g, g + STEP);
-    use.add(grp.reduce((best, i) => (rec.error(i) < rec.error(best) ? i : best), grp[0]));
+  for (let g = 0; g < placed.length; g += step) {
+    const grp = placed.slice(g, g + step);
+    use.add(grp.reduce((best, f) => (f.err < best.err ? f : best), grp[0]).i);
   }
-  state.fuseInfo = `${info} · fusing ${use.size} of ${placed.length}`;
-  for (let i = 0; i < kfs.length && token === live.token; i++) {
-    const pose = rec.pose(i);
-    if (!pose.length || !use.has(i)) continue;
-    const k = kfs[i], sc = rec.scale(i), depth = k.depth.map((v) => v * sc);
-    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p = Float32Array.from(pose);
-    engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, p, i * 0.1);
-    if (state.show !== 'points') {
+  state.fuseInfo = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
+  for (const f of placed) {
+    if (!use.has(f.i) || !alive()) continue;
+    const k = kfs[f.i], depth = k.depth.map((v) => v * f.scale);
+    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p = Float32Array.from(f.pose);
+    engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, p, f.i * 0.1);
+    if (o.mesh ?? state.show !== 'points') {
       const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
-      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, i * 0.1, 0, { keepAll: true });   // footage: every solved view stays
+      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
       m.free();
     }
     state.trail.push([p[12], p[13], p[14]]);
     state.dirty = true; setCam(p);
-    $('status').textContent = `Building the scene: ${i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
+    $('status').textContent = `Building the scene: frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
     await tick();
   }
-  if (token === live.token) { stopLive(); $('status').textContent = `Footage finished. ${state.fuseInfo}`; state.dirty = true; }
 }
 
 
