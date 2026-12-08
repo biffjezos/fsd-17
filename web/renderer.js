@@ -271,15 +271,6 @@ export class SplatRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gCol);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 4, 0); gl.vertexAttribDivisor(2, 1);
     gl.bindVertexArray(null);
-    this.roomVao = gl.createVertexArray(); this.roomBuf = gl.createBuffer(); this.roomTris = 0;
-    this.roomLineVao = gl.createVertexArray(); this.roomLineBuf = gl.createBuffer(); this.roomLines = 0;
-    for (const [vao, buf] of [[this.roomVao, this.roomBuf], [this.roomLineVao, this.roomLineBuf]]) {
-      gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    }
-    gl.bindVertexArray(null);
-    this.showRoom = false;
     this.showPlanes = false;
     this.showGauss = false;
     this.g = null;               // CPU copies for depth sorting: { pos, nrm, col, n }
@@ -339,21 +330,6 @@ export class SplatRenderer {
     this.gCount = n; this.gSortedView = Float32Array.from(view); this.gSortAt = now; this.gDirty = false;
   }
 
-  /** Room rectangles (15 floats each: 4 corners + mean colour 0-255): filled quads with dark outlines. */
-  setRoom(r) {
-    const gl = this.gl, k = r.length / 15, tri = [], lin = [];
-    const v = (a, c, f = 1) => [a[0], a[1], a[2], c[0] * f, c[1] * f, c[2] * f];
-    for (let i = 0; i < k; i++) {
-      const o = i * 15, P = [0, 1, 2, 3].map((j) => [r[o + j * 3], r[o + j * 3 + 1], r[o + j * 3 + 2]]);
-      const c = [r[o + 12] / 255, r[o + 13] / 255, r[o + 14] / 255];
-      for (const j of [0, 1, 2, 0, 2, 3]) tri.push(...v(P[j], c));
-      for (let j = 0; j < 4; j++) lin.push(...v(P[j], c, 0.35), ...v(P[(j + 1) % 4], c, 0.35));
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.roomBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(tri), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.roomLineBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lin), gl.DYNAMIC_DRAW);
-    this.roomTris = tri.length / 6; this.roomLines = lin.length / 6;
-  }
-
   /** Overlay lines: ground grid, camera trail, camera frustum. */
   setLines(cam, trail) {
     const v = [];
@@ -399,14 +375,6 @@ export class SplatRenderer {
     if (this.mesh && this.showMesh) this.mesh.draw(view, proj);
     if (this.planes && this.showPlanes) this.planes.draw(view, proj);
 
-    if (this.showRoom && this.roomTris > 0) {
-      gl.useProgram(this.line);
-      gl.uniformMatrix4fv(this.u.lview, false, view);
-      gl.uniformMatrix4fv(this.u.lproj, false, proj);
-      gl.disable(gl.CULL_FACE);
-      gl.bindVertexArray(this.roomVao); gl.drawArrays(gl.TRIANGLES, 0, this.roomTris);
-      gl.bindVertexArray(this.roomLineVao); gl.drawArrays(gl.LINES, 0, this.roomLines);
-    }
     if (this.showGauss && this.g && this.g.n > 0) {
       this.sortGauss(view, performance.now());
       gl.useProgram(this.gs);

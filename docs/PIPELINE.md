@@ -19,7 +19,7 @@ Our current app does 2 and a weak version of 1, then draws points. The doubled w
 ## What we build, in order
 | # | Step | State |
 |---|------|-------|
-| A | Room layout from the map: planes → dominant axes → merge parallel duplicates → rectangles | done: `src/layout.rs` (Show: room) |
+| A | Dominant room axes (Manhattan) for flatten | done: `src/layout.rs`; the separate room view was removed |
 | B | Global camera poses: features, matching across the video, RANSAC, loop candidates, bundle adjustment with depth priors, written in Rust | done: `src/sfm` (no focal refinement yet; blurry stretches stay unconnected) |
 | C | Windows/doors: rectangles on a wall plane where the picture is much darker/brighter than the wall | planned |
 | D | Texture each rectangle from the frames that see it best; refine detail where plane fit is poor | planned |

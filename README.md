@@ -27,8 +27,7 @@ Target: Android Chrome. Hosted on GitHub Pages (`web/`, built WASM committed in 
 you turn on the spot. Depth runs about every 0.3 s. It does not track walking.
 
 ## Views (☰ → Show)
-`planes` (default: every flat surface is one textured rectangle, points that are on no plane stay points) · `both` points + textured keyframe meshes · `mesh` · `points` · `splats` (flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane) · `room` (walls, floor, ceiling as
-rectangles snapped to the room's axes, `src/layout.rs`).
+`planes` (default: every flat surface is one textured rectangle, points that are on no plane stay points) · `both` points + textured keyframe meshes · `mesh` · `points` · `splats` (flat surfaces found by RANSAC become flat cells of 5 cm, holes inside a wall are closed, so a ceiling is one plane).
 Drag = orbit, pinch = zoom, two-finger drag = move, ◎/▣ = centre on the camera or the whole scene.
 
 ## Menu
@@ -41,7 +40,7 @@ The stats line shows the **build id** (commit) so you can tell which version you
 |---|---|
 | `src/sfm/` | `orb.rs` features + matching · `geom.rs` Sim3/rotation maths · `ba.rs` bundle adjustment · `mod.rs` pipeline |
 | `src/map.rs` | surfel map (SoA `pos`, `col` shared zero-copy with JS), multi-level voxels, pruning |
-| `src/splat.rs`, `src/layout.rs` | normals, plane finding, planar splats · Manhattan room rectangles |
+| `src/splat.rs`, `src/layout.rs` | normals, plane finding, planar splats · Manhattan axes |
 | `src/flatten.rs` | snap points of one surface onto one plane |
 | `src/mesh.rs`, `src/math.rs` | depth map → textured mesh · projection helpers |
 | `src/lib.rs` | wasm-bindgen API: `Engine`, `Reconstruction`, `build_mesh` |

@@ -320,16 +320,6 @@ export class Engine {
         return v1;
     }
     /**
-     * Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
-     * @returns {Float32Array}
-     */
-    room() {
-        const ret = wasm.engine_room(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
      * Tune at runtime: base_voxel, levels, max_depth, max_age, max_radius,
      * max_surfels, stride, edge_thresh, carve_margin, weight_cap.
      * @param {string} name

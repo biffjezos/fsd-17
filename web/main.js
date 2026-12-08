@@ -41,7 +41,7 @@ const state = {
   tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: params.get('source') || saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: params.get('show') || 'planes',                 // planes | splats | both | mesh | points | room
+  show: params.get('show') || 'planes',                 // planes | splats | mesh | points
   size: 196,
   fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
   orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
@@ -75,71 +75,6 @@ function syncMap() {
   renderer.upload(pos, col, n);
   updateBounds(pos, n);
   state.dirty = false;
-}
-
-let roomN = -1, roomAt = 0;
-/**
- * Room tracks: the layout is recomputed from the growing map every few seconds and can differ each time.
- * Rectangles are matched to the ones already shown (same direction, same offset), smoothed over time, appear only
- * after being found three times in a row and disappear only after being missed several times.
- */
-const roomTracks = [];
-const v3 = { sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
-  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] };
-function rectGeo(q) {
-  const c0 = [q[0], q[1], q[2]], c1 = [q[3], q[4], q[5]], c3 = [q[9], q[10], q[11]];
-  const n = v3.cross(v3.sub(c1, c0), v3.sub(c3, c0)), l = Math.hypot(...n) || 1;
-  const c = [0, 1, 2].map((k) => (q[k] + q[3 + k] + q[6 + k] + q[9 + k]) / 4);
-  return { n: n.map((v) => v / l), c };
-}
-function trackRooms(fresh, instant) {
-  const rects = [];
-  for (let i = 0; i + 15 <= fresh.length; i += 15) rects.push(Float32Array.from(fresh.subarray(i, i + 15)));
-  const used = new Set();
-  for (const t of roomTracks) {
-    const gt = rectGeo(t.q);
-    let best = -1, bs = Infinity;
-    rects.forEach((r, k) => {
-      if (used.has(k)) return;
-      const g = rectGeo(r), cd = v3.sub(g.c, gt.c);
-      if (Math.abs(v3.dot(gt.n, g.n)) < 0.93) return;
-      const off = Math.abs(v3.dot(gt.n, cd)), dist = Math.hypot(...cd);
-      if (off > 0.25 || dist > 2.5) return;
-      if (off + dist * 0.1 < bs) { bs = off + dist * 0.1; best = k; }
-    });
-    if (best < 0) { t.missed++; continue; }
-    used.add(best);
-    const r = rects[best];
-    // corner order can differ between runs: take the cyclic / mirrored order that is closest
-    let bestOrder = null, bd = Infinity;
-    for (const dir of [1, -1]) for (let s0 = 0; s0 < 4; s0++) {
-      const ord = [0, 1, 2, 3].map((j) => (s0 + dir * j + 8) % 4);
-      let d = 0;
-      for (let j = 0; j < 4; j++) for (let k = 0; k < 3; k++) d += (r[ord[j] * 3 + k] - t.q[j * 3 + k]) ** 2;
-      if (d < bd) { bd = d; bestOrder = ord; }
-    }
-    const a = 0.35;
-    for (let j = 0; j < 4; j++) for (let k = 0; k < 3; k++) t.q[j * 3 + k] += (r[bestOrder[j] * 3 + k] - t.q[j * 3 + k]) * a;
-    for (let k = 12; k < 15; k++) t.q[k] += (r[k] - t.q[k]) * a;
-    t.seen++; t.missed = 0;
-  }
-  rects.forEach((r, k) => { if (!used.has(k)) roomTracks.push({ q: r, seen: instant ? 3 : 1, missed: 0 }); });
-  for (let i = roomTracks.length - 1; i >= 0; i--) {
-    const t = roomTracks[i];
-    if (t.missed > (t.seen >= 3 ? 6 : 0)) roomTracks.splice(i, 1);
-  }
-  const out = [];
-  for (const t of roomTracks) if (t.seen >= 3) out.push(...t.q);
-  return Float32Array.from(out);
-}
-
-/** Room layout: walls, floor and ceiling as rectangles snapped to the room's axes. At most every 2 s. */
-function syncRoom() {
-  const n = engine.count(), now = performance.now();
-  if (n === roomN || now - roomAt < 2000) return;
-  roomN = n; roomAt = now;
-  try { const r = trackRooms(engine.room(), live.file || state.mode !== 'live'); renderer.setRoom(r); state.roomInfo = `${(r.length / 15) | 0} room surfaces`; }
-  catch (e) { $('status').textContent = 'Room view failed: ' + e.message; }
 }
 
 let gaussN = -1, gaussAt = 0;
@@ -200,7 +135,6 @@ function stats() {
     (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
     ((state.show === 'splats' || state.show === 'planes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
-    (state.show === 'room' && state.roomInfo ? ` · ${state.roomInfo}` : '') +
     (state.show === 'mesh' && state.meshInfo ? ` · ${state.meshInfo}` : '') +
     (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
@@ -219,7 +153,6 @@ function updateButtons() {
   $('btnCam').textContent = `Cam: ${drone.mode}`;
   $('btnFov').textContent = `Fov ${state.fov}°`;
   $('btnShow').textContent = `Show: ${state.show}`;
-  renderer.showRoom = state.show === 'room';
   renderer.showGauss = state.show === 'splats' || state.show === 'planes';
   renderer.showPlanes = state.show === 'planes';
   renderer.showPoints = state.show === 'points';
@@ -259,7 +192,6 @@ function frame(tms) {
     if (state.dirty) syncMap();
     if (state.show === 'splats') syncGauss();
     if (state.show === 'planes') syncPlanes();
-    if (state.show === 'room') syncRoom();
   }
   renderer.setLines(state.cam, state.trail);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
@@ -382,7 +314,7 @@ async function startLive(file) {
       vid.srcObject = live.stream;
       await vid.play();
     }
-    engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; live.last = -1; live.orient = null;
+    engine.clear(); renderer.mesh.clear(); live.last = -1; live.orient = null;
     live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
@@ -795,7 +727,7 @@ async function fuseScene(kfs, placed, o, alive) {
   try {
   for (let pass = 1; pass <= passes && alive(); pass++) {
     state.hold = pass > 1;
-    engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
+    engine.clear(); renderer.mesh.clear(); state.trail = [];
     state.fuseInfo = base;
     for (const f of placed) {
       if (!use.has(f.i) || !alive()) continue;
@@ -856,7 +788,7 @@ $('btnFov').onclick = () => {
   store('fov', state.fov); updateButtons();
 };
 $('btnShow').onclick = () => {
-  const order = ['planes', 'splats', 'mesh', 'points', 'room'];
+  const order = ['planes', 'splats', 'mesh', 'points'];
   state.show = order[(order.indexOf(state.show) + 1) % order.length];
   gaussN = -1; planeN = -1;
   if (state.show === 'mesh') buildMeshView();
@@ -931,7 +863,7 @@ $('fileModel').onchange = async (e) => {
     $('status').textContent = `Loaded ${f.name} (${(f.size / 1e6).toFixed(1)} MB) as the ${slot} model. It is used the next time you start.`;
   } catch (err) { $('status').textContent = 'Could not load model: ' + err.message; }
 };
-$('btnClear').onclick = () => { renderer.planes.clear(); gaussN = -1; planeN = -1; engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = []; state.dirty = true; };
+$('btnClear').onclick = () => { renderer.planes.clear(); gaussN = -1; planeN = -1; engine.clear(); renderer.mesh.clear(); state.trail = []; state.dirty = true; };
 $('btnCam').onclick = () => {
   const order = ['chase', 'top', 'orbit'];
   drone.mode = order[(order.indexOf(drone.mode) + 1) % order.length];

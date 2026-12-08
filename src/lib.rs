@@ -3,7 +3,7 @@
 //! JS delivers frames with metric depth from a mono depth network. `sfm` solves
 //! the camera poses of a whole video (features, matching, bundle adjustment with
 //! the depth as a prior); `map` fuses the depth into a surfel map that `splat`
-//! and `layout` turn into flat splats and room rectangles.
+//! and `layout` turn into flat splats and the room's axes.
 
 pub mod flatten;
 pub mod layout;
@@ -318,10 +318,6 @@ impl Engine {
     /// How often each surfel was observed.
     pub fn weights(&self) -> Vec<f32> {
         self.map.weights()
-    }
-    /// Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
-    pub fn room(&self) -> Vec<f32> {
-        layout::room_layout(&self.map.pos, &self.map.col)
     }
 }
 
