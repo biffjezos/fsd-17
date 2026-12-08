@@ -201,6 +201,7 @@ function stats() {
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
     ((state.show === 'splats' || state.show === 'planes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
     (state.show === 'room' && state.roomInfo ? ` · ${state.roomInfo}` : '') +
+    (state.show === 'mesh' && state.meshInfo ? ` · ${state.meshInfo}` : '') +
     (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
     (state.fuseInfo ? ` · ${state.fuseInfo}` : '') +
@@ -861,17 +862,22 @@ $('btnTex').onclick = () => { state.tex = !state.tex; store('tex', state.tex ? '
 /** The mesh view shows the raw depth of the solved frames (one grid mesh per frame); built when the view is opened. */
 function buildMeshView() {
   const kfs = window.birdseye.kfs, placed = window.birdseye.solved;
-  if (renderer.mesh.frames.length || !kfs || !placed?.length) return;
-  const take = Math.min(placed.length, 60);
-  for (let t = 0; t < take; t++) {
-    const f = placed[Math.floor(t * placed.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
-    let depth = k.depth.map((v) => v * f.scale);
-    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
-    if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, proj, p);
-    const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
-    renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
-    m.free();
-  }
+  state.meshInfo = '';
+  if (renderer.mesh.frames.length) { state.meshInfo = `mesh: ${renderer.mesh.frames.length} frames, ${Math.round(renderer.mesh.triangles).toLocaleString()} triangles`; return; }
+  if (!kfs || !placed?.length) { state.meshInfo = 'mesh: nothing to show yet (no solved frames)'; return; }
+  try {
+    const take = Math.min(placed.length, 60);
+    for (let t = 0; t < take; t++) {
+      const f = placed[Math.floor(t * placed.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
+      let depth = k.depth.map((v) => v * f.scale);
+      const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
+      if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, proj, p);
+      const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
+      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
+      m.free();
+    }
+    state.meshInfo = `mesh: ${renderer.mesh.frames.length} of ${placed.length} frames, ${Math.round(renderer.mesh.triangles).toLocaleString()} triangles`;
+  } catch (e) { state.meshInfo = 'mesh failed: ' + e.message; console.error(e); }
 }
 $('btnMenu').onclick = () => {
   const open = $('menu').hidden;
