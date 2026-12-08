@@ -193,6 +193,32 @@ pub fn object_boxes(
     out
 }
 
+/// Support: a box stands on the floor or on the box below it (laptop on table, bed on the floor). Its bottom is lowered
+/// onto that support if the gap is at most `max_drop` (the box was only seen from above / the side); boxes that float
+/// higher than that keep their own bottom.
+pub fn settle(boxes: &mut [Obox], floor_h: Option<f64>, max_drop: f64) {
+    let tops: Vec<Obox> = boxes.to_vec();
+    for (i, b) in boxes.iter_mut().enumerate() {
+        let overlap = |x: [f64; 2], y: [f64; 2]| (x[1].min(y[1]) - x[0].max(y[0])).max(0.0);
+        let area = (b.a[1] - b.a[0]) * (b.b[1] - b.b[0]);
+        let mut support = floor_h;
+        for (j, t) in tops.iter().enumerate() {
+            if j == i || t.h[1] > b.h[0] + 0.15 || t.h[1] < b.h[0] - max_drop {
+                continue; // not below this box
+            }
+            let ov = overlap(b.a, t.a) * overlap(b.b, t.b);
+            if ov > 0.3 * area && t.h[1] > support.unwrap_or(f64::MIN) {
+                support = Some(t.h[1]);
+            }
+        }
+        if let Some(s) = support {
+            if b.h[0] > s && b.h[0] - s <= max_drop {
+                b.h[0] = s;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

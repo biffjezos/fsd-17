@@ -216,6 +216,18 @@ impl Engine {
             0.12,
             40,
         );
+        // floor height: the lowest level surface found
+        let up = self.up;
+        let floor_h = self
+            .planes
+            .iter()
+            .filter(|p| (p.0[0] * up[0] + p.0[1] * up[1] + p.0[2] * up[2]).abs() > 0.94)
+            .map(|p| {
+                let s = (p.0[0] * up[0] + p.0[1] * up[1] + p.0[2] * up[2]).signum();
+                p.1 * s
+            })
+            .min_by(|a, b| a.total_cmp(b));
+        boxes::settle(&mut self.boxes, floor_h, 1.2);
         self.btex.clear();
         for b in &self.boxes {
             let p = |a: f64, bb: f64, h: f64| -> [f32; 3] {
@@ -241,9 +253,9 @@ impl Engine {
                 let h = ((len(f[0], f[3]) / cell).ceil() as usize).clamp(1, 120);
                 let mut rgba = vec![0u8; w * h * 4];
                 for px in rgba.chunks_mut(4) {
-                    px[0] = (b.col[0] as f32 * 0.55) as u8;
-                    px[1] = (b.col[1] as f32 * 0.55) as u8;
-                    px[2] = (b.col[2] as f32 * 0.55) as u8;
+                    px[0] = (b.col[0] as f32 * 0.8) as u8;
+                    px[1] = (b.col[1] as f32 * 0.8) as u8;
+                    px[2] = (b.col[2] as f32 * 0.8) as u8;
                     px[3] = 255;
                 }
                 let mut corners = [0.0f32; 12];

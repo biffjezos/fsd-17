@@ -31,7 +31,7 @@ drone.onModeChange = () => updateButtons();
 
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const saved = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
-const IDLE_LEVELS = [{ step: 2, tex: 64 }, { step: 1, tex: 100 }];   // idle refinement: more frames, more real-pixel views
+const IDLE_LEVELS = [{ step: 2, tex: 64, stride: 3 }, { step: 1, tex: 100, stride: 3 }, { step: 1, tex: 100, stride: 2 }, { step: 1, tex: 100, stride: 1 }];   // idle refinement: more frames, more real-pixel views
 const state = {
   mode: 'idle',            // idle | live
   cam: null,               // { pose, pos }
@@ -830,10 +830,12 @@ setInterval(async () => {
   if (state.idleBusy || !kfs || !placed || placed.length < 4 || state.kept || !state.refine) return;
   if (state.footageBusy || memPressure() > 1 || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
   const lv = IDLE_LEVELS[state.idleLevel];
+  // the finer levels would make millions of surfels: stay inside the memory budget (~70 bytes per surfel, 30 % of it)
+  if (Math.ceil(placed.length / lv.step) * kfs[0].dw * kfs[0].dh / (lv.stride ** 2) * 70 > MEM_MB * 1e6 * 0.3) { state.idleLevel = IDLE_LEVELS.length; return; }
   state.idleBusy = true; updateButtons();
   $('status').textContent = `Refining the scene while idle (${state.idleLevel + 1}/${IDLE_LEVELS.length}: ${lv.step === 1 ? 'every frame' : 'every ' + lv.step + 'nd frame'}, ${lv.tex} texture views)…`;
   try {
-    await fuseScene(kfs, placed, { idle: true, step: lv.step, tex: lv.tex }, () => state.work === work && !state.footageBusy && !live.queue.length && !live.busy);
+    await fuseScene(kfs, placed, { idle: true, step: lv.step, tex: lv.tex, stride: lv.stride }, () => state.work === work && !state.footageBusy && !live.queue.length && !live.busy);
     if (state.work === work) { state.idleLevel++; state.fuseInfo = `${state.fuseInfo.split(' · refined')[0]} · refined ${state.idleLevel}/${IDLE_LEVELS.length} while idle`; }
   } catch (e) { console.error('idle refine', e); state.idleLevel = IDLE_LEVELS.length; }
   state.idleBusy = false; state.dirty = true; updateButtons();

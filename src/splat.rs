@@ -761,17 +761,23 @@ pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View], objects
                     ((vv * v.dh as f32) as usize).min(v.dh - 1),
                 );
                 let dm = v.depth[dy * v.dw + dx];
-                let tol = if objects {
-                    0.2 + 0.09 * d
+                let lab = v.labels.get(dy * v.dw + dx).copied().unwrap_or(NO_CLASS);
+                if objects {
+                    // an object's box face, painted by every frame that sees it unobstructed. The box only outlines the
+                    // object, so the depth need not match; nothing may stand in front of the face, and a pixel showing
+                    // wall / floor / ceiling is the background behind the box, not the object.
+                    if dm > 0.0 && dm < d - (0.2 + 0.09 * d) {
+                        continue;
+                    }
+                    if lab != NO_CLASS && structural_class(lab) {
+                        continue;
+                    }
                 } else {
-                    0.12 + 0.06 * d
-                };
-                if dm <= 0.0 || (dm - d).abs() > tol {
-                    continue;
-                }
-                // a curtain, a bed or a shelf in front of the wall is not the wall: it keeps its own depth as loose points
-                if let Some(&c) = v.labels.get(dy * v.dw + dx).filter(|_| !objects) {
-                    if c != NO_CLASS && !structural_class(c) {
+                    if dm <= 0.0 || (dm - d).abs() > 0.12 + 0.06 * d {
+                        continue;
+                    }
+                    // a curtain, a bed or a shelf in front of the wall is not the wall: it keeps its own depth as loose points
+                    if lab != NO_CLASS && !structural_class(lab) {
                         continue;
                     }
                 }
