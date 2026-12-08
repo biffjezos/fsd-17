@@ -104,7 +104,7 @@ export class DepthModel {
 }
 
 /** Download once, then serve from the Cache API (models are tens of MB). */
-async function fetchCached(url, onProgress) {
+export async function fetchCached(url, onProgress) {
   let cache = null;
   try { cache = await caches.open('birdseye-models-v1'); } catch { /* not available */ }
   let res = cache && (await cache.match(url));

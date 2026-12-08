@@ -1,6 +1,7 @@
 import { BUILD } from './version.js';
 import init, { Engine, Reconstruction, Scanner, build_mesh } from './pkg/birdseye.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
+import { SamModel } from './sam.js';
 import { SegModel } from './seg.js';
 import { pickKeyframes, OVERLAP } from './frames.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
@@ -37,6 +38,7 @@ const state = {
   inferMs: 0,
   starting: false, lastDraw: 0,
   refine: (saved('refine') || '1') !== '0',
+  sam: saved('sam') === '1',                // crisp object outlines from MobileSAM (Objects button)
   work: 0, idleLevel: 0, idleBusy: false,   // idle refinement (see idleTick)
   tex: (saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: saved('source') || 'camera',   // camera | file
@@ -154,7 +156,7 @@ function stats() {
     (state.show === 'mesh' && state.meshInfo ? ` · ${state.meshInfo}` : '') +
     (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
-    (state.fuseInfo ? ` · ${state.fuseInfo}` : '') +
+    (state.fuseInfo ? ` · ${state.fuseInfo}` : '') + (state.sam && state.samInfo ? ` · SAM ${state.samInfo}` : '') +
     ` · ${state.fps.toFixed(0)} fps`;
 }
 
@@ -175,6 +177,7 @@ function updateButtons() {
   renderer.showMesh = state.show === 'mesh';
   renderer.flat = renderer.mesh.flat = renderer.planes.flat = !state.tex;
   $('btnTex').textContent = `Texture: ${state.tex ? 'on' : 'off'}`;
+  $('btnSam').textContent = `Objects: ${state.sam ? 'SAM' : 'plain'}`;
   $('btnRefine').textContent = `Refine: ${!state.refine ? 'off' : state.idleBusy ? 'running…' : state.idleLevel >= IDLE_LEVELS.length ? 'done' : 'on'}`;
   $('btnEnv').textContent = `Env: ${state.env}`;
   $('btnDetail').textContent = `Depth detail: ${state.detail}`;
@@ -228,6 +231,14 @@ async function ensureSeg() {
   if (segModel || segFailed) return segModel;
   try { segModel = await new SegModel(engine).load(); } catch (e) { segFailed = true; console.warn('segmentation off:', e.message); }
   return segModel;
+}
+// object outlines (MobileSAM): optional, off when it fails to load or in memory trouble
+let samModel = null, samFailed = false;
+async function ensureSam() {
+  if (!state.sam || samFailed || memPressure() > 0.8) return null;
+  if (samModel) return samModel;
+  try { $('status').textContent = 'Loading object model (MobileSAM)…'; samModel = await new SamModel().load(); } catch (e) { samFailed = true; console.warn('SAM off:', e.message); }
+  return samModel;
 }
 function dropModel() { if (model?.worker) model.worker.terminate(); model = null; }
 async function ensureModel() {
@@ -411,7 +422,7 @@ function maskMoving(depth, labels, w, h) {
   }
 }
 /** Shared by live camera and footage: one frame in → metric depth (+ semantic labels) out. */
-async function perceive(fr) {
+async function perceive(fr, big) {
   const mdl = model;
   const d = await mdl.run(fr.rgba, fr.w, fr.h);
   state.inferMs = mdl.lastMs;
@@ -419,8 +430,11 @@ async function perceive(fr) {
   for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
   const sg = await ensureSeg();
   const labels = sg ? await sg.run(fr.rgba, fr.w, fr.h, d.w, d.h).catch(() => null) : null;
-  if (labels) maskMoving(depth, labels, d.w, d.h);
-  return { depth, labels, dw: d.w, dh: d.h };
+  let out = labels;
+  const sam = labels && big ? await ensureSam() : null;
+  if (sam) { try { const r = await sam.refine(big.rgba, big.w, big.h, labels, d.w, d.h); out = r.labels; state.samInfo = `${r.objects} objects, ${Math.round(sam.lastMs)} ms`; } catch (e) { console.warn('SAM frame:', e.message); } }
+  if (out) maskMoving(depth, out, d.w, d.h);
+  return { depth, labels: out, dw: d.w, dh: d.h };
 }
 /** Shared by live camera and footage: put one posed frame into the surfel map (and the optional raw mesh). */
 function integrateFrame(k, depth, pose, t, o = {}) {
@@ -558,7 +572,7 @@ const BUDGET_MB = +(params.get('mem') || Math.min(3000, Math.max(700, (navigator
 const BASE_MB = 250;                                                            // page, WebGL, workers, wasm runtime
 const MAX_FUSE = +(params.get('maxFuse') || 90);
 const bytesOf = (k) => (k.rgba?.length || 0) + (k.big?.rgba?.length || 0) + (k.depth?.byteLength || 0) + (k.labels?.length || 0);
-function modelMB() { return (model ? model.mb * 2.5 : 0) + 60; }
+function modelMB() { return (model ? model.mb * 2.5 : 0) + 60 + (samModel ? samModel.mb * 2.5 : 0); }
 /** What the app holds right now, in MB (the number the budget is checked against). */
 function appMemoryMB() {
   const wasmMB = wasm.memory.buffer.byteLength / 1048576;
@@ -594,7 +608,7 @@ async function liveWorker(token) {
     live.busy = true;
     try {
       const { big, small } = await decodeQueued(item);
-      const d = await perceive(small);
+      const d = await perceive(small, big);
       if (token !== live.token) break;
       const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null, big: { rgba: big.rgba, w: big.w, h: big.h } };
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
@@ -720,7 +734,7 @@ async function runFootageInner(token) {
     const big = grabFrame(+(params.get('featWidth') || 640));   // features come from a bigger copy than the one used for depth and colour
     const fr = grabFrame();
     if (!fr || !big) continue;
-    const d = await perceive(fr);
+    const d = await perceive(fr, big);
     const { depth, labels } = d;
     d.w = d.dw; d.h = d.dh;
     rec ??= new Reconstruction(vfov(fr.w, fr.h));
@@ -925,6 +939,7 @@ $('btnShow').onclick = () => {
   if (state.show === 'mesh') buildMeshView();
   updateButtons();
 };
+$('btnSam').onclick = () => { state.sam = !state.sam; store('sam', state.sam ? '1' : '0'); updateButtons(); };
 $('btnRefine').onclick = () => { state.refine = !state.refine; store('refine', state.refine ? '1' : '0'); state.idleLevel = 0; updateButtons(); };
 $('btnTex').onclick = () => { state.tex = !state.tex; store('tex', state.tex ? '1' : '0'); updateButtons(); };
 /** The mesh view shows the raw depth of the solved frames (one grid mesh per frame); built when the view is opened. */
