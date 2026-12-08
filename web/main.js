@@ -502,11 +502,42 @@ function sharpness({ rgba, w, h }) {
   return sum2 / n - (sum / n) ** 2;
 }
 
+// Background work: a hidden tab throttles timers to ~1 s and may be frozen. A message-channel yield is not
+// throttled, a held Web Lock plus a silent audio stream keep the page from being frozen, and the wake lock keeps
+// the screen on while it works in the foreground. (A live camera stream is stopped by Android when the page is hidden.)
+const yieldNow = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+const keep = { release: null, audio: null, wake: null };
+async function keepAlive(on) {
+  if (!on) {
+    keep.release?.(); keep.release = null;
+    try { keep.audio?.close(); } catch { /* ignore */ }
+    keep.audio = null;
+    try { await keep.wake?.release(); } catch { /* ignore */ }
+    keep.wake = null;
+    return;
+  }
+  if (keep.release) return;
+  try { navigator.locks?.request('birdseye-work', () => new Promise((res) => { keep.release = res; })); } catch { /* unsupported */ }
+  try {
+    const ac = new AudioContext(), o = ac.createOscillator(), g = ac.createGain();
+    g.gain.value = 0.0001; o.connect(g); g.connect(ac.destination); o.start();
+    keep.audio = ac;
+  } catch { /* unsupported */ }
+  try { keep.wake = await navigator.wakeLock?.request('screen'); } catch { /* denied */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && keep.release && (!keep.wake || keep.wake.released)) navigator.wakeLock?.request('screen').then((w) => { keep.wake = w; }).catch(() => {});
+});
+
 async function runFootage(token) {
+  await keepAlive(true);
+  try { await runFootageInner(token); } finally { await keepAlive(false); }
+}
+async function runFootageInner(token) {
   const vid = $('vid'), dur = vid.duration;
   const n = Math.min(+(params.get('frames') || 90), Math.max(8, Math.floor(dur / 0.3)));
   const seek = (t) => new Promise((r) => { vid.onseeked = () => r(); vid.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
-  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const tick = yieldNow;
   const kfs = [];
   let rec = null;
   for (let i = 0; i < n && token === live.token; i++) {
@@ -554,7 +585,7 @@ async function runFootage(token) {
  * reprojection error) is used: fewer, reliable frames stack up less, and a bad stretch gets its neighbour.
  */
 async function fuseScene(kfs, placed, o, alive) {
-  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const tick = yieldNow;
   const step = o.step ?? +(params.get('every') || 3);
   engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
   engine.set_param('prune', 0); engine.set_param('quality', 0); engine.set_param('frame_q', 1);
