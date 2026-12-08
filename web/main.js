@@ -1,5 +1,5 @@
 import { BUILD } from './version.js';
-import init, { Engine, Reconstruction, Scanner, build_mesh } from './pkg/birdseye.js';
+import init, { Engine, Reconstruction, Scanner } from './pkg/birdseye.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
 import { SamModel } from './sam.js';
 import { SegModel } from './seg.js';
@@ -19,7 +19,6 @@ const canvas = $('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
 if (!gl) { $('status').textContent = 'WebGL2 not available'; throw new Error('no webgl2'); }
 const renderer = new SplatRenderer(gl);
-renderer.mesh = new MeshRenderer(gl);
 renderer.planes = new MeshRenderer(gl, 64);   // textured flat surfaces
 const drone = new DroneCam();
 drone.attach(canvas);
@@ -43,9 +42,9 @@ const state = {
   tex: (saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: saved('show') || 'planes',
+  show: ['scene', 'splats', 'points'].includes(saved('show')) ? saved('show') : 'scene',   // old stored values (planes, boxes, mesh) -> scene
   detail: +(saved('detail') || 196),                              // depth network input size: 140 fast | 196 | 266 detailed
-  compute: saved('compute') || 'auto',                             // auto (speed test) | webgpu | wasm (CPU)                 // planes | boxes | splats | mesh | points
+  compute: saved('compute') || 'auto',                             // auto (speed test) | webgpu | wasm (CPU)
   size: 196,
   fovAuto: !saved('fov'),                                      // estimated by the solver unless chosen by hand
   fov: +(saved('fov') || 67),      // field of view along the long image side, degrees
@@ -120,21 +119,16 @@ function syncPlanes() {
       const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
       renderer.planes.add(verts, QUAD_IDX, engine.plane_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
     }
-    if (state.show === 'boxes') {
-      // objects as boxes (bed, table, chair, tv ...): 5 faces each, painted from the real frames
-      const kb = engine.box_textures(state.cell);
-      for (let i = 0; i < kb; i++) {
-        const q = engine.box_quad(i);
-        const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
-        renderer.planes.add(verts, QUAD_IDX, engine.box_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
-      }
-      const names = { 7: 'bed', 10: 'cabinet', 15: 'table', 19: 'chair', 23: 'sofa', 30: 'armchair', 33: 'desk', 35: 'wardrobe', 36: 'lamp', 134: 'laptop/screen' };
-      const cnt = {}; for (const c of engine.box_classes()) cnt[names[c] || 'class ' + c] = (cnt[names[c] || 'class ' + c] || 0) + 1;
-      state.gaussInfo = `${k} planes + ${kb / 5} object boxes (${Object.entries(cnt).map(([a, b]) => b + ' ' + a).join(', ') || 'none'})`;
-    } else {
-      const m = uploadSplats(engine.plane_rest());
-      state.gaussInfo = `${k} textured planes + ${m.toLocaleString()} loose points`;
+    // objects as boxes (bed, table, chair, tv ...): 5 faces each, painted from the real frames: the same segments as the planes
+    const kb = engine.box_textures(state.cell);
+    for (let i = 0; i < kb; i++) {
+      const q = engine.box_quad(i);
+      const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
+      renderer.planes.add(verts, QUAD_IDX, engine.box_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
     }
+    const names = { 7: 'bed', 10: 'cabinet', 15: 'table', 19: 'chair', 23: 'sofa', 30: 'armchair', 33: 'desk', 35: 'wardrobe', 36: 'lamp', 134: 'laptop/screen' };
+    const cnt = {}; for (const c of engine.box_classes()) cnt[names[c] || 'class ' + c] = (cnt[names[c] || 'class ' + c] || 0) + 1;
+    state.gaussInfo = `${k} surfaces + ${kb / 5} object boxes (${Object.entries(cnt).map(([a, b]) => b + ' ' + a).join(', ') || 'none'})`;
   } catch (e) { $('status').textContent = 'Plane view failed: ' + e.message; }
 }
 
@@ -152,9 +146,7 @@ function stats() {
     `build ${BUILD} · ${engine.count().toLocaleString()} surfels` +
     (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
-    ((state.show === 'splats' || state.show === 'planes' || state.show === 'boxes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
-    (state.show === 'mesh' && state.meshInfo ? ` · ${state.meshInfo}` : '') +
-    (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
+    ((state.show === 'splats' || state.show === 'scene') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
     (state.fuseInfo ? ` · ${state.fuseInfo}` : '') + (state.sam && state.samInfo ? ` · SAM ${state.samInfo}` : '') +
     ` · ${state.fps.toFixed(0)} fps`;
@@ -171,11 +163,10 @@ function updateButtons() {
   $('btnCam').textContent = `Cam: ${drone.mode}`;
   $('btnFov').textContent = state.fovAuto ? `Fov: auto (${state.fov}°)` : `Fov: ${state.fov}°`;
   $('btnShow').textContent = `Show: ${state.show}`;
-  renderer.showGauss = state.show === 'splats' || state.show === 'planes';
-  renderer.showPlanes = state.show === 'planes' || state.show === 'boxes';
+  renderer.showGauss = state.show === 'splats';
+  renderer.showPlanes = state.show === 'scene';
   renderer.showPoints = state.show === 'points';
-  renderer.showMesh = state.show === 'mesh';
-  renderer.flat = renderer.mesh.flat = renderer.planes.flat = !state.tex;
+  renderer.flat = renderer.planes.flat = !state.tex;
   $('btnTex').textContent = `Texture: ${state.tex ? 'on' : 'off'}`;
   $('btnSam').textContent = `Objects: ${state.sam ? 'SAM' : 'plain'}`;
   $('btnRefine').textContent = `Refine: ${!state.refine ? 'off' : state.idleBusy ? 'running…' : state.idleLevel >= IDLE_LEVELS.length ? 'done' : 'on'}`;
@@ -213,7 +204,7 @@ function frame(tms) {
   if (!state.hold) {          // while the second pass rebuilds the map the last finished scene stays on screen
     if (state.dirty) syncMap();
     if (state.show === 'splats') syncGauss();
-    if (state.show === 'planes' || state.show === 'boxes') syncPlanes();
+    if (state.show === 'scene') syncPlanes();
   }
   renderer.setLines(state.cam, state.trail, state.camAspect || 4 / 3);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
@@ -265,7 +256,6 @@ async function ensureModel() {
 // field of view along the image's LONG side (phone main cameras are roughly 65-70 degrees)
 const vfov = (w, h) => { const f = state.fov * Math.PI / 180; return w >= h ? 2 * Math.atan(Math.tan(f / 2) * h / w) : f; };
 const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-const MESH_STRIDE = 2, MESH_RATIO = +(params.get('meshRatio') || 1.08);   // max depth ratio across one triangle: lower = fewer stretched shards
 const live = { file: false, hq: false, img: null, url: null, stream: null, busy: false, last: -1, canvas: document.createElement('canvas'), rotate: false, token: 0, orient: null };
 window.birdseye = { state, live, engine, renderer, drone, wasmMB: () => wasm.memory.buffer.byteLength / 1048576, mem: () => ({ appMB: Math.round(appMemoryMB()), budgetMB: Math.round(BUDGET_MB), keepMB: Math.round(frameBudgetMB()) }) };   // for tests and the console
 window.birdseye.resplat = (cell, planes) => { state.cell = cell; state.planes = planes; gaussN = -1; gaussAt = 0; };
@@ -344,7 +334,7 @@ async function startLive(file) {
       vid.srcObject = live.stream;
       await vid.play();
     }
-    engine.clear(); renderer.mesh.clear(); live.last = -1; live.orient = null;
+    engine.clear(); live.last = -1; live.orient = null;
     live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; if (live.sc) { live.sc.free(); live.sc = null; } live.keyId = null; live.prev = null; live.cntAvg = 0;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
@@ -436,16 +426,11 @@ async function perceive(fr, big) {
   if (out) maskMoving(depth, out, d.w, d.h);
   return { depth, labels: out, dw: d.w, dh: d.h };
 }
-/** Shared by live camera and footage: put one posed frame into the surfel map (and the optional raw mesh). */
+/** Shared by live camera and footage: put one posed frame into the surfel map. */
 function integrateFrame(k, depth, pose, t, o = {}) {
   const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
   if (k.labels) engine.integrate_labeled(k.rgba, k.w, k.h, depth, k.labels, k.dw, k.dh, proj, pose, t);
   else engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, pose, t);
-  if (state.show === 'mesh' || o.mesh) {
-    const m = build_mesh(depth, k.dw, k.dh, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
-    renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, pose, t, o.fade ?? 1.0, o.keepAll ? { keepAll: true } : {});
-    m.free();
-  }
 }
 /**
  * Gravity (up) in the solved scene's world. With phone sensors the up direction of every camera is known in the
@@ -838,14 +823,14 @@ async function fuseScene(kfs, placed, o, alive) {
   try {
   for (let pass = 1; pass <= passes && alive(); pass++) {
     state.hold = pass > 1 || !!o.idle;
-    engine.clear(); renderer.mesh.clear(); state.trail = [];
+    engine.clear(); state.trail = [];
     state.fuseInfo = base;
     for (const f of placed) {
       if (!use.has(f.i) || !alive()) continue;
       const k = kfs[f.i], p = Float32Array.from(f.pose);
       let depth = k.depth.map((v) => v * f.scale);
       if (pass > 1 && k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p);
-      integrateFrame(k, depth, p, f.i * 0.1, { mesh: o.mesh, keepAll: true, fade: 0 });
+      integrateFrame(k, depth, p, f.i * 0.1, {});
       state.trail.push([p[12], p[13], p[14]]);
       state.dirty = true; state.camAspect = k.w / k.h; setCam(p);
       $('status').textContent = `Building the scene (pass ${pass}/${passes}): frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
@@ -933,36 +918,14 @@ $('btnFov').onclick = () => {
   updateButtons();
 };
 $('btnShow').onclick = () => {
-  const order = ['planes', 'boxes', 'splats', 'mesh', 'points'];
+  const order = ['scene', 'splats', 'points'];
   state.show = order[(order.indexOf(state.show) + 1) % order.length]; store('show', state.show);
   gaussN = -1; planeN = -1;
-  if (state.show === 'mesh') buildMeshView();
   updateButtons();
 };
 $('btnSam').onclick = () => { state.sam = !state.sam; store('sam', state.sam ? '1' : '0'); updateButtons(); };
 $('btnRefine').onclick = () => { state.refine = !state.refine; store('refine', state.refine ? '1' : '0'); state.idleLevel = 0; updateButtons(); };
 $('btnTex').onclick = () => { state.tex = !state.tex; store('tex', state.tex ? '1' : '0'); updateButtons(); };
-/** The mesh view shows the raw depth of the solved frames (one grid mesh per frame); built when the view is opened. */
-function buildMeshView() {
-  const kfs = window.birdseye.kfs, placed = window.birdseye.solved;
-  state.meshInfo = '';
-  if (renderer.mesh.frames.length) { state.meshInfo = `mesh: ${renderer.mesh.frames.length} frames, ${Math.round(renderer.mesh.triangles).toLocaleString()} triangles`; return; }
-  if (!kfs || !placed?.length) { state.meshInfo = 'mesh: nothing to show yet (no solved frames)'; return; }
-  try {
-    const take = Math.min(placed.length, 60);
-    for (let t = 0; t < take; t++) {
-      const f = placed[Math.floor(t * placed.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
-      if (!k.rgba) continue;
-      let depth = k.depth.map((v) => v * f.scale);
-      const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
-      if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, proj, p);
-      const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
-      renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
-      m.free();
-    }
-    state.meshInfo = `mesh: ${renderer.mesh.frames.length} of ${placed.length} frames, ${Math.round(renderer.mesh.triangles).toLocaleString()} triangles`;
-  } catch (e) { state.meshInfo = 'mesh failed: ' + e.message; console.error(e); }
-}
 $('btnMenu').onclick = () => {
   const open = $('menu').hidden;
   $('menu').hidden = !open;
@@ -1011,7 +974,7 @@ $('fileModel').onchange = async (e) => {
     $('status').textContent = `Loaded ${f.name} (${(f.size / 1e6).toFixed(1)} MB) as the ${slot} model. It is used the next time you start.`;
   } catch (err) { $('status').textContent = 'Could not load model: ' + err.message; }
 };
-$('btnClear').onclick = () => { renderer.planes.clear(); gaussN = -1; planeN = -1; engine.clear(); renderer.mesh.clear(); state.trail = []; state.dirty = true; };
+$('btnClear').onclick = () => { renderer.planes.clear(); gaussN = -1; planeN = -1; engine.clear(); state.trail = []; state.dirty = true; };
 $('btnCam').onclick = () => {
   const order = ['chase', 'top', 'orbit'];
   drone.mode = order[(order.indexOf(drone.mode) + 1) % order.length];
