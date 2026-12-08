@@ -20,6 +20,9 @@ pub struct Engine {
     map: map::SurfelMap,
     tex: Vec<splat::PlaneTex>,
     rest: Vec<f32>,
+    /// Surfaces of the last flatten and the gravity direction used for it.
+    planes: Vec<([f64; 3], f64)>,
+    up: [f64; 3],
 }
 
 #[wasm_bindgen]
@@ -30,6 +33,8 @@ impl Engine {
             map: map::SurfelMap::new(map::Config::default()),
             tex: vec![],
             rest: vec![],
+            planes: vec![],
+            up: [0.0, 1.0, 0.0],
         }
     }
 
@@ -148,6 +153,7 @@ impl Engine {
     pub fn flatten(&mut self, reach: f32, ux: f32, uy: f32, uz: f32) -> Vec<u32> {
         let wt = self.map.weights();
         let cls = self.map.classes();
+        self.up = [ux as f64, uy as f64, uz as f64];
         let s = flatten::flatten(
             &mut self.map.pos,
             &self.map.col,
@@ -156,6 +162,7 @@ impl Engine {
             reach as f64,
             [ux as f64, uy as f64, uz as f64],
         );
+        self.planes = s.planes.clone();
         vec![
             s.directions as u32,
             s.surfaces as u32,
@@ -195,6 +202,29 @@ impl Engine {
     /// Semantic class of each surfel (255 = unknown).
     pub fn classes(&self) -> Vec<u8> {
         self.map.classes()
+    }
+    /// Depth of one frame with wall / floor / ceiling pixels moved onto the surfaces found by the last `flatten`
+    /// (second pass). `labels` are ADE20K classes per depth pixel; unchanged where nothing fits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn refine_depth(
+        &self,
+        depth: &[f32],
+        labels: &[u8],
+        dw: u32,
+        dh: u32,
+        proj: &[f32],
+        pose: &[f32],
+    ) -> Vec<f32> {
+        flatten::refine_depth(
+            depth,
+            labels,
+            dw as usize,
+            dh as usize,
+            &math::Intr::from_proj(&math::to_m4(proj)),
+            &math::to_m4(pose),
+            &self.planes,
+            self.up,
+        )
     }
     /// How often each surfel was observed.
     pub fn weights(&self) -> Vec<f32> {

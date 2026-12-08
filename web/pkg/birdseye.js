@@ -220,6 +220,42 @@ export class Engine {
         return v6;
     }
     /**
+     * Depth of one frame with wall / floor / ceiling pixels moved onto the surfaces found by the last `flatten`
+     * (second pass). `labels` are ADE20K classes per depth pixel; unchanged where nothing fits.
+     * @param {Float32Array | number[]} depth
+     * @param {Uint8Array | number[]} labels
+     * @param {number} dw
+     * @param {number} dh
+     * @param {Float32Array | number[]} proj
+     * @param {Float32Array | number[]} pose
+     * @returns {Float32Array}
+     */
+    refine_depth(depth, labels, dw, dh, proj, pose) {
+        const val5 = +dw;
+        const val6 = +dh;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passArrayF32ToWasm0(depth, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(labels, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF32ToWasm0(proj, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArrayF32ToWasm0(pose, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.engine_refine_depth(this.__wbg_ptr, ptr0, len0, ptr1, len1, val5, val6, ptr2, len2, ptr3, len3);
+        var v7 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v7;
+    }
+    /**
      * Room rectangles (15 floats each: 4 corners xyz, mean colour rgb): walls, floor and ceiling.
      * @returns {Float32Array}
      */

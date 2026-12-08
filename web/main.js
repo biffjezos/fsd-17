@@ -495,6 +495,33 @@ function gravityUp(placed, kfs) {
   for (const p of placed) for (let k = 0; k < 3; k++) avg[k] += p.pose[4 + k];
   return avg;
 }
+/**
+ * The solved world is the first camera's frame: if the phone looked at the floor then, the whole scene is tilted.
+ * Rotate all poses about the origin so that gravity points straight up (y), as the grid and the floor test expect.
+ */
+function alignToGravity(placed, kfs) {
+  if (!placed.length) return;
+  const u = gravityUp(placed, kfs), l = Math.hypot(...u);
+  if (!(l > 1e-6)) return;
+  const up = u.map((v) => v / l);
+  const c = up[1];                                  // cos of the angle between up and +y
+  if (c > 0.999999) return;
+  // axis = up × y, Rodrigues: R = I + [k]x sin + [k]x² (1 - cos)
+  let k = [-up[2], 0, up[0]];                        // up × (0,1,0)
+  const s = Math.hypot(...k);
+  if (s < 1e-9) k = [1, 0, 0]; else k = k.map((v) => v / s);
+  const sn = Math.sqrt(Math.max(0, 1 - c * c));
+  const K = [[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]];
+  const R = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? 1 : 0) + K[i][j] * sn + K[i][0] * K[0][j] * (1 - c) + K[i][1] * K[1][j] * (1 - c) + K[i][2] * K[2][j] * (1 - c)));
+  for (const p of placed) {
+    const m = p.pose, out = Float32Array.from(m);
+    for (let col = 0; col < 4; col++) {
+      const v = col < 3 ? [m[4 * col], m[4 * col + 1], m[4 * col + 2]] : [m[12], m[13], m[14]];
+      for (let r = 0; r < 3; r++) out[4 * col + r] = R[r][0] * v[0] + R[r][1] * v[1] + R[r][2] * v[2];
+    }
+    p.pose = out;
+  }
+}
 /** Flatten walls / floor / ceiling in the map; `up` = direction of gravity in world space. */
 function flattenMap(up, o = {}) {
   const reach = o.flatten ?? +(params.get('flatten') || 0.2);
@@ -710,6 +737,7 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   state.fuseInfo = info;
   const placed = [];
   for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push({ i, pose: rec.pose(i), scale: rec.scale(i), err: rec.error(i) });
+  alignToGravity(placed, kfs);
   window.birdseye.solved = placed;
   window.birdseye.refuse = (o) => fuseScene(kfs, placed, o, () => true);
   state.kept = placed.length < minPlaced;     // a solve that lost most frames must not replace a scene that was fine
@@ -724,7 +752,6 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
 async function fuseScene(kfs, placed, o, alive) {
   const tick = yieldNow;
   const step = o.step ?? +(params.get('every') || 3);
-  engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
   engine.set_param('prune', 0);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
@@ -734,22 +761,32 @@ async function fuseScene(kfs, placed, o, alive) {
     const grp = placed.slice(g, g + step);
     use.add(grp.reduce((best, f) => (f.err < best.err ? f : best), grp[0]).i);
   }
-  state.fuseInfo = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
-  for (const f of placed) {
-    if (!use.has(f.i) || !alive()) continue;
-    const k = kfs[f.i], depth = k.depth.map((v) => v * f.scale), p = Float32Array.from(f.pose);
-    integrateFrame(k, depth, p, f.i * 0.1, { mesh: o.mesh, keepAll: true, fade: 0 });
-    state.trail.push([p[12], p[13], p[14]]);
-    state.dirty = true; setCam(p);
-    $('status').textContent = `Building the scene: frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
-    await tick();
-  }
-  // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
-  if (alive()) {
-    const up = gravityUp(placed, kfs);
-    const f = flattenMap(up, o);
-    if (f) state.fuseInfo += ` · flattened ${f[2].toLocaleString()} of ${f[3].toLocaleString()} points onto ${f[1]} surfaces`;
-    state.dirty = true;
+  const base = `${state.fuseInfo.split(' · fusing')[0]} · fusing ${use.size} of ${placed.length}`;
+  const up = gravityUp(placed, kfs);
+  // Two passes: the first finds the walls / floor / ceiling; in the second every view's depth on those surfaces is moved
+  // onto them along its camera ray (a depth map tilts a floor differently in every view), then everything is fused again.
+  const passes = o.passes ?? +(params.get('passes') || 2);
+  for (let pass = 1; pass <= passes && alive(); pass++) {
+    engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; state.trail = [];
+    state.fuseInfo = base;
+    for (const f of placed) {
+      if (!use.has(f.i) || !alive()) continue;
+      const k = kfs[f.i], p = Float32Array.from(f.pose);
+      let depth = k.depth.map((v) => v * f.scale);
+      if (pass > 1 && k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p);
+      integrateFrame(k, depth, p, f.i * 0.1, { mesh: o.mesh, keepAll: true, fade: 0 });
+      state.trail.push([p[12], p[13], p[14]]);
+      state.dirty = true; setCam(p);
+      $('status').textContent = `Building the scene (pass ${pass}/${passes}): frame ${f.i + 1}/${kfs.length} · ${engine.count().toLocaleString()} surfels`;
+      await tick();
+    }
+    // points that belong to one wall / floor / ceiling but have slightly different depths are moved onto one plane
+    if (alive()) {
+      const fl = flattenMap(up, o);
+      if (fl) state.fuseInfo += ` · pass ${pass}: flattened ${fl[2].toLocaleString()} of ${fl[3].toLocaleString()} points onto ${fl[1]} surfaces`;
+      state.dirty = true;
+      if (!fl || fl[1] === 0) break;       // nothing to refine against
+    }
   }
 }
 

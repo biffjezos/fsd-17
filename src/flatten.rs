@@ -6,6 +6,7 @@
 
 use crate::layout::manhattan_axes;
 use crate::map::NO_CLASS;
+use crate::math::{xform_point, Intr, M4};
 use crate::splat::{find_planes, normals};
 
 type V = [f64; 3];
@@ -14,12 +15,14 @@ fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct FlatStats {
     pub directions: usize,
     pub surfaces: usize,
     pub snapped: usize,
     pub points: usize,
+    /// The surfaces that were flattened onto: (unit normal, offset along it).
+    pub planes: Vec<(V, f64)>,
 }
 
 const BIN: f64 = 0.03;
@@ -382,7 +385,114 @@ pub fn flatten(
             st.snapped += 1;
         }
     }
+    st.planes = found;
     st
+}
+
+/// Second pass: depth that was seen on a wall, floor or ceiling is moved along its own camera ray onto the
+/// surface found in the first pass. A monocular depth map tilts a floor differently in every view (the more
+/// the camera looks down, the more), which stacks tilted copies of the floor; the ray–plane intersection puts
+/// every view's floor on the one level plane. Returns the corrected depth (0 stays 0).
+#[allow(clippy::too_many_arguments)]
+pub fn refine_depth(
+    depth: &[f32],
+    labels: &[u8],
+    dw: usize,
+    dh: usize,
+    intr: &Intr,
+    cam_to_world: &M4,
+    planes: &[(V, f64)],
+    up: V,
+) -> Vec<f32> {
+    let mut out = depth.to_vec();
+    if labels.len() != dw * dh || planes.is_empty() {
+        return out;
+    }
+    let c = [
+        cam_to_world[12] as f64,
+        cam_to_world[13] as f64,
+        cam_to_world[14] as f64,
+    ];
+    for y in 0..dh {
+        for x in 0..dw {
+            let i = y * dw + x;
+            let d = depth[i];
+            let (limit, level) = match labels[i] {
+                3 | 5 => (1.2, true),
+                0 | 1 | 8 | 14 | 22 => (0.5, false),
+                _ => continue,
+            };
+            if d <= 0.0 {
+                continue;
+            }
+            let (u, v) = ((x as f32 + 0.5) / dw as f32, (y as f32 + 0.5) / dh as f32);
+            let q = xform_point(cam_to_world, intr.unproject(u, v, d));
+            let q = [q[0] as f64, q[1] as f64, q[2] as f64];
+            let dir = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+            let best = planes
+                .iter()
+                .filter(|(a, _)| (dot(*a, up).abs() > 0.94) == level)
+                .map(|&(a, o)| (o - dot(a, q), a, o))
+                .filter(|(s, _, _)| s.abs() < limit)
+                .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+            let Some((_, a, o)) = best else { continue };
+            let len = dot(dir, dir).sqrt().max(1e-9);
+            let slope = dot(a, dir);
+            if slope.abs() / len < 0.05 {
+                continue; // the ray grazes the plane: the intersection would be wild
+            }
+            let t = (o - dot(a, c)) / slope;
+            if t > 0.4 && t < 3.0 {
+                out[i] = (d as f64 * t) as f32;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod refine {
+    use super::*;
+    use crate::math::perspective;
+
+    #[test]
+    fn floor_pixels_with_a_tilted_depth_land_on_the_level_floor() {
+        let (w, h) = (40usize, 30usize);
+        let fov = 1.0f32;
+        let proj = perspective(fov, w as f32 / h as f32, 0.05, 100.0);
+        let intr = Intr::from_proj(&proj);
+        let id: M4 = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let th = (fov / 2.0).tan();
+        let (mut depth, mut labels) = (vec![0f32; w * h], vec![255u8; w * h]);
+        for y in 0..h {
+            let yn = 1.0 - 2.0 * (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                if yn < -0.2 {
+                    let d_true = 1.4 / (-yn * th);
+                    // the further down the picture, the more the depth overshoots (a tilted floor)
+                    depth[y * w + x] = d_true * (1.0 + 0.4 * (-yn));
+                    labels[y * w + x] = 3;
+                }
+            }
+        }
+        let planes = vec![([0.0, 1.0, 0.0], -1.4)];
+        let out = refine_depth(&depth, &labels, w, h, &intr, &id, &planes, [0.0, 1.0, 0.0]);
+        let mut worst = 0f32;
+        for i in 0..w * h {
+            if labels[i] == 3 {
+                let (x, y) = (i % w, i / w);
+                let q = intr.unproject(
+                    (x as f32 + 0.5) / w as f32,
+                    (y as f32 + 0.5) / h as f32,
+                    out[i],
+                );
+                worst = worst.max((q[1] + 1.4).abs());
+            }
+        }
+        assert!(worst < 0.01, "worst floor error {worst} m");
+    }
 }
 
 #[cfg(test)]
