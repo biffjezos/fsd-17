@@ -3,17 +3,16 @@
 
 const ORT_VERSION = '1.31.1';
 export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
-// Metric (real metres) indoor variant. UNOFFICIAL ONNX conversion, unverified: override with ?metricModel=URL
+// Metric (real metres) indoor variant. UNOFFICIAL ONNX conversion, unverified: override via localStorage p:metricModel
 // or load your own .onnx file with the "Load model" button.
 // Default: re-exported at a small fixed input size (much faster than the original 518x518), hosted next to the app.
-// ?msize=336 uses the larger one; ?metricModel=URL overrides.
+// metricModel (developer override, localStorage p:metricModel) replaces the file.
 // Input sizes exported per environment (fp16 weights, fixed shape): smaller = faster on slow phones.
 export const SIZES = { indoor: [266, 196, 140], outdoor: [266, 196] };
 /** Nearest available size at or below `want` (or the smallest one). */
 export const sizeFor = (env, want) => { const l = SIZES[env]; return l.find((s) => s <= want) || l[l.length - 1]; };
 export const metricUrl = (env, size) => {
-  const msize = new URLSearchParams(location.search).get('msize');
-  const s = msize === '336' && env === 'indoor' ? 336 : sizeFor(env, size || 266);
+  const s = sizeFor(env, size || 266);
   return new URL(`./models/metric_${env}_${s}.onnx`, import.meta.url).href;
 };
 export const slotOf = (kind, env) => (kind === 'metric' ? `metric-${env}` : kind);   // where a user-loaded file is stored
@@ -64,7 +63,7 @@ export class DepthModel {
     });
     // which backend is faster on this phone is measured once (on a dummy image), then remembered per model
     const key = `birdseye-ep:${this.size}:${navigator.hardwareConcurrency || 0}:${crossOriginIsolated ? 1 : 0}:${bytes.length}`;
-    const forced = new URLSearchParams(location.search).get('ep');
+    const forced = (() => { try { const c = localStorage.getItem('compute'); return c === 'webgpu' || c === 'wasm' ? c : null; } catch { return null; } })();
     // the speed test holds two copies of the model: on a low-memory device with a big model do not race, use the CPU
     const tight = (navigator.deviceMemory || 4) <= 2 && bytes.length > 60e6;
     let want = !hasWebGPU || (tight && !forced) ? 'wasm' : forced || localStorage.getItem(key) || 'auto';

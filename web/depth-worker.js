@@ -7,7 +7,7 @@ self.onmessage = async (e) => {
     if (m.type === 'init') {
       ort = await import(/* webpackIgnore: true */ m.ortBase + 'ort.webgpu.bundle.min.mjs');
       ort.env.wasm.wasmPaths = m.ortBase;
-      // several CPU threads need cross-origin isolation (see ?threads=1)
+      // several CPU threads need cross-origin isolation (not used)
       ort.env.wasm.numThreads = self.crossOriginIsolated ? m.threads : 1;
       let note = '', bench = null;
       const opts = { graphOptimizationLevel: 'all' };

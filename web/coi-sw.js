@@ -3,7 +3,7 @@
 // "credentialless" lets third-party files (onnxruntime from jsDelivr, models from Hugging Face) keep loading.
 // Models are cached by the page itself (Cache API), so they are not touched here.
 const CACHE = 'birdseye-app-v1';
-const COI = self.location.search.includes('coi');
+const COI = false;   // cross-origin isolation (multi-thread wasm) is not used
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 

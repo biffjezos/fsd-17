@@ -6,18 +6,13 @@ import { quality, thumb, change, selectKeyframes } from './frames.js';
 import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, sizeFor } from './depth.js';
 
 // ---------- setup ----------
-// The service worker also caches the app (offline start). ?threads=1 : it makes the page cross-origin isolated, which lets the CPU
-// backend use several threads (GitHub Pages cannot send the headers itself).
-if ('serviceWorker' in navigator) {
-  const coi = new URLSearchParams(location.search).get('threads') === '1' && !crossOriginIsolated;
-  navigator.serviceWorker.register(coi ? './coi-sw.js?coi' : './coi-sw.js').then(() => { if (coi && !navigator.serviceWorker.controller) location.reload(); }).catch(() => {});
-}
+// The service worker caches the app (offline start). There are no URL parameters: every setting is a button in the menu
+// (stored in localStorage); `params.get(name)` reads an optional developer override stored under 'p:<name>' there.
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./coi-sw.js').catch(() => {});
 const $ = (id) => document.getElementById(id);
-const params = new URLSearchParams(location.search);
+const params = { get: (k) => { try { return localStorage.getItem('p:' + k); } catch { return null; } } };
 const wasm = await init();
 const engine = new Engine();
-const TUNABLES = ['base_voxel', 'levels', 'max_depth', 'max_age', 'max_radius', 'max_surfels', 'stride', 'edge_thresh', 'carve_margin', 'weight_cap'];
-for (const k of TUNABLES) if (params.has(k)) engine.set_param(k, +params.get(k));
 
 const canvas = $('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
@@ -41,16 +36,18 @@ const state = {
   fps: 0, lastT: 0,
   inferMs: 0,
   starting: false, lastDraw: 0,
-  refine: (params.get('idle') || saved('refine') || '1') !== '0',
+  refine: (saved('refine') || '1') !== '0',
   work: 0, idleLevel: 0, idleBusy: false,   // idle refinement (see idleTick)
-  tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
-  source: params.get('source') || saved('source') || 'camera',   // camera | file
+  tex: (saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
+  source: saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: params.get('show') || 'planes',                 // planes | boxes | splats | mesh | points
+  show: saved('show') || 'planes',
+  detail: +(saved('detail') || 196),                              // depth network input size: 140 fast | 196 | 266 detailed
+  compute: saved('compute') || 'auto',                             // auto (speed test) | webgpu | wasm (CPU)                 // planes | boxes | splats | mesh | points
   size: 196,
-  fovAuto: !params.get('fov') && !saved('fov'),                // estimated by the solver unless chosen by hand
-  fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
-  orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
+  fovAuto: !saved('fov'),                                      // estimated by the solver unless chosen by hand
+  fov: +(saved('fov') || 67),      // field of view along the long image side, degrees
+  orient: saved('orient') || 'auto',   // auto | portrait | landscape
   fuseInfo: '',
   planes: +(params.get('planes') || 16), cell: +(params.get('cell') || 0.05),   // splat view: planes searched, size of a flattened cell (m)
 };
@@ -170,7 +167,7 @@ function tickFps(t) {
 
 function updateButtons() {
   $('btnCam').textContent = `Cam: ${drone.mode}`;
-  $('btnFov').textContent = `Fov ${state.fov}°${state.fovAuto ? ' (auto)' : ''}`;
+  $('btnFov').textContent = state.fovAuto ? `Fov: auto (${state.fov}°)` : `Fov: ${state.fov}°`;
   $('btnShow').textContent = `Show: ${state.show}`;
   renderer.showGauss = state.show === 'splats' || state.show === 'planes';
   renderer.showPlanes = state.show === 'planes' || state.show === 'boxes';
@@ -180,6 +177,8 @@ function updateButtons() {
   $('btnTex').textContent = `Texture: ${state.tex ? 'on' : 'off'}`;
   $('btnRefine').textContent = `Refine: ${!state.refine ? 'off' : state.idleBusy ? 'running…' : state.idleLevel >= IDLE_LEVELS.length ? 'done' : 'on'}`;
   $('btnEnv').textContent = `Env: ${state.env}`;
+  $('btnDetail').textContent = `Depth detail: ${state.detail}`;
+  $('btnCompute').textContent = `Compute: ${state.compute === 'wasm' ? 'CPU' : state.compute === 'webgpu' ? 'GPU' : 'auto'}`;
   $('btnOrient').textContent = `Orient: ${state.orient}`;
   $('btnFocus').textContent = drone.focus === 'scene' ? '▣' : '◎';
   $('btnFocus').title = drone.focus === 'scene' ? 'Centred on the whole scene (tap for camera)' : 'Centred on the camera (tap for whole scene)';
@@ -223,7 +222,7 @@ requestAnimationFrame(frame);
 
 // ---------- depth model ----------
 let model = null;
-// semantic segmentation (wall / floor / bed / ...): optional, the pipeline works without it (?seg=0)
+// semantic segmentation (wall / floor / bed / ...): optional, the pipeline works without it (developer override p:seg=0)
 let segModel = null, segFailed = !!(params.get('seg') === '0');
 async function ensureSeg() {
   if (segModel || segFailed) return segModel;
@@ -234,11 +233,11 @@ function dropModel() { if (model?.worker) model.worker.terminate(); model = null
 async function ensureModel() {
   if (model) return model;
   $('status').textContent = 'Loading depth model…';
-  const size = sizeFor(state.env, live.hq ? 336 : 196);
+  const size = sizeFor(state.env, state.detail);
   model = await new DepthModel(engine, {
     kind: 'metric', env: state.env,
     modelUrl: params.get('metricModel') || undefined,
-    longSide: +(params.get('netSize') || 196),
+    longSide: state.detail,
     size,
   }).load((got, total) => {
     $('status').textContent = `Downloading depth model ${(got / 1e6).toFixed(1)}${total ? ' / ' + (total / 1e6).toFixed(1) : ''} MB (once, then cached)`;
@@ -549,7 +548,7 @@ async function decodeQueued(item) {
  * `maxFuse` frames per scene (`fuseScene`), and the live queue stops at 240 frames.
  */
 // Budget from the device: ~30 % of its RAM (navigator.deviceMemory, GB, rounded down by the browser) and at most half of the JS heap limit
-// (Chrome); `?mem=MB` overrides. A 2 GB machine gets ~600 MB for frames, depth maps, wasm memory and textures, leaving the rest to
+// (Chrome); the developer override p:mem (MB) replaces it. A 2 GB machine gets ~600 MB for frames, depth maps, wasm memory and textures, leaving the rest to
 // the browser, the depth model and the OS. All caps below follow from it, and `memPressure` watches the real usage.
 const MEM_MB = +(params.get('mem') || Math.max(256, Math.min((navigator.deviceMemory || 4) * 1024 * 0.3, performance.memory ? performance.memory.jsHeapSizeLimit / 1048576 * 0.5 : Infinity)));
 const MAX_KEEP = +(params.get('maxKeep') || Math.max(12, Math.min(120, Math.floor(MEM_MB * 0.45 / 1.6))));   // ~1.6 MB per kept picture pair
@@ -778,7 +777,6 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
       deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
     }
     state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
-    $('btnFov').textContent = `Fov ${state.fov}° (auto)`;
   }
   const reg = rec.solve();
   const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
@@ -822,7 +820,7 @@ async function fuseScene(kfs, placed, o, alive) {
   const step = Math.max(o.step ?? +(params.get('every') || 3), Math.ceil(usable.length / MAX_FUSE));
   engine.clear_views();   // the old frames belong to the old scene
   engine.set_param('prune', 0);
-  engine.set_param('cull', params.get('cull') === '0' ? 0 : 1);   // on unless ?cull=0
+  engine.set_param('cull', params.get('cull') === '0' ? 0 : 1);   // on unless the developer override p:cull=0
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
   engine.set_param('stride', o.stride ?? +(params.get('stride') || 3));
@@ -910,19 +908,33 @@ $('btnOrient').onclick = () => {
   state.orient = order[(order.indexOf(state.orient) + 1) % order.length];
   store('orient', state.orient); updateButtons();
 };
+$('btnDetail').onclick = () => {
+  const order = [140, 196, 266];
+  state.detail = order[(Math.max(0, order.indexOf(state.detail)) + 1) % order.length];
+  store('detail', state.detail); dropModel(); updateButtons();
+  $('status').textContent = `Depth detail ${state.detail}: the depth model is reloaded the next time you start.`;
+};
+$('btnCompute').onclick = () => {
+  const order = ['auto', 'webgpu', 'wasm'];
+  state.compute = order[(order.indexOf(state.compute) + 1) % order.length];
+  store('compute', state.compute); dropModel(); updateButtons();
+  $('status').textContent = `Compute: ${state.compute === 'auto' ? 'automatic (a quick speed test picks GPU or CPU)' : state.compute === 'webgpu' ? 'GPU' : 'CPU'}. Applied the next time you start.`;
+};
 $('btnEnv').onclick = () => {
   state.env = state.env === 'indoor' ? 'outdoor' : 'indoor';
   store('env', state.env); dropModel(); updateButtons();
   $('status').textContent = `Environment: ${state.env}. The ${state.env} depth model loads the next time you start.`;
 };
 $('btnFov').onclick = () => {
-  const order = [55, 60, 65, 67, 70, 75, 80, 85];
-  state.fov = order[(Math.max(0, order.indexOf(state.fov)) + 1) % order.length];
-  store('fov', state.fov); state.fovAuto = false; updateButtons();
+  const order = ['auto', 55, 60, 65, 70, 75, 80, 85, 90, 100];
+  const cur = state.fovAuto ? 'auto' : state.fov, i = order.indexOf(cur);
+  const next = order[(i < 0 ? 1 : i + 1) % order.length];
+  if (next === 'auto') { state.fovAuto = true; store('fov', ''); } else { state.fovAuto = false; state.fov = next; store('fov', next); }
+  updateButtons();
 };
 $('btnShow').onclick = () => {
   const order = ['planes', 'boxes', 'splats', 'mesh', 'points'];
-  state.show = order[(order.indexOf(state.show) + 1) % order.length];
+  state.show = order[(order.indexOf(state.show) + 1) % order.length]; store('show', state.show);
   gaussN = -1; planeN = -1;
   if (state.show === 'mesh') buildMeshView();
   updateButtons();

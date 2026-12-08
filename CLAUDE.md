@@ -19,6 +19,12 @@ blending → online 3D Gaussian Splatting → or TSDF mesh).
 - Delivery: Rust source + build. Hosted on GitHub.
 - He prefers being asked clarifying questions before big/detailed work.
 
+## RULE: no URL parameters, ever (Biff, Dec 2026)
+Every setting is a default or a button in the ☰ menu (stored in localStorage): Source, Show, Texture, Refine, Env, Depth detail (140/196/266),
+Compute (auto speed test | GPU | CPU), Fov (auto | fixed), Orient. Defaults are the best known values. `params.get(name)` in `web/main.js` no longer
+reads the URL; it reads an optional *developer* override from localStorage key `p:<name>`. Every `?name=` mentioned in the notes below is only that
+developer override now, never a URL flag. Do not add new flags: add a menu button or pick the best default.
+
 ## Layout
 See README.md ("Layout"). Short version: `src/sfm/` solves camera poses of a whole video (ORB features,
 matching, Sim3 RANSAC, global bundle adjustment with depth priors); `src/map.rs` fuses depth into surfels;
