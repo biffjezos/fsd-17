@@ -11,6 +11,13 @@ use crate::splat::{find_planes, normals};
 
 type V = [f64; 3];
 
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
 fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -424,7 +431,36 @@ pub fn level_up(planes: &[(V, f64)], up: V) -> Option<V> {
         }
     }
     let l = dot(s, s).sqrt();
-    (n > 0 && l > 1e-9).then(|| [s[0] / l, s[1] / l, s[2] / l])
+    if n > 0 && l > 1e-9 {
+        return Some([s[0] / l, s[1] / l, s[2] / l]);
+    }
+    // no floor / ceiling seen (a camera looking straight at a wall): walls are vertical, so gravity is perpendicular to them.
+    // Two walls fix it completely (their common perpendicular); one wall only removes the part of the old estimate that
+    // points along the wall's normal, which is exactly the "tower of Pisa" tilt of a wall seen by a tilted camera.
+    let walls: Vec<V> = planes
+        .iter()
+        .map(|p| p.0)
+        .filter(|a| dot(*a, up).abs() < 0.4)
+        .collect();
+    let first = *walls.first()?;
+    let second = walls.iter().find(|b| dot(first, **b).abs() < 0.9);
+    let cand = match second {
+        Some(b) => cross(first, *b),
+        None => {
+            let d = dot(up, first);
+            [
+                up[0] - first[0] * d,
+                up[1] - first[1] * d,
+                up[2] - first[2] * d,
+            ]
+        }
+    };
+    let l = dot(cand, cand).sqrt();
+    if l < 1e-9 {
+        return None;
+    }
+    let sg = if dot(cand, up) >= 0.0 { 1.0 } else { -1.0 };
+    Some([sg * cand[0] / l, sg * cand[1] / l, sg * cand[2] / l])
 }
 
 /// Second pass: depth that was seen on a wall, floor or ceiling is moved along its own camera ray onto the
@@ -635,6 +671,24 @@ mod keeps_relief {
             tight > 7000,
             "only {tight} of 8000 wall points are on the plane"
         );
+    }
+
+    #[test]
+    fn a_wall_alone_levels_a_tilted_camera() {
+        // camera pitched 12 degrees: the estimated up is rotated about x; the wall's normal is the true horizontal +z seen from it
+        let t = 12f64.to_radians();
+        let up = [0.0, t.cos(), t.sin()]; // wrong: leans along the wall normal
+        let wall = [([0.0, 0.0, 1.0], -2.0)];
+        let u = level_up(&wall, up).unwrap();
+        assert!(
+            dot(u, wall[0].0).abs() < 1e-9,
+            "up must be perpendicular to the wall: {u:?}"
+        );
+        assert!(u[1] > 0.999, "{u:?}");
+        // two walls fix it completely
+        let walls = [([0.0, 0.0, 1.0], -2.0), ([1.0, 0.0, 0.0], -3.0)];
+        let u2 = level_up(&walls, up).unwrap();
+        assert!((u2[1] - 1.0).abs() < 1e-9, "{u2:?}");
     }
 
     #[test]
