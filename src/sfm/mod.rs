@@ -82,6 +82,11 @@ pub struct Sfm {
     pub log: String,
     /// Mean reprojection error per frame after the solve (pixels at 640 px image height), 0 if unplaced.
     pub err: Vec<f64>,
+    /// Why sim3 verification failed, counted over all pairs: [few matches, no model, too few inliers, low inlier ratio].
+    pub rej: [usize; 4],
+    /// Adjacent pairs that failed both models: "i:matches/inliers".
+    pub adj_fail: Vec<String>,
+    last: (usize, usize),
     seed: u64,
 }
 
@@ -94,6 +99,9 @@ impl Sfm {
             edges: vec![],
             err: vec![],
             log: String::new(),
+            rej: [0; 4],
+            adj_fail: vec![],
+            last: (0, 0),
             seed: 0x9e3779b97f4a7c15,
         }
     }
@@ -115,7 +123,13 @@ impl Sfm {
 
     /// Match two frames and verify with RANSAC on the depth-lifted points.
     fn verify(&mut self, i: usize, j: usize) -> Option<Edge> {
-        self.verify_sim(i, j).or_else(|| self.verify_rot(i, j))
+        self.last = (0, 0);
+        let r = self.verify_sim(i, j).or_else(|| self.verify_rot(i, j));
+        if r.is_none() && j == i + 1 {
+            self.adj_fail
+                .push(format!("{}:{}/{}", i, self.last.0, self.last.1));
+        }
+        r
     }
 
     /// Fallback for (nearly) pure rotation or poor depth: unit bearings only, rotation by RANSAC.
@@ -190,8 +204,10 @@ impl Sfm {
         let (fi, fj) = (&self.frames[i], &self.frames[j]);
         let m = orb::match_features(&fi.desc, &fj.desc, 0.8);
         if m.len() < 14 {
+            self.rej[0] += 1;
             return None;
         }
+        self.last.0 = m.len();
         let cam = self.cam(fi);
         let xi: Vec<V> = m
             .iter()
@@ -235,7 +251,10 @@ impl Sfm {
                 best = Some((s, inl));
             }
         }
-        let (mut s, mut inl) = best?;
+        let Some((mut s, mut inl)) = best else {
+            self.rej[1] += 1;
+            return None;
+        };
         for _ in 0..2 {
             if inl.len() < 6 {
                 break;
@@ -251,7 +270,13 @@ impl Sfm {
                 }
             }
         }
-        if inl.len() < 14 || inl.len() * 4 < m.len() {
+        self.last.1 = inl.len();
+        if inl.len() < 14 {
+            self.rej[2] += 1;
+            return None;
+        }
+        if inl.len() * 4 < m.len() {
+            self.rej[3] += 1;
             return None;
         }
         Some(Edge {
@@ -333,12 +358,22 @@ impl Sfm {
         }
         let loop_edges = self.edges.iter().filter(|e| e.j - e.i > window).count();
         self.log = format!(
-            "{n} frames, {} pairs tried ({} sequential), {} verified ({} loop)",
+            "{n} frames, {} pairs tried ({} sequential), {} verified ({} loop); sim3 rejected: {} few matches, {} no model, {} few inliers, {} low ratio",
             pairs.len(),
             n_seq,
             self.edges.len(),
-            loop_edges
+            loop_edges,
+            self.rej[0],
+            self.rej[1],
+            self.rej[2],
+            self.rej[3]
         );
+        if !self.adj_fail.is_empty() {
+            self.log += &format!(
+                "; adjacent pairs failed [i:matches/inliers] {}",
+                self.adj_fail.join(" ")
+            );
+        }
 
         let mut round = 0;
         let (reg, obs, cam, poses, fixed) = loop {
