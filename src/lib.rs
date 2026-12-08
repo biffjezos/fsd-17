@@ -108,6 +108,7 @@ impl Engine {
     pub fn clear(&mut self) {
         self.map.clear();
         self.cams.clear();
+        self.planes.clear();
     }
 
     pub fn count(&self) -> u32 {
@@ -125,11 +126,28 @@ impl Engine {
     pub fn normals(&self) -> Vec<f32> {
         splat::normals(&self.map.pos)
     }
+    /// The surfaces the points were flattened onto (exact, grid-aligned, what the points view shows) become the planes
+    /// of the plane / splat views; only before the first flatten are they searched for with RANSAC.
+    fn scene_planes(&self, nrm: &[f32], max_planes: usize) -> Vec<splat::Plane> {
+        if self.planes.is_empty() {
+            return splat::find_planes(&self.map.pos, nrm, max_planes);
+        }
+        self.planes
+            .iter()
+            .map(|&(n, o)| splat::Plane {
+                n: [n[0] as f32, n[1] as f32, n[2] as f32],
+                d: -(o as f32),
+                count: 2000,
+                u: [0.0; 3],
+                v: [0.0; 3],
+            })
+            .collect()
+    }
     /// Splats for the Gaussian view, 11 floats each (x y z radius, nx ny nz, r g b a): flat surfaces
     /// (ceiling, floor, walls) are found, flattened and merged into big cells; the rest stays as is.
     pub fn splats(&self, max_planes: u32, cell: f32) -> Vec<f32> {
         let nrm = splat::normals(&self.map.pos);
-        let mut planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        let mut planes = self.scene_planes(&nrm, max_planes as usize);
         splat::snap_planes(&mut planes, &self.map.pos, self.up);
         splat::planar_splats(
             &self.map.pos,
@@ -145,7 +163,7 @@ impl Engine {
     /// read them with `plane_quad` / `plane_rgba`, and the points that are on no plane with `plane_rest`.
     pub fn plane_textures(&mut self, max_planes: u32, cell: f32) -> u32 {
         let nrm = splat::normals(&self.map.pos);
-        let mut planes = splat::find_planes(&self.map.pos, &nrm, max_planes as usize);
+        let mut planes = self.scene_planes(&nrm, max_planes as usize);
         if !self.corner {
             // no clear corner yet: a ceiling plane stays a point cloud (its points fall out of every plane)
             let up = self.up;
