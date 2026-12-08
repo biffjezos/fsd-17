@@ -5,6 +5,7 @@
 //! the depth as a prior); `map` fuses the depth into a surfel map that `splat`
 //! and `layout` turn into flat splats and the room's axes.
 
+pub mod boxes;
 pub mod flatten;
 pub mod layout;
 pub mod map;
@@ -19,6 +20,8 @@ use wasm_bindgen::prelude::*;
 pub struct Engine {
     map: map::SurfelMap,
     tex: Vec<splat::PlaneTex>,
+    btex: Vec<splat::PlaneTex>,
+    boxes: Vec<boxes::Obox>,
     rest: Vec<f32>,
     /// Surfaces of the last flatten and the gravity direction used for it.
     planes: Vec<([f64; 3], f64)>,
@@ -42,6 +45,8 @@ impl Engine {
             planes: vec![],
             up: [0.0, 1.0, 0.0],
             corner: false,
+            btex: vec![],
+            boxes: vec![],
             views: vec![],
             cams: vec![],
         }
@@ -191,10 +196,85 @@ impl Engine {
         );
         self.tex = splat::plane_textures(&sp, &planes, cell);
         for t in &mut self.tex {
-            splat::texture_from_views(t, cell, &self.views);
+            splat::texture_from_views(t, cell, &self.views, false);
         }
         self.rest = sp.rest;
         self.tex.len() as u32
+    }
+    /// Objects as boxes: groups of same-class, non-structural surfels become grid-aligned boxes; every box gets 5 textured
+    /// faces (top and 4 sides), painted from the real frames where they saw the face, a darker mean colour elsewhere.
+    /// Returns the number of faces; read them with `box_quad` / `box_rgba`. Boxes: `box_info`.
+    pub fn box_textures(&mut self, cell: f32) -> u32 {
+        let walls: Vec<[f64; 3]> = self.planes.iter().map(|p| p.0).collect();
+        let cls = self.map.classes();
+        self.boxes = boxes::object_boxes(
+            &self.map.pos,
+            &self.map.col,
+            &cls,
+            self.up,
+            &walls,
+            0.12,
+            40,
+        );
+        self.btex.clear();
+        for b in &self.boxes {
+            let p = |a: f64, bb: f64, h: f64| -> [f32; 3] {
+                let mut o = [0.0f32; 3];
+                for (k, v) in o.iter_mut().enumerate() {
+                    *v = (a * b.ax[0][k] + bb * b.ax[1][k] + h * b.ax[2][k]) as f32;
+                }
+                o
+            };
+            let (a0, a1, b0, b1, h0, h1) = (b.a[0], b.a[1], b.b[0], b.b[1], b.h[0], b.h[1]);
+            let faces = [
+                [p(a0, b0, h1), p(a1, b0, h1), p(a1, b1, h1), p(a0, b1, h1)],
+                [p(a0, b0, h0), p(a1, b0, h0), p(a1, b0, h1), p(a0, b0, h1)],
+                [p(a0, b1, h0), p(a1, b1, h0), p(a1, b1, h1), p(a0, b1, h1)],
+                [p(a0, b0, h0), p(a0, b1, h0), p(a0, b1, h1), p(a0, b0, h1)],
+                [p(a1, b0, h0), p(a1, b1, h0), p(a1, b1, h1), p(a1, b0, h1)],
+            ];
+            for f in faces {
+                let len = |x: [f32; 3], y: [f32; 3]| {
+                    ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt()
+                };
+                let w = ((len(f[0], f[1]) / cell).ceil() as usize).clamp(1, 120);
+                let h = ((len(f[0], f[3]) / cell).ceil() as usize).clamp(1, 120);
+                let mut rgba = vec![0u8; w * h * 4];
+                for px in rgba.chunks_mut(4) {
+                    px[0] = (b.col[0] as f32 * 0.55) as u8;
+                    px[1] = (b.col[1] as f32 * 0.55) as u8;
+                    px[2] = (b.col[2] as f32 * 0.55) as u8;
+                    px[3] = 255;
+                }
+                let mut corners = [0.0f32; 12];
+                for (j, c) in f.iter().enumerate() {
+                    corners[j * 3..j * 3 + 3].copy_from_slice(c);
+                }
+                let mut t = splat::PlaneTex {
+                    corners,
+                    w,
+                    h,
+                    rgba,
+                };
+                splat::texture_from_views(&mut t, cell, &self.views, true);
+                self.btex.push(t);
+            }
+        }
+        self.btex.len() as u32
+    }
+    pub fn box_quad(&self, i: u32) -> Vec<f32> {
+        let t = &self.btex[i as usize];
+        let mut v = t.corners.to_vec();
+        v.push(t.w as f32);
+        v.push(t.h as f32);
+        v
+    }
+    pub fn box_rgba(&self, i: u32) -> Vec<u8> {
+        self.btex[i as usize].rgba.clone()
+    }
+    /// Number of boxes and their class ids.
+    pub fn box_classes(&self) -> Vec<u8> {
+        self.boxes.iter().map(|b| b.cls).collect()
     }
     /// 4 corners (12 floats) then width and height in texels of plane `i`'s texture.
     pub fn plane_quad(&self, i: u32) -> Vec<f32> {

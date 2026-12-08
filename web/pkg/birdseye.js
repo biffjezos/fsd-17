@@ -50,6 +50,47 @@ export class Engine {
         wasm.engine_add_view(this.__wbg_ptr, ptr0, len0, val6, val7, ptr1, len1, ptr2, len2, val8, val9, ptr3, len3, ptr4, len4);
     }
     /**
+     * Number of boxes and their class ids.
+     * @returns {Uint8Array}
+     */
+    box_classes() {
+        const ret = wasm.engine_box_classes(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @param {number} i
+     * @returns {Float32Array}
+     */
+    box_quad(i) {
+        const ret = wasm.engine_box_quad(this.__wbg_ptr, i);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {number} i
+     * @returns {Uint8Array}
+     */
+    box_rgba(i) {
+        const ret = wasm.engine_box_rgba(this.__wbg_ptr, i);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Objects as boxes: groups of same-class, non-structural surfels become grid-aligned boxes; every box gets 5 textured
+     * faces (top and 4 sides), painted from the real frames where they saw the face, a darker mean colour elsewhere.
+     * Returns the number of faces; read them with `box_quad` / `box_rgba`. Boxes: `box_info`.
+     * @param {number} cell
+     * @returns {number}
+     */
+    box_textures(cell) {
+        const ret = wasm.engine_box_textures(this.__wbg_ptr, cell);
+        return ret >>> 0;
+    }
+    /**
      * Semantic class of each surfel (255 = unknown).
      * @returns {Uint8Array}
      */

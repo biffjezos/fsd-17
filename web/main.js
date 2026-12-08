@@ -45,7 +45,7 @@ const state = {
   tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: params.get('source') || saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
-  show: params.get('show') || 'planes',                 // planes | splats | mesh | points
+  show: params.get('show') || 'planes',                 // planes | boxes | splats | mesh | points
   size: 196,
   fov: +(params.get('fov') || saved('fov') || 67),      // field of view along the long image side, degrees
   orient: params.get('orient') || saved('orient') || 'auto',   // auto | portrait | landscape
@@ -119,8 +119,21 @@ function syncPlanes() {
       const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
       renderer.planes.add(verts, QUAD_IDX, engine.plane_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
     }
-    const m = uploadSplats(engine.plane_rest());
-    state.gaussInfo = `${k} textured planes + ${m.toLocaleString()} loose points`;
+    if (state.show === 'boxes') {
+      // objects as boxes (bed, table, chair, tv ...): 5 faces each, painted from the real frames
+      const kb = engine.box_textures(state.cell);
+      for (let i = 0; i < kb; i++) {
+        const q = engine.box_quad(i);
+        const verts = Float32Array.from([q[0], q[1], q[2], 0, 0, q[3], q[4], q[5], 1, 0, q[6], q[7], q[8], 1, 1, q[9], q[10], q[11], 0, 1]);
+        renderer.planes.add(verts, QUAD_IDX, engine.box_rgba(i), q[12], q[13], IDENTITY, 0, 0, { keepAll: true });
+      }
+      const names = { 7: 'bed', 10: 'cabinet', 15: 'table', 19: 'chair', 23: 'sofa', 30: 'armchair', 33: 'desk', 35: 'wardrobe', 36: 'lamp', 134: 'laptop/screen' };
+      const cnt = {}; for (const c of engine.box_classes()) cnt[names[c] || 'class ' + c] = (cnt[names[c] || 'class ' + c] || 0) + 1;
+      state.gaussInfo = `${k} planes + ${kb / 5} object boxes (${Object.entries(cnt).map(([a, b]) => b + ' ' + a).join(', ') || 'none'})`;
+    } else {
+      const m = uploadSplats(engine.plane_rest());
+      state.gaussInfo = `${k} textured planes + ${m.toLocaleString()} loose points`;
+    }
   } catch (e) { $('status').textContent = 'Plane view failed: ' + e.message; }
 }
 
@@ -138,7 +151,7 @@ function stats() {
     `build ${BUILD} · ${engine.count().toLocaleString()} surfels` +
     (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
-    ((state.show === 'splats' || state.show === 'planes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
+    ((state.show === 'splats' || state.show === 'planes' || state.show === 'boxes') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
     (state.show === 'mesh' && state.meshInfo ? ` · ${state.meshInfo}` : '') +
     (renderer.mesh.frames.length ? ` · ${renderer.mesh.frames.length} keyframes` : '') +
     (state.inferMs ? ` · depth ${state.inferMs.toFixed(0)} ms @${state.size}` : '') +
@@ -158,7 +171,7 @@ function updateButtons() {
   $('btnFov').textContent = `Fov ${state.fov}°`;
   $('btnShow').textContent = `Show: ${state.show}`;
   renderer.showGauss = state.show === 'splats' || state.show === 'planes';
-  renderer.showPlanes = state.show === 'planes';
+  renderer.showPlanes = state.show === 'planes' || state.show === 'boxes';
   renderer.showPoints = state.show === 'points';
   renderer.showMesh = state.show === 'mesh';
   renderer.flat = renderer.mesh.flat = renderer.planes.flat = !state.tex;
@@ -196,7 +209,7 @@ function frame(tms) {
   if (!state.hold) {          // while the second pass rebuilds the map the last finished scene stays on screen
     if (state.dirty) syncMap();
     if (state.show === 'splats') syncGauss();
-    if (state.show === 'planes') syncPlanes();
+    if (state.show === 'planes' || state.show === 'boxes') syncPlanes();
   }
   renderer.setLines(state.cam, state.trail, state.camAspect || 4 / 3);
   const { view, proj } = drone.matrices(canvas.width / canvas.height);
@@ -847,7 +860,7 @@ $('btnFov').onclick = () => {
   store('fov', state.fov); updateButtons();
 };
 $('btnShow').onclick = () => {
-  const order = ['planes', 'splats', 'mesh', 'points'];
+  const order = ['planes', 'boxes', 'splats', 'mesh', 'points'];
   state.show = order[(order.indexOf(state.show) + 1) % order.length];
   gaussN = -1; planeN = -1;
   if (state.show === 'mesh') buildMeshView();

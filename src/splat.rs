@@ -708,7 +708,7 @@ const REAL_TEXEL: f32 = 0.015;
 /// plane (not hidden by something in front, judged by the frame's depth) and takes the colour from the ones that
 /// look at it most squarely and from closest, blended. The coarse texture stays as the fallback where no frame
 /// sees a texel, and the remaining holes are guessed from their edges as before.
-pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View]) {
+pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View], objects: bool) {
     if views.is_empty() {
         return;
     }
@@ -761,11 +761,16 @@ pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View]) {
                     ((vv * v.dh as f32) as usize).min(v.dh - 1),
                 );
                 let dm = v.depth[dy * v.dw + dx];
-                if dm <= 0.0 || (dm - d).abs() > 0.12 + 0.06 * d {
+                let tol = if objects {
+                    0.2 + 0.09 * d
+                } else {
+                    0.12 + 0.06 * d
+                };
+                if dm <= 0.0 || (dm - d).abs() > tol {
                     continue;
                 }
                 // a curtain, a bed or a shelf in front of the wall is not the wall: it keeps its own depth as loose points
-                if let Some(&c) = v.labels.get(dy * v.dw + dx) {
+                if let Some(&c) = v.labels.get(dy * v.dw + dx).filter(|_| !objects) {
                     if c != NO_CLASS && !structural_class(c) {
                         continue;
                     }
@@ -921,12 +926,12 @@ mod tests {
             rgba: vec![0u8; 10 * 10 * 4],
         };
         let mut seen = blank();
-        texture_from_views(&mut seen, 0.05, &[mk(3.0)]);
+        texture_from_views(&mut seen, 0.05, &[mk(3.0)], false);
         assert!(seen.w > 10, "the texture got finer");
         let o = (seen.h / 2 * seen.w + seen.w / 2) * 4;
         assert_eq!(&seen.rgba[o..o + 4], &[10, 200, 30, 255]);
         let mut hidden = blank();
-        texture_from_views(&mut hidden, 0.05, &[mk(1.0)]);
+        texture_from_views(&mut hidden, 0.05, &[mk(1.0)], false);
         assert!(
             hidden.rgba.chunks(4).all(|p| p[3] == 0),
             "something in front: the frame must not paint the wall"
