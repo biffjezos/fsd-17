@@ -31,6 +31,7 @@ drone.onModeChange = () => updateButtons();
 
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 const saved = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const IDLE_LEVELS = [{ step: 2, tex: 64 }, { step: 1, tex: 100 }];   // idle refinement: more frames, more real-pixel views
 const state = {
   mode: 'idle',            // idle | live
   cam: null,               // { pose, pos }
@@ -39,6 +40,7 @@ const state = {
   fps: 0, lastT: 0,
   inferMs: 0,
   starting: false, lastDraw: 0,
+  refine: (params.get('idle') || saved('refine') || '1') !== '0',
   work: 0, idleLevel: 0, idleBusy: false,   // idle refinement (see idleTick)
   tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: params.get('source') || saved('source') || 'camera',   // camera | file
@@ -161,6 +163,7 @@ function updateButtons() {
   renderer.showMesh = state.show === 'mesh';
   renderer.flat = renderer.mesh.flat = renderer.planes.flat = !state.tex;
   $('btnTex').textContent = `Texture: ${state.tex ? 'on' : 'off'}`;
+  $('btnRefine').textContent = `Refine: ${!state.refine ? 'off' : state.idleBusy ? 'running…' : state.idleLevel >= IDLE_LEVELS.length ? 'done' : 'on'}`;
   $('btnEnv').textContent = `Env: ${state.env}`;
   $('btnOrient').textContent = `Orient: ${state.orient}`;
   $('btnFocus').textContent = drone.focus === 'scene' ? '▣' : '◎';
@@ -790,18 +793,19 @@ async function fuseScene(kfs, placed, o, alive) {
 // ---------- idle refinement ----------
 // When nothing else is going on (no frames to process, no solve running) the finished scene is rebuilt with more of the frames
 // and more real-pixel views, level by level, until every frame is used. A new solve (more frames) starts over from level 0.
-const IDLE_LEVELS = [{ step: 2, tex: 64 }, { step: 1, tex: 100 }];
 setInterval(async () => {
-  const kfs = window.birdseye.kfs, placed = window.birdseye.solved;
-  if (state.idleBusy || !kfs || !placed || placed.length < 4 || state.kept || params.get('idle') === '0') return;
+  const kfs = window.birdseye.kfs, placed = window.birdseye.solved, work = state.work;
+  if (state.idleBusy || !kfs || !placed || placed.length < 4 || state.kept || !state.refine) return;
   if (state.footageBusy || live.busy || live.queue.length || live.finishing || state.starting || state.idleLevel >= IDLE_LEVELS.length) return;
-  const lv = IDLE_LEVELS[state.idleLevel], work = state.work;
-  state.idleBusy = true;
+  const lv = IDLE_LEVELS[state.idleLevel];
+  state.idleBusy = true; updateButtons();
+  $('status').textContent = `Refining the scene while idle (${state.idleLevel + 1}/${IDLE_LEVELS.length}: ${lv.step === 1 ? 'every frame' : 'every ' + lv.step + 'nd frame'}, ${lv.tex} texture views)…`;
   try {
     await fuseScene(kfs, placed, { idle: true, step: lv.step, tex: lv.tex }, () => state.work === work && !state.footageBusy && !live.queue.length && !live.busy);
     if (state.work === work) { state.idleLevel++; state.fuseInfo = `${state.fuseInfo.split(' · refined')[0]} · refined ${state.idleLevel}/${IDLE_LEVELS.length} while idle`; }
   } catch (e) { console.error('idle refine', e); state.idleLevel = IDLE_LEVELS.length; }
-  state.idleBusy = false; state.dirty = true;
+  state.idleBusy = false; state.dirty = true; updateButtons();
+  if (state.refine && state.work === work && state.idleLevel >= IDLE_LEVELS.length) $('status').textContent = 'Refined as far as the frames allow.';
 }, 3000);
 
 // ---------- UI ----------
@@ -830,6 +834,7 @@ $('btnShow').onclick = () => {
   if (state.show === 'mesh') buildMeshView();
   updateButtons();
 };
+$('btnRefine').onclick = () => { state.refine = !state.refine; store('refine', state.refine ? '1' : '0'); state.idleLevel = 0; updateButtons(); };
 $('btnTex').onclick = () => { state.tex = !state.tex; store('tex', state.tex ? '1' : '0'); updateButtons(); };
 /** The mesh view shows the raw depth of the solved frames (one grid mesh per frame); built when the view is opened. */
 function buildMeshView() {
