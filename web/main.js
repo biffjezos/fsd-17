@@ -38,6 +38,7 @@ const state = {
   fps: 0, lastT: 0,
   inferMs: 0,
   starting: false, lastDraw: 0,
+  tex: (params.get('tex') || saved('tex') || '1') !== '0',   // textured (real colours) or geometry only
   source: params.get('source') || saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
   show: params.get('show') || 'planes',                 // planes | splats | both | mesh | points | room
@@ -220,8 +221,10 @@ function updateButtons() {
   renderer.showRoom = state.show === 'room';
   renderer.showGauss = state.show === 'splats' || state.show === 'planes';
   renderer.showPlanes = state.show === 'planes';
-  renderer.showPoints = state.show === 'both' || state.show === 'points';
-  renderer.showMesh = state.show === 'both' || state.show === 'mesh';
+  renderer.showPoints = state.show === 'points';
+  renderer.showMesh = state.show === 'mesh';
+  renderer.flat = renderer.mesh.flat = renderer.planes.flat = !state.tex;
+  $('btnTex').textContent = `Texture: ${state.tex ? 'on' : 'off'}`;
   $('btnEnv').textContent = `Env: ${state.env}`;
   $('btnOrient').textContent = `Orient: ${state.orient}`;
   $('btnFocus').textContent = drone.focus === 'scene' ? '▣' : '◎';
@@ -471,7 +474,7 @@ function integrateFrame(k, depth, pose, t, o = {}) {
   const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
   if (k.labels) engine.integrate_labeled(k.rgba, k.w, k.h, depth, k.labels, k.dw, k.dh, proj, pose, t);
   else engine.integrate_metric(k.rgba, k.w, k.h, depth, k.dw, k.dh, proj, pose, t);
-  if (state.show === 'mesh' || state.show === 'both' || o.mesh) {
+  if (state.show === 'mesh' || o.mesh) {
     const m = build_mesh(depth, k.dw, k.dh, proj, pose, MESH_STRIDE, 10, MESH_RATIO);
     renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, pose, t, o.fade ?? 1.0, o.keepAll ? { keepAll: true } : {});
     m.free();
@@ -848,11 +851,28 @@ $('btnFov').onclick = () => {
   store('fov', state.fov); updateButtons();
 };
 $('btnShow').onclick = () => {
-  const order = ['planes', 'splats', 'both', 'mesh', 'points', 'room'];
+  const order = ['planes', 'splats', 'mesh', 'points', 'room'];
   state.show = order[(order.indexOf(state.show) + 1) % order.length];
   gaussN = -1; planeN = -1;
+  if (state.show === 'mesh') buildMeshView();
   updateButtons();
 };
+$('btnTex').onclick = () => { state.tex = !state.tex; store('tex', state.tex ? '1' : '0'); updateButtons(); };
+/** The mesh view shows the raw depth of the solved frames (one grid mesh per frame); built when the view is opened. */
+function buildMeshView() {
+  const kfs = window.birdseye.kfs, placed = window.birdseye.solved;
+  if (renderer.mesh.frames.length || !kfs || !placed?.length) return;
+  const take = Math.min(placed.length, 60);
+  for (let t = 0; t < take; t++) {
+    const f = placed[Math.floor(t * placed.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
+    let depth = k.depth.map((v) => v * f.scale);
+    const proj = perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100);
+    if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, proj, p);
+    const m = build_mesh(depth, k.dw, k.dh, proj, p, MESH_STRIDE, 10, MESH_RATIO);
+    renderer.mesh.add(m.verts(), m.indices(), k.rgba, k.w, k.h, p, f.i * 0.1, 0, { keepAll: true });
+    m.free();
+  }
+}
 $('btnMenu').onclick = () => {
   const open = $('menu').hidden;
   $('menu').hidden = !open;

@@ -39,6 +39,7 @@ void main() {
 }`;
 const SPLAT_FS = `#version 300 es
 precision mediump float;
+uniform float u_flat;                // 1 = geometry only: one neutral colour instead of the texture
 in vec3 v_col;
 out vec4 o;
 void main() {
@@ -46,7 +47,7 @@ void main() {
   float r2 = dot(c, c);
   if (r2 > 1.0) discard;
   // flat colour: overlapping discs then read as a continuous surface
-  o = vec4(v_col * (1.0 - 0.05 * r2), 1.0);
+  o = vec4((u_flat > 0.5 ? vec3(0.78) : v_col) * (1.0 - 0.15 * r2), 1.0);
 }`;
 
 // 3D Gaussian splats: every surfel is a thin Gaussian lying in its surface (normal from the map).
@@ -60,6 +61,7 @@ uniform vec2 u_vp;
 uniform float u_size;
 out vec3 v_col;
 out vec2 v_q;
+out float v_shade;
 void main() {
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
   vec4 vp = u_view * vec4(a_pos.xyz, 1.0);
@@ -69,6 +71,7 @@ void main() {
   float nl = length(n);
   float st = r * 0.6, sn = nl > 0.5 ? r * 0.12 : r * 0.6;
   n = nl > 0.5 ? n / nl : vec3(0.0, 0.0, 1.0);
+  v_shade = nl > 0.5 ? abs(n.z) : 0.7;
   mat3 S = mat3(st * st) + (sn * sn - st * st) * mat3(n.x * n, n.y * n, n.z * n);
   float fx = u_proj[0][0] * u_vp.x * 0.5, fy = u_proj[1][1] * u_vp.y * 0.5;
   // view space looks down -z (z = -vp.z): px = fx*x/z, py = fy*y/z
@@ -88,11 +91,12 @@ void main() {
 }`;
 const GS_FS = `#version 300 es
 precision mediump float;
-in vec3 v_col; in vec2 v_q; out vec4 o;
+uniform float u_flat;
+in vec3 v_col; in vec2 v_q; in float v_shade; out vec4 o;
 void main() {
   float a = exp(-0.5 * dot(v_q, v_q)) * 0.92;
   if (a < 0.02) discard;
-  o = vec4(v_col, a);
+  o = vec4(u_flat > 0.5 ? vec3(0.30 + 0.55 * v_shade) : v_col, a);
 }`;
 const LINE_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -125,12 +129,21 @@ layout(location=0) in vec3 a_pos;
 layout(location=1) in vec2 a_uv;
 uniform mat4 u_view, u_proj;
 out vec2 v_uv;
-void main() { gl_Position = u_proj * u_view * vec4(a_pos, 1.0); v_uv = a_uv; }`;
+out vec3 v_vp;
+void main() { vec4 vp = u_view * vec4(a_pos, 1.0); gl_Position = u_proj * vp; v_uv = a_uv; v_vp = vp.xyz; }`;
 const MESH_FS = `#version 300 es
 precision mediump float;
 uniform sampler2D u_tex;
-in vec2 v_uv; out vec4 o;
-void main() { vec4 c = texture(u_tex, v_uv); if (c.a < 0.5) discard; o = vec4(c.rgb, 1.0); }`;
+uniform float u_flat;
+in vec2 v_uv; in vec3 v_vp; out vec4 o;
+void main() {
+  vec4 c = texture(u_tex, v_uv);
+  if (c.a < 0.5) discard;
+  if (u_flat > 0.5) {                     // geometry only: one colour, shaded by the surface angle
+    vec3 n = normalize(cross(dFdx(v_vp), dFdy(v_vp)));
+    o = vec4(vec3(0.30 + 0.55 * abs(n.z)), 1.0);
+  } else o = vec4(c.rgb, 1.0);
+}`;
 
 /**
  * Textured keyframe meshes: each keyframe is a depth-map grid mesh textured with
@@ -142,6 +155,8 @@ export class MeshRenderer {
     this.prog = program(gl, MESH_VS, MESH_FS);
     this.uView = gl.getUniformLocation(this.prog, 'u_view');
     this.uProj = gl.getUniformLocation(this.prog, 'u_proj');
+    this.uFlat = gl.getUniformLocation(this.prog, 'u_flat');
+    this.flat = false;      // true: no texture, one shaded colour
     this.frames = [];
   }
   get triangles() { return this.frames.reduce((n, f) => n + f.count / 3, 0); }
@@ -195,6 +210,7 @@ export class MeshRenderer {
     gl.useProgram(this.prog);
     gl.uniformMatrix4fv(this.uView, false, view);
     gl.uniformMatrix4fv(this.uProj, false, proj);
+    gl.uniform1f(this.uFlat, this.flat ? 1 : 0);
     gl.depthFunc(gl.LEQUAL);
     gl.activeTexture(gl.TEXTURE0);
     for (const f of this.frames) {          // oldest first: newer keyframes win ties
@@ -217,6 +233,7 @@ export class SplatRenderer {
       proj: gl.getUniformLocation(this.splat, 'u_proj'),
       px: gl.getUniformLocation(this.splat, 'u_pxPerUnit'),
       size: gl.getUniformLocation(this.splat, 'u_size'),
+      flat: gl.getUniformLocation(this.splat, 'u_flat'),
       lview: gl.getUniformLocation(this.line, 'u_view'),
       lproj: gl.getUniformLocation(this.line, 'u_proj'),
     };
@@ -245,7 +262,7 @@ export class SplatRenderer {
     this.lineCount = 0;
     this.sizeScale = 0.6;
     this.gs = program(gl, GS_VS, GS_FS);
-    this.gu = { view: gl.getUniformLocation(this.gs, 'u_view'), proj: gl.getUniformLocation(this.gs, 'u_proj'), vp: gl.getUniformLocation(this.gs, 'u_vp'), size: gl.getUniformLocation(this.gs, 'u_size') };
+    this.gu = { view: gl.getUniformLocation(this.gs, 'u_view'), proj: gl.getUniformLocation(this.gs, 'u_proj'), vp: gl.getUniformLocation(this.gs, 'u_vp'), size: gl.getUniformLocation(this.gs, 'u_size'), flat: gl.getUniformLocation(this.gs, 'u_flat') };
     this.gvao = gl.createVertexArray(); this.gBuf = gl.createBuffer(); this.gCol = gl.createBuffer();
     gl.bindVertexArray(this.gvao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.gBuf);
@@ -270,6 +287,7 @@ export class SplatRenderer {
     this.mesh = null;            // MeshRenderer, set by the app
     this.showMesh = false;
     this.showPoints = true;
+    this.flat = false;           // geometry only (one colour) instead of the texture
   }
 
   /** Upload straight from WASM memory views (copied by the driver). */
@@ -396,6 +414,7 @@ export class SplatRenderer {
       gl.uniformMatrix4fv(this.gu.proj, false, proj);
       gl.uniform2f(this.gu.vp, vp[2], vp[3]);
       gl.uniform1f(this.gu.size, this.gaussScale ?? 1.4);
+      gl.uniform1f(this.gu.flat, this.flat ? 1 : 0);
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
       gl.bindVertexArray(this.gvao);
@@ -407,6 +426,7 @@ export class SplatRenderer {
       gl.uniformMatrix4fv(this.u.proj, false, proj);
       gl.uniform1f(this.u.px, proj[5] * vp[3] * 0.5);
       gl.uniform1f(this.u.size, this.sizeScale);
+      gl.uniform1f(this.u.flat, this.flat ? 1 : 0);
       gl.bindVertexArray(this.vao);
       gl.drawArrays(gl.POINTS, 0, this.count);
     }
