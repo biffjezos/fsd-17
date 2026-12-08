@@ -38,6 +38,7 @@ const state = {
   fps: 0, lastT: 0,
   inferMs: 0,
   starting: false, lastDraw: 0,
+  source: params.get('source') || saved('source') || 'camera',   // camera | file
   env: params.get('env') || saved('env') || 'indoor',   // indoor | outdoor (metric depth models)
   show: params.get('show') || 'planes',                 // planes | splats | both | mesh | points | room
   size: 196,
@@ -225,7 +226,10 @@ function updateButtons() {
   $('btnOrient').textContent = `Orient: ${state.orient}`;
   $('btnFocus').textContent = drone.focus === 'scene' ? '▣' : '◎';
   $('btnFocus').title = drone.focus === 'scene' ? 'Centred on the whole scene (tap for camera)' : 'Centred on the camera (tap for whole scene)';
-  $('btnLive').textContent = state.mode === 'live' ? (live.file ? 'Stop footage' : 'Stop camera') : state.starting ? 'Starting… (tap to cancel)' : 'Start camera';
+  const running = state.mode === 'live';
+  $('btnSource').textContent = `Source: ${state.source}`;
+  $('btnSource').disabled = running || state.starting;
+  $('btnLive').textContent = live.finishing ? 'Cancel' : running ? (live.file ? 'Stop' : 'Stop & build') : state.starting ? 'Starting… (tap to cancel)' : state.source === 'file' ? 'Start (pick a video)' : 'Start';
 }
 
 // ---------- drawing ----------
@@ -373,7 +377,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); renderer.mesh.clear(); roomTracks.length = 0; roomN = -1; live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.sfmOn = false; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = [0, 0, 0];
+    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.sfmOn = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; live.sharpAvg = 0; live.nFrames = 0; live.upAcc = [0, 0, 0];
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
@@ -436,6 +440,18 @@ function grabFrame(width) {
 }
 
 /** Live camera: one depth frame about every 0.3 s, fused at the gyro's rotation (position fixed: turn on the spot). */
+/** People and animals move: their depth is dropped (grown by one pixel) so they neither break the camera solve nor ghost into the scene. */
+const MOVING = new Set([12, 126]);
+function maskMoving(depth, labels, w, h) {
+  let any = false;
+  const m = new Uint8Array(w * h);
+  for (let i = 0; i < m.length; i++) if (MOVING.has(labels[i])) { m[i] = 1; any = true; }
+  if (!any) return;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (m[i] || (x > 0 && m[i - 1]) || (x < w - 1 && m[i + 1]) || (y > 0 && m[i - w]) || (y < h - 1 && m[i + w])) depth[i] = 0;
+  }
+}
 /** Shared by live camera and footage: one frame in → metric depth (+ semantic labels) out. */
 async function perceive(fr) {
   const mdl = model;
@@ -445,6 +461,7 @@ async function perceive(fr) {
   for (let i = 0; i < depth.length; i++) { const z = d.disp[i]; depth[i] = z > 0.1 && Number.isFinite(z) ? z : 0; }
   const sg = await ensureSeg();
   const labels = sg ? await sg.run(fr.rgba, fr.w, fr.h, d.w, d.h).catch(() => null) : null;
+  if (labels) maskMoving(depth, labels, d.w, d.h);
   return { depth, labels, dw: d.w, dh: d.h };
 }
 /** Shared by live camera and footage: put one posed frame into the surfel map (and the optional raw mesh). */
@@ -528,8 +545,9 @@ async function liveWorker(token) {
       // growing footage: every few frames the whole set is solved again and the scene rebuilt
       if (live.kfs.length - live.solvedAt >= +(params.get('solveEvery') || 8) && !live.finishing) {
         live.solvedAt = live.kfs.length;
-        const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `live ${live.kfs.length} frames`);
-        if (n >= 4) live.sfmOn = true;
+        const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `live ${live.kfs.length} frames`, Math.ceil(0.7 * live.lastPlaced));
+        if (!state.kept) live.lastPlaced = n;
+        if (n >= 4 && !state.kept) live.sfmOn = true;
       } else if (live.finishing) {
         $('status').textContent = `Processing the recorded frames: ${live.queue.length} left`;
       }
@@ -558,7 +576,7 @@ async function finishLive() {
   if (live.recorder?.state === 'recording') live.recorder.stop();
   if (live.stream) live.stream.getTracks().forEach((t) => t.stop());
   if (live.kfs.length + live.queue.length < 6) { stopLive(); $('status').textContent = 'Too few sharp frames were captured.'; return; }
-  live.finishing = true;
+  live.finishing = true; updateButtons();
   await keepAlive(true);
   try {
     while (token === live.token && (live.queue.length || live.busy)) {
@@ -566,15 +584,15 @@ async function finishLive() {
       await new Promise((r) => setTimeout(r, 200));
     }
     if (token !== live.token) return;
-    const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `final, ${live.kfs.length} frames`);
+    const n = await solveAndFuse(live.rec, live.kfs, token, () => token === live.token, `final, ${live.kfs.length} frames`, Math.ceil(0.8 * live.lastPlaced));
     if (token === live.token) {
-      const info = state.fuseInfo;
+      const info = state.kept ? `The final solve connected only ${n} frames (the live solve had ${live.lastPlaced}), so the live scene was kept. ${state.fuseInfo}` : state.fuseInfo;
       const keepVideo = live.video;
       stopLive(); live.video = keepVideo;
       $('status').textContent = n >= 2 ? `Done. ${info}` : 'Could not connect the frames: move slowly and keep the view overlapping.';
       state.dirty = true;
     }
-  } finally { live.finishing = false; await keepAlive(false); }
+  } finally { live.finishing = false; await keepAlive(false); updateButtons(); }
 }
 
 
@@ -661,7 +679,7 @@ async function runFootageInner(token) {
 }
 
 /** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
-async function solveAndFuse(rec, kfs, token, alive, what) {
+async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
   await yieldNow(); await yieldNow();
   const t0 = performance.now();
@@ -674,7 +692,8 @@ async function solveAndFuse(rec, kfs, token, alive, what) {
   for (let i = 0; i < kfs.length; i++) if (rec.pose(i).length) placed.push({ i, pose: rec.pose(i), scale: rec.scale(i), err: rec.error(i) });
   window.birdseye.solved = placed;
   window.birdseye.refuse = (o) => fuseScene(kfs, placed, o, () => true);
-  if (placed.length >= 2 && alive()) await fuseScene(kfs, placed, {}, alive);
+  state.kept = placed.length < minPlaced;     // a solve that lost most frames must not replace a scene that was fine
+  if (!state.kept && placed.length >= 2 && alive()) await fuseScene(kfs, placed, {}, alive);
   return placed.length;
 }
 
@@ -749,7 +768,7 @@ $('btnMenu').onclick = () => {
   $('btnMenu').textContent = open ? '✕' : '☰';
 };
 $('btnFocus').onclick = () => { drone.setFocus(drone.focus === 'camera' ? 'scene' : 'camera'); updateButtons(); };
-$('btnFootage').onclick = () => $('fileFootage').click();
+$('btnSource').onclick = () => { state.source = state.source === 'camera' ? 'file' : 'camera'; store('source', state.source); updateButtons(); };
 $('fileFootage').onchange = (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (f) startLive(f);
@@ -757,6 +776,7 @@ $('fileFootage').onchange = (e) => {
 $('btnLive').onclick = () => {
   if (state.mode === 'live' && !live.file && !live.finishing) finishLive();
   else if (state.mode === 'live' || state.starting) stopLive();
+  else if (state.source === 'file') $('fileFootage').click();
   else startLive();
 };
 $('btnVideo').onclick = () => {

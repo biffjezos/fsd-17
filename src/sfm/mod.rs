@@ -340,114 +340,141 @@ impl Sfm {
             loop_edges
         );
 
-        // start poses: maximum-inlier spanning tree from the best connected frame
-        let mut deg = vec![0usize; n];
-        for e in &self.edges {
-            deg[e.i] += e.inliers.len();
-            deg[e.j] += e.inliers.len();
-        }
-        let root = (0..n).max_by_key(|&i| deg[i]).unwrap_or(0);
-        if deg[root] == 0 {
-            return 0;
-        }
-        self.poses[root] = Some(Pose {
-            r: I3,
-            p: [0.0; 3],
-            ls: 0.0,
-        });
-        loop {
-            let mut best: Option<(usize, bool)> = None; // edge index, is j the registered end?
-            let mut score = 0;
-            for (k, e) in self.edges.iter().enumerate() {
-                let (ha, hb) = (self.poses[e.i].is_some(), self.poses[e.j].is_some());
-                if ha != hb && e.inliers.len() > score {
-                    score = e.inliers.len();
-                    best = Some((k, hb));
+        let mut round = 0;
+        let (reg, obs, cam, poses, fixed) = loop {
+            self.poses = vec![None; n];
+            // start poses: maximum-inlier spanning tree from the best connected frame
+            let mut deg = vec![0usize; n];
+            for e in &self.edges {
+                deg[e.i] += e.inliers.len();
+                deg[e.j] += e.inliers.len();
+            }
+            let root = (0..n).max_by_key(|&i| deg[i]).unwrap_or(0);
+            if deg[root] == 0 {
+                return 0;
+            }
+            self.poses[root] = Some(Pose {
+                r: I3,
+                p: [0.0; 3],
+                ls: 0.0,
+            });
+            loop {
+                let mut best: Option<(usize, bool)> = None; // edge index, is j the registered end?
+                let mut score = 0;
+                for (k, e) in self.edges.iter().enumerate() {
+                    let (ha, hb) = (self.poses[e.i].is_some(), self.poses[e.j].is_some());
+                    if ha != hb && e.inliers.len() > score {
+                        score = e.inliers.len();
+                        best = Some((k, hb));
+                    }
+                }
+                let Some((k, have_j)) = best else {
+                    break;
+                };
+                let e = &self.edges[k];
+                // x_j = s Q x_i + t
+                let (s, q, t) = (e.sim.s, e.sim.r, e.sim.t);
+                if !have_j {
+                    let pi = self.poses[e.i].unwrap();
+                    let rj = mul(&pi.r, &transpose(&q));
+                    let sj = pi.ls.exp() / s;
+                    let pj = sub(pi.p, scale(apply(&rj, t), sj));
+                    self.poses[e.j] = Some(Pose {
+                        r: rj,
+                        p: pj,
+                        ls: sj.ln(),
+                    });
+                } else {
+                    // know j, want i: R_i = R_j Q ; σ_i = σ_j s ; p_i = p_j + R_j σ_j t
+                    let pj = self.poses[e.j].unwrap();
+                    let ri = mul(&pj.r, &q);
+                    let si = pj.ls.exp() * s;
+                    let pi = add(pj.p, scale(apply(&pj.r, t), pj.ls.exp()));
+                    self.poses[e.i] = Some(Pose {
+                        r: ri,
+                        p: pi,
+                        ls: si.ln(),
+                    });
                 }
             }
-            let Some((k, have_j)) = best else {
-                break;
-            };
-            let e = &self.edges[k];
-            // x_j = s Q x_i + t
-            let (s, q, t) = (e.sim.s, e.sim.r, e.sim.t);
-            if !have_j {
-                let pi = self.poses[e.i].unwrap();
-                let rj = mul(&pi.r, &transpose(&q));
-                let sj = pi.ls.exp() / s;
-                let pj = sub(pi.p, scale(apply(&rj, t), sj));
-                self.poses[e.j] = Some(Pose {
-                    r: rj,
-                    p: pj,
-                    ls: sj.ln(),
-                });
-            } else {
-                // know j, want i: R_i = R_j Q ; σ_i = σ_j s ; p_i = p_j + R_j σ_j t
-                let pj = self.poses[e.j].unwrap();
-                let ri = mul(&pj.r, &q);
-                let si = pj.ls.exp() * s;
-                let pi = add(pj.p, scale(apply(&pj.r, t), pj.ls.exp()));
-                self.poses[e.i] = Some(Pose {
-                    r: ri,
-                    p: pi,
-                    ls: si.ln(),
-                });
-            }
-        }
 
-        // global refinement over the registered frames
-        let reg: Vec<usize> = (0..n).filter(|&i| self.poses[i].is_some()).collect();
-        let local: Vec<usize> = {
-            let mut v = vec![usize::MAX; n];
-            for (k, &i) in reg.iter().enumerate() {
-                v[i] = k;
+            // global refinement over the registered frames
+            let reg: Vec<usize> = (0..n).filter(|&i| self.poses[i].is_some()).collect();
+            let local: Vec<usize> = {
+                let mut v = vec![usize::MAX; n];
+                for (k, &i) in reg.iter().enumerate() {
+                    v[i] = k;
+                }
+                v
+            };
+            let mut obs: Vec<Obs> = vec![];
+            for (ei, e) in self.edges.iter().enumerate() {
+                if local[e.i] == usize::MAX || local[e.j] == usize::MAX {
+                    continue;
+                }
+                let (fi, fj) = (&self.frames[e.i], &self.frames[e.j]);
+                let cam = self.cam(fi);
+                let step = (e.inliers.len() / 70).max(1);
+                for &(a, b) in e.inliers.iter().step_by(step) {
+                    let (a, b) = (a as usize, b as usize);
+                    obs.push(Obs {
+                        edge: ei,
+                        a: local[e.i],
+                        b: local[e.j],
+                        xa: fi.cam_point(a, &cam),
+                        ub: fj.xy[b][0] as f64,
+                        vb: fj.xy[b][1] as f64,
+                        zb: fj.z[b] as f64,
+                    });
+                    obs.push(Obs {
+                        edge: ei,
+                        a: local[e.j],
+                        b: local[e.i],
+                        xa: fj.cam_point(b, &cam),
+                        ub: fi.xy[a][0] as f64,
+                        vb: fi.xy[a][1] as f64,
+                        zb: fi.z[a] as f64,
+                    });
+                }
             }
-            v
-        };
-        let mut obs: Vec<Obs> = vec![];
-        for e in &self.edges {
-            if local[e.i] == usize::MAX || local[e.j] == usize::MAX {
+            let cam = self.cam(&self.frames[reg[0]]);
+            let mut poses: Vec<Pose> = reg.iter().map(|&i| self.poses[i].unwrap()).collect();
+            let fixed = local[root];
+            let before = ba::cost(&poses, &obs, &cam, 3.0, &poses);
+            let (after, it) = ba::optimize(&mut poses, &obs, &cam, fixed, 30);
+            self.log += &format!(
+                "; {} registered, {} observations, cost {:.0} → {:.0} in {} iterations",
+                reg.len(),
+                obs.len(),
+                before,
+                after,
+                it
+            );
+            for (k, &i) in reg.iter().enumerate() {
+                self.poses[i] = Some(poses[k]);
+            }
+            // a wrong match set (repeated columns, people walking, a false loop closure) pulls the whole solution
+            // off: drop the edges that still disagree clearly after the refinement and solve again without them
+            let ee = ba::edge_errors(&poses, &obs, &cam, self.edges.len());
+            let mut sorted: Vec<f64> = ee.iter().copied().filter(|e| e.is_finite()).collect();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            let limit_e = (2.5 * median).max(3.0 * self.frames[reg[0]].h as f64 / 640.0);
+            let keep: Vec<bool> = ee.iter().map(|e| *e <= limit_e).collect();
+            let dropped_edges = keep.iter().filter(|k| !**k).count();
+            if dropped_edges > 0 && round < 2 && self.edges.len() - dropped_edges >= 2 {
+                self.log += &format!("; dropped {dropped_edges} inconsistent match sets");
+                let mut k = 0;
+                self.edges.retain(|_| {
+                    k += 1;
+                    keep[k - 1]
+                });
+                round += 1;
                 continue;
             }
-            let (fi, fj) = (&self.frames[e.i], &self.frames[e.j]);
-            let cam = self.cam(fi);
-            let step = (e.inliers.len() / 70).max(1);
-            for &(a, b) in e.inliers.iter().step_by(step) {
-                let (a, b) = (a as usize, b as usize);
-                obs.push(Obs {
-                    a: local[e.i],
-                    b: local[e.j],
-                    xa: fi.cam_point(a, &cam),
-                    ub: fj.xy[b][0] as f64,
-                    vb: fj.xy[b][1] as f64,
-                    zb: fj.z[b] as f64,
-                });
-                obs.push(Obs {
-                    a: local[e.j],
-                    b: local[e.i],
-                    xa: fj.cam_point(b, &cam),
-                    ub: fi.xy[a][0] as f64,
-                    vb: fi.xy[a][1] as f64,
-                    zb: fi.z[a] as f64,
-                });
-            }
-        }
-        let cam = self.cam(&self.frames[reg[0]]);
-        let mut poses: Vec<Pose> = reg.iter().map(|&i| self.poses[i].unwrap()).collect();
-        let fixed = local[root];
-        let before = ba::cost(&poses, &obs, &cam, 3.0, &poses);
-        let (after, it) = ba::optimize(&mut poses, &obs, &cam, fixed, 30);
-        self.log += &format!(
-            "; {} registered, {} observations, cost {:.0} → {:.0} in {} iterations",
-            reg.len(),
-            obs.len(),
-            before,
-            after,
-            it
-        );
-        for (k, &i) in reg.iter().enumerate() {
-            self.poses[i] = Some(poses[k]);
-        }
+            break (reg, obs, cam, poses, fixed);
+        };
+
         // quarantine: a frame whose own matches still disagree by several pixels is not trusted
         let errs = ba::frame_errors(&poses, &obs, &cam);
         let limit = 5.0 * self.frames[reg[0]].h as f64 / 640.0;

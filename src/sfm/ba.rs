@@ -14,6 +14,8 @@ pub struct Pose {
 
 /// A match seen from frame `a` (3D point `xa`, in a's camera) in frame `b` (pixel + depth there).
 pub struct Obs {
+    /// Index of the match set (edge) this observation came from.
+    pub edge: usize,
     pub a: usize,
     pub b: usize,
     pub xa: V,
@@ -94,6 +96,27 @@ pub fn frame_errors(poses: &[Pose], obs: &[Obs], c: &Cam) -> Vec<f64> {
         if let Some(r) = residual(&poses[o.a], &poses[o.b], o, c) {
             sum[o.b] += r[0].hypot(r[1]);
             cnt[o.b] += 1;
+        }
+    }
+    sum.iter()
+        .zip(&cnt)
+        .map(|(s, n)| {
+            if *n == 0 {
+                f64::INFINITY
+            } else {
+                s / *n as f64
+            }
+        })
+        .collect()
+}
+
+/// Mean reprojection error of every edge (both directions); INFINITY for an edge without observations.
+pub fn edge_errors(poses: &[Pose], obs: &[Obs], c: &Cam, edges: usize) -> Vec<f64> {
+    let (mut sum, mut cnt) = (vec![0.0; edges], vec![0usize; edges]);
+    for o in obs {
+        if let Some(r) = residual(&poses[o.a], &poses[o.b], o, c) {
+            sum[o.edge] += r[0].hypot(r[1]);
+            cnt[o.edge] += 1;
         }
     }
     sum.iter()
