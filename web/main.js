@@ -19,7 +19,7 @@ const canvas = $('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
 if (!gl) { $('status').textContent = 'WebGL2 not available'; throw new Error('no webgl2'); }
 const renderer = new SplatRenderer(gl);
-renderer.planes = new MeshRenderer(gl, 64);   // textured flat surfaces
+renderer.planes = new MeshRenderer(gl, 1024);   // textured flat surfaces
 const drone = new DroneCam();
 drone.attach(canvas);
 drone.attach($('overlay'));
