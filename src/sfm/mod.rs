@@ -71,9 +71,9 @@ impl Frame {
 }
 
 /// A placed frame whose own matches still disagree by more than this (pixels at 640 px image height) after the bundle
-/// adjustment is not trusted and is left out. Real footage with monocular depth sits at 4-5 px on average, so the old 5 px dropped
-/// half of the frames that were fine (lobby clip, 100°: 23 → 42 of 89 placed); `fuse` still prefers the best-fitting frames.
-const QUARANTINE_PX: f64 = 8.0;
+/// adjustment is not trusted and is left out. 8 px placed more frames on the lobby clip but let through frames with ~5 px
+/// error (office clip: smeared scene), so the default is 5 until the owner's clip shows which is right (`p:quar` overrides).
+const QUARANTINE_PX: f64 = 5.0;
 
 /// Root of the spanning tree: the best connected frame OF THE LARGEST CONNECTED COMPONENT (most frames; ties by total inliers).
 /// Only one component is placed, so picking the frame with the highest inlier degree overall let a tight pocket of mutually
