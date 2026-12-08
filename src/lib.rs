@@ -25,6 +25,8 @@ pub struct Engine {
     up: [f64; 3],
     /// Whether two walls meet at a corner (see `flatten::corners_clear`).
     corner: bool,
+    /// Real camera frames for texturing the planes (see `add_view`).
+    views: Vec<splat::View>,
 }
 
 #[wasm_bindgen]
@@ -38,6 +40,7 @@ impl Engine {
             planes: vec![],
             up: [0.0, 1.0, 0.0],
             corner: false,
+            views: vec![],
         }
     }
 
@@ -148,6 +151,9 @@ impl Engine {
         }
         let sp = splat::planar_splats(&self.map.pos, &nrm, &self.map.col, &planes, cell);
         self.tex = splat::plane_textures(&sp, &planes, cell);
+        for t in &mut self.tex {
+            splat::texture_from_views(t, cell, &self.views);
+        }
         self.rest = sp.rest;
         self.tex.len() as u32
     }
@@ -189,6 +195,38 @@ impl Engine {
             s.snapped as u32,
             s.points as u32,
         ]
+    }
+    /// Forget the camera frames kept for texturing.
+    pub fn clear_views(&mut self) {
+        self.views.clear();
+    }
+    /// Keep one real camera frame (colour `rgba` w×h, its metric `depth` dw×dh in scene scale, projection and pose) so that
+    /// `plane_textures` can paint the flat surfaces with real pixels instead of the fused surfel colours.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_view(
+        &mut self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        depth: &[f32],
+        dw: u32,
+        dh: u32,
+        proj: &[f32],
+        pose: &[f32],
+    ) {
+        if rgba.len() != (w * h * 4) as usize || depth.len() != (dw * dh) as usize {
+            return;
+        }
+        self.views.push(splat::View {
+            rgba: rgba.to_vec(),
+            w: w as usize,
+            h: h as usize,
+            depth: depth.to_vec(),
+            dw: dw as usize,
+            dh: dh as usize,
+            intr: math::Intr::from_proj(&math::to_m4(proj)),
+            cam_to_world: math::to_m4(pose),
+        });
     }
     /// Gravity as the flattened surfaces see it (3 floats), empty if there is no level surface yet.
     pub fn refined_up(&self) -> Vec<f32> {

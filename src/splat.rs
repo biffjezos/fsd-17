@@ -1,6 +1,7 @@
 //! Surface normals for the surfel map, so each surfel can be drawn as a flat
 //! 3D Gaussian (a thin ellipse lying in the surface) instead of a round dot.
 
+use crate::math::{xform_point, Intr, M4};
 use std::collections::HashMap;
 
 /// Unit normal per point (3 floats each) from a local plane fit over nearby points.
@@ -578,6 +579,150 @@ pub fn plane_textures(sp: &Splatted, planes: &[Plane], cell: f32) -> Vec<PlaneTe
     out
 }
 
+/// One real camera frame kept for texturing: colour image, its (metric, scene-scaled) depth, projection and pose.
+pub struct View {
+    pub rgba: Vec<u8>,
+    pub w: usize,
+    pub h: usize,
+    pub depth: Vec<f32>,
+    pub dw: usize,
+    pub dh: usize,
+    pub intr: Intr,
+    pub cam_to_world: M4,
+}
+
+/// Texel size (metres) of a texture built from real frames.
+const REAL_TEXEL: f32 = 0.015;
+
+/// Rebuild a plane texture from the real camera frames: every texel looks at the frames that see its spot on the
+/// plane (not hidden by something in front, judged by the frame's depth) and takes the colour from the ones that
+/// look at it most squarely and from closest, blended. The coarse texture stays as the fallback where no frame
+/// sees a texel, and the remaining holes are guessed from their edges as before.
+pub fn texture_from_views(tex: &mut PlaneTex, cell: f32, views: &[View]) {
+    if views.is_empty() {
+        return;
+    }
+    let f = ((cell / REAL_TEXEL).round() as usize).clamp(1, 6);
+    let f = f.min(2048 / tex.w.max(tex.h).max(1)).max(1);
+    if f == 1 {
+        return;
+    }
+    let (w, h) = (tex.w * f, tex.h * f);
+    let c = &tex.corners;
+    let e1 = [c[3] - c[0], c[4] - c[1], c[5] - c[2]];
+    let e2 = [c[9] - c[0], c[10] - c[1], c[11] - c[2]];
+    let n = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if nl < 1e-9 {
+        return;
+    }
+    let n = [n[0] / nl, n[1] / nl, n[2] / nl];
+    let inv: Vec<M4> = views
+        .iter()
+        .map(|v| rigid_inverse(&v.cam_to_world))
+        .collect();
+    let mut out = vec![0u8; w * h * 4];
+    let mut cand: Vec<(f32, [f32; 3])> = Vec::with_capacity(views.len());
+    for y in 0..h {
+        let fy = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / w as f32;
+            let p = [
+                c[0] + e1[0] * fx + e2[0] * fy,
+                c[1] + e1[1] * fx + e2[1] * fy,
+                c[2] + e1[2] * fx + e2[2] * fy,
+            ];
+            cand.clear();
+            for (v, m) in views.iter().zip(&inv) {
+                let pc = xform_point(m, p);
+                let Some((u, vv, d)) = v.intr.project(pc) else {
+                    continue;
+                };
+                if !(0.02..0.98).contains(&u) || !(0.02..0.98).contains(&vv) {
+                    continue;
+                }
+                // is the surface at this pixel the plane (and not something standing in front of it)?
+                let (dx, dy) = (
+                    ((u * v.dw as f32) as usize).min(v.dw - 1),
+                    ((vv * v.dh as f32) as usize).min(v.dh - 1),
+                );
+                let dm = v.depth[dy * v.dw + dx];
+                if dm <= 0.0 || (dm - d).abs() > 0.12 + 0.06 * d {
+                    continue;
+                }
+                // how squarely the frame looks at the plane
+                let cam = [
+                    v.cam_to_world[12] - p[0],
+                    v.cam_to_world[13] - p[1],
+                    v.cam_to_world[14] - p[2],
+                ];
+                let cl = (cam[0] * cam[0] + cam[1] * cam[1] + cam[2] * cam[2])
+                    .sqrt()
+                    .max(1e-6);
+                let cosv = ((cam[0] * n[0] + cam[1] * n[1] + cam[2] * n[2]) / cl).abs();
+                if cosv < 0.25 {
+                    continue;
+                }
+                // bilinear colour
+                let (px, py) = (
+                    (u * v.w as f32 - 0.5).clamp(0.0, v.w as f32 - 1.001),
+                    (vv * v.h as f32 - 0.5).clamp(0.0, v.h as f32 - 1.001),
+                );
+                let (x0, y0) = (px as usize, py as usize);
+                let (tx, ty) = (px - x0 as f32, py - y0 as f32);
+                let mut col = [0f32; 3];
+                for (k, cv) in col.iter_mut().enumerate() {
+                    let g = |xx: usize, yy: usize| v.rgba[(yy * v.w + xx) * 4 + k] as f32;
+                    *cv = (g(x0, y0) * (1.0 - tx) + g(x0 + 1, y0) * tx) * (1.0 - ty)
+                        + (g(x0, y0 + 1) * (1.0 - tx) + g(x0 + 1, y0 + 1) * tx) * ty;
+                }
+                cand.push((cosv * cosv / d.max(0.3), col));
+            }
+            let o = (y * w + x) * 4;
+            if let Some(best) = cand.iter().map(|c| c.0).max_by(|a, b| a.total_cmp(b)) {
+                let (mut acc, mut ws) = ([0f32; 3], 0f32);
+                for (sc, col) in cand.iter().filter(|c| c.0 >= 0.6 * best) {
+                    for k in 0..3 {
+                        acc[k] += col[k] * sc;
+                    }
+                    ws += sc;
+                }
+                for k in 0..3 {
+                    out[o + k] = (acc[k] / ws).round() as u8;
+                }
+                out[o + 3] = 255;
+            } else {
+                // no frame sees it: the coarse texel (if it had data) is the fallback
+                let (cx, cy) = (x / f, y / f);
+                let co = (cy * tex.w + cx) * 4;
+                out[o..o + 4].copy_from_slice(&tex.rgba[co..co + 4]);
+            }
+        }
+    }
+    tex.w = w;
+    tex.h = h;
+    tex.rgba = out;
+}
+
+/// Inverse of a rigid transform (rotation + translation).
+fn rigid_inverse(m: &M4) -> M4 {
+    let mut o = [0f32; 16];
+    for r in 0..3 {
+        for c in 0..3 {
+            o[4 * c + r] = m[4 * r + c];
+        }
+    }
+    for r in 0..3 {
+        o[12 + r] = -(o[r] * m[12] + o[4 + r] * m[13] + o[8 + r] * m[14]);
+    }
+    o[15] = 1.0;
+    o
+}
+
 /// Two unit axes lying in the plane.
 fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
     let a = if pl.n[0].abs() < 0.9 {
@@ -603,6 +748,47 @@ fn plane_basis(pl: &Plane) -> ([f32; 3], [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plane_is_painted_from_the_frame_that_sees_it_unless_something_stands_in_front() {
+        use crate::math::perspective;
+        let (iw, ih) = (64usize, 48usize);
+        let proj = perspective(1.0, iw as f32 / ih as f32, 0.05, 100.0);
+        let id: M4 = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let mk = |depth: f32| View {
+            rgba: [10u8, 200, 30, 255].repeat(iw * ih),
+            w: iw,
+            h: ih,
+            depth: vec![depth; iw * ih],
+            dw: iw,
+            dh: ih,
+            intr: Intr::from_proj(&proj),
+            cam_to_world: id,
+        };
+        // a 0.5 x 0.5 m patch of the wall z = -3, in front of the camera
+        let corners = [
+            -0.25, -0.25, -3.0, 0.25, -0.25, -3.0, 0.25, 0.25, -3.0, -0.25, 0.25, -3.0,
+        ];
+        let blank = || PlaneTex {
+            corners,
+            w: 10,
+            h: 10,
+            rgba: vec![0u8; 10 * 10 * 4],
+        };
+        let mut seen = blank();
+        texture_from_views(&mut seen, 0.05, &[mk(3.0)]);
+        assert!(seen.w > 10, "the texture got finer");
+        let o = (seen.h / 2 * seen.w + seen.w / 2) * 4;
+        assert_eq!(&seen.rgba[o..o + 4], &[10, 200, 30, 255]);
+        let mut hidden = blank();
+        texture_from_views(&mut hidden, 0.05, &[mk(1.0)]);
+        assert!(
+            hidden.rgba.chunks(4).all(|p| p[3] == 0),
+            "something in front: the frame must not paint the wall"
+        );
+    }
 
     #[test]
     fn holes_in_a_flat_surface_are_filled_near_seen_texels_only() {

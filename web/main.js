@@ -578,7 +578,7 @@ async function liveWorker(token) {
       const { big, small } = await decodeQueued(item);
       const d = await perceive(small);
       if (token !== live.token) break;
-      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null };
+      const k = { rgba: small.rgba, w: small.w, h: small.h, labels: d.labels, dw: d.dw, dh: d.dh, depth: d.depth, gyro: sensor.ok ? item.pose : null, big: { rgba: big.rgba, w: big.w, h: big.h } };
       live.rec ??= new Reconstruction(vfov(k.w, k.h));
       live.rec.add_frame(big.rgba, big.w, big.h, d.depth, d.dw, d.dh);
       live.kfs.push(k);
@@ -709,7 +709,7 @@ async function runFootageInner(token) {
     d.w = d.dw; d.h = d.dh;
     rec ??= new Reconstruction(vfov(fr.w, fr.h));
     rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
-    kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h });
+    kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h, big: { rgba: big.rgba, w: big.w, h: big.h } });
     $('status').textContent = `Reading the video: depth for frame ${i + 1}/${n}`;
     await tick();
     // the scene grows while the video is read: solve and show after 5 frames, then every 8
@@ -748,6 +748,23 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
   return placed.length;
 }
 
+/** Keep a spread of the real frames inside the engine so the flat surfaces are painted with real pixels (see `texture_from_views`). */
+function textureViews(kfs, placed) {
+  engine.clear_views();
+  const cand = placed.filter((f) => kfs[f.i].big);
+  const take = Math.min(cand.length, +(params.get('texViews') || 36));
+  if (!take || params.get('realtex') === '0') return;
+  const t0 = performance.now();
+  for (let t = 0; t < take; t++) {
+    const f = cand[Math.floor(t * cand.length / take)], k = kfs[f.i], p = Float32Array.from(f.pose);
+    let depth = k.depth.map((v) => v * f.scale);
+    if (k.labels) depth = engine.refine_depth(depth, k.labels, k.dw, k.dh, perspective(vfov(k.w, k.h), k.w / k.h, 0.05, 100), p);
+    engine.add_view(k.big.rgba, k.big.w, k.big.h, depth, k.dw, k.dh, perspective(vfov(k.big.w, k.big.h), k.big.w / k.big.h, 0.05, 100), p);
+  }
+  planeN = -1; state.dirty = true;
+  console.log(`texture views: ${take} frames in ${(performance.now() - t0).toFixed(0)} ms`);
+}
+
 /**
  * Fuse solved keyframes into one scene. Of every `step` placed frames only the best-fitting one (lowest
  * reprojection error) is used: fewer, reliable frames stack up less, and a bad stretch gets its neighbour.
@@ -755,6 +772,7 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
 async function fuseScene(kfs, placed, o, alive) {
   const tick = yieldNow;
   const step = o.step ?? +(params.get('every') || 3);
+  engine.clear_views();   // the old frames belong to the old scene
   engine.set_param('prune', 0);
   engine.set_param('assoc', o.assoc ?? +(params.get('assoc') || 0.08));
   engine.set_param('layer', o.layer ?? +(params.get('layer') || 0.35));
@@ -806,6 +824,7 @@ async function fuseScene(kfs, placed, o, alive) {
     }
   }
   } finally { state.hold = false; state.dirty = true; }
+  if (alive()) textureViews(kfs, placed);
 }
 
 

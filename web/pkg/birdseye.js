@@ -10,6 +10,42 @@ export class Engine {
         wasm.__wbg_engine_free(ptr, 0);
     }
     /**
+     * Keep one real camera frame (colour `rgba` w×h, its metric `depth` dw×dh in scene scale, projection and pose) so that
+     * `plane_textures` can paint the flat surfaces with real pixels instead of the fused surfel colours.
+     * @param {Uint8Array | number[]} rgba
+     * @param {number} w
+     * @param {number} h
+     * @param {Float32Array | number[]} depth
+     * @param {number} dw
+     * @param {number} dh
+     * @param {Float32Array | number[]} proj
+     * @param {Float32Array | number[]} pose
+     */
+    add_view(rgba, w, h, depth, dw, dh, proj, pose) {
+        const val5 = +w;
+        const val6 = +h;
+        const val7 = +dw;
+        const val8 = +dh;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(depth, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF32ToWasm0(proj, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArrayF32ToWasm0(pose, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.engine_add_view(this.__wbg_ptr, ptr0, len0, val5, val6, ptr1, len1, val7, val8, ptr2, len2, ptr3, len3);
+    }
+    /**
      * Semantic class of each surfel (255 = unknown).
      * @returns {Uint8Array}
      */
@@ -21,6 +57,12 @@ export class Engine {
     }
     clear() {
         wasm.engine_clear(this.__wbg_ptr);
+    }
+    /**
+     * Forget the camera frames kept for texturing.
+     */
+    clear_views() {
+        wasm.engine_clear_views(this.__wbg_ptr);
     }
     /**
      * Pointer to count×[r, g, b, a] u8 in WASM memory.
