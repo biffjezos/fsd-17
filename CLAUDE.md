@@ -72,6 +72,13 @@ Read from the on-page report he pasted (old report format):
   depth based visual odometry) with the absolute orientation as a slow, noisy reference. `Sfm::gyro_edge` ideas from the legacy app do not apply here. Unknown: whether other phones he may use have a gyro
   (ask for the model, or compare with a second phone). Log field `src` (new) says which listener produced an orientation record.
 
+- Recording 4 (31 s, outdoors, build 4234c82, model **25028RN03L** per Biff; I could not confirm its sensor list online): still no gyro (1864 null), accelerometer 60 Hz, no stalls.
+  **GPS works outdoors: 19 fixes, accuracy median 2.2 m, speed given in 18 of 19 (median 0.36 m/s), but gaps up to 7.7 s between fixes (0.6 fixes/s).**
+  **Camera delivered only 14.7 fps (median gap 66.7 ms) at 720x1280 outdoors, versus 24.5 fps indoors earlier**: cause unknown (CPU/encoder load on a budget phone? Chrome limiting?); the new Camera button (480p/720p/1080p) is for finding out.
+  `deviceorientation` and `deviceorientationabsolute` delivered identical data (the plain one reports absolute=true), so the recorder now drops the duplicate (`abs_seen`).
+  The report's earlier pan/roll numbers were Euler-angle artefacts (upright phone: alpha and gamma trade places, peaks of 962 deg/s); `segment` now uses the rotation matrix (camera bearing, elevation, horizon roll, geodesic rate).
+  The UA string says "Android 10; K" for every Chrome (frozen User-Agent), so it says nothing about the real Android version or model.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.
