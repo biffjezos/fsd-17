@@ -308,6 +308,8 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
             recorder: Some(recorder.clone()),
             stream: Some(stream.clone()),
             keep: std::mem::take(&mut s.keep),
+            // must survive the reset: an older frame loop compares against it to stop itself
+            frame_gen: s.frame_gen,
             ..Rec::default()
         };
         let scr = win().screen()?;
