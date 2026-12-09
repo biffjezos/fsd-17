@@ -142,6 +142,15 @@ Agreement between two input sizes is NOT a proxy for accuracy (512x896 agreed on
 Cost in the sandbox (4 cores, wasm single thread, CPU): Phone about 0.7 s per frame, Standard about 3.6 s; WebGPU on SwiftShader (software) Phone 6.4 s warm. Native burn `flex` 256x512 324 ms vs onnxruntime 51 ms (multi-threaded). wasm grew only 0.5 MB for the four nets.
 NOT verified: speed and memory on the phone (T7), segmentation on bike footage (no labels), the legacy/Grok frames only show plausible output.
 
+### Phone measurement and depth accuracy (9 Dec 2026)
+Segmentation on Biff's phone (screenshot, Phone tier 192x384, CPU, warm run): **2900 ms per frame** (sandbox 0.7 s, so the phone is about 4x slower; Standard tier would be about 14 s). A canyon trail was labelled sidewalk (Cityscapes is a city dataset: domain shift), trees and sky were right.
+Depth against REAL laser ground truth (DIODE outdoor, 23 frames from three shards of HF `rasul062/diode-wds`, kept in the scratchpad only, research licence, never commit; pixels with mask and 1 < GT < 80 m):
+outdoor 196: AbsRel 1.01, delta1 0.15, median-scaled AbsRel 0.52, affine-aligned AbsRel 0.42, Spearman 0.66, median pred/GT 1.57 (the net never predicts below about 6 m);
+outdoor 266: AbsRel 0.96, delta1 0.16, median-scaled 0.46, affine-aligned 0.43, Spearman 0.79, fitted slope 0.99 (scale calibrated). Centre crop vs squash made little difference.
+**Do not call the 196 px outdoor depth trustworthy**: near range is overshot and the ordering is only moderately right. 266 is better in structure, about 2x the cost. No smaller outdoor net exists.
+The 196 and 266 ONNX exports have the SAME weights (264 of 292 tensors identical, the other 28 are biases that differ by fp16 rounding, 1e-5); only the resolution-dependent graph constants and positional embedding differ.
+My attempt to rebuild other sizes by grafting weights onto another graph did NOT reproduce the real 266 net (max diff 4.5 m): the mechanism is unproven, so no grafted net is used. Open decision: second depth tier (266) costs another 97 MB download unless the burnpack data can be shared like the segmentation nets.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.

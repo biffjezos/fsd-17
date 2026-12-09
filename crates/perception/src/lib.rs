@@ -305,10 +305,13 @@ async fn load_picture(
         }
     };
     let (l, t, pw, ph) = bars.picture();
-    let data = ctx
-        .get_image_data(l as f64, t as f64, pw as f64, ph as f64)?
-        .data()
-        .0;
+    let img_data = ctx.get_image_data(l as f64, t as f64, pw as f64, ph as f64)?;
+    let data = img_data.data().0;
+    if (pw as u32, ph as u32) != (dw, dh) {
+        // show what the network sees: the picture without the bars
+        let (_c, shown) = canvas("pc-in", pw as u32, ph as u32)?;
+        shown.put_image_data(&img_data, 0.0, 0.0)?;
+    }
     let note = if (pw as u32, ph as u32) == (dw, dh) {
         format!("picture {pw}x{ph}, no black bars found")
     } else {
