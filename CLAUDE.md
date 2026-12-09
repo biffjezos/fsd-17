@@ -106,6 +106,7 @@ Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at bui
 - Verified (headless Chromium, sandbox 4 cores, no GPU): loads in about 1 s locally; one 196x196 frame about 2 s on CPU (single thread); WebGPU (SwiftShader software) about 30 s per frame and the SAME depth statistics as the CPU. Against onnxruntime on the same input: nearest 6.31 vs 6.22 m, median 7.67 vs 7.57, p98 10.00 vs 9.88, farthest 15.19 vs 15.06 (about 1.4 % apart, the input resize differs slightly; the spike showed 2e-5 for identical input).
 - NOT verified: speed on a real GPU, anything on the phone (test T6 in TESTS.md), memory use on the phone (about 100 MB of weights plus the unpacked copy), metric accuracy of the outdoor model on bike footage.
 - The page does not crop black bars: feed pictures without them (a pillarboxed frame reads as very near).
+- Deployed and checked 9 Dec 2026 (commit 29399a3): the live page serves the wasm (25 MB) and the weights (56.5 MB gz); `BASE=https://biffjezos.github.io/fsd-17/web/ node tools/test_perception.mjs <picture> cpu` gave the same depth numbers as the local run (nearest 6.31, median 7.67). A colon in a workflow step name once made `pages.yml` invalid YAML (no jobs, silent failure): check `yaml.safe_load` before pushing.
 - Not done yet: segmentation (SegFormer int8 import untried), live camera input, multi-threaded CPU, `wasm-opt`.
 
 ## Build and environment quirks

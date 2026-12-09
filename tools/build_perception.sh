@@ -3,6 +3,9 @@
 # Needs tools/prepare_models.sh to have run, the wasm32 target, and a wasm-bindgen CLI matching crates/perception/Cargo.lock.
 set -euo pipefail
 cd "$(dirname "$0")/../crates/perception"
+FSD_COMMIT="$(git rev-parse --short=7 HEAD)"
+[ -n "$(git status --porcelain --untracked-files=no)" ] && FSD_COMMIT="$FSD_COMMIT+dirty"
+export FSD_COMMIT
 cargo build --release --target wasm32-unknown-unknown
 OUT=../../web/pkg-perception
 mkdir -p "$OUT"
