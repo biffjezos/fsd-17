@@ -10,6 +10,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+mod seg;
+
 mod net {
     include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_196.rs"));
 }
@@ -101,12 +103,16 @@ pub fn main() {
             WEBGPU.with(|c| c.set(!c.get()));
             // a model loaded for the other backend is dropped
             LOADED.with(|l| *l.borrow_mut() = None);
+            seg::reset();
             show_backend();
             out("Backend changed. Press Load network (the weights are downloaded again only if the browser did not keep them).");
         }),
     );
     on("pc-load", Box::new(|| spawn(load())));
     on("pc-run", Box::new(|| spawn(run())));
+    on("pc-segsize", Box::new(seg::next_tier));
+    on("pc-seg", Box::new(|| spawn(seg::run())));
+    seg::show_tier();
     show_backend();
     let gpu = get(&win().navigator().into(), "gpu");
     out(&format!(
@@ -244,7 +250,10 @@ fn canvas(
 /// The picture to analyse: an image file, or the middle frame of a video file, as RGBA at its own size.
 /// Black bars that are part of the file (letterbox / pillarbox) are cut off: they are not part of the scene, and a
 /// network that sees them reads the picture as nearer. Returns width, height, pixels and a note about the cut.
-async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>, String), JsValue> {
+async fn load_picture(
+    file: &web_sys::File,
+    max_w: f64,
+) -> Result<(usize, usize, Vec<u8>, String), JsValue> {
     let is_video = file.type_().starts_with("video");
     let url = web_sys::Url::create_object_url_with_blob(file)?;
     let mut bars: Option<Bars> = None;
@@ -262,7 +271,7 @@ async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>, St
         }
         let (w, h) = (v.video_width(), v.video_height());
         // bars are looked for in five frames spread over the clip (a dark scene alone must not look like a bar)
-        let (dw, dh) = shown_size(w, h);
+        let (dw, dh) = shown_size(w, h, max_w);
         let (_c, ctx) = canvas("pc-in", dw, dh)?;
         let mut b = Bars::new(dw as usize, dh as usize);
         for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
@@ -283,7 +292,7 @@ async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>, St
         }
         (img.into(), w, h)
     };
-    let (dw, dh) = shown_size(w, h);
+    let (dw, dh) = shown_size(w, h, max_w);
     let (_c, ctx) = canvas("pc-in", dw, dh)?;
     draw(&ctx, &src, dw, dh)?;
     web_sys::Url::revoke_object_url(&url).ok();
@@ -313,8 +322,8 @@ async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>, St
 }
 
 /// The picture is kept on screen at a sensible size.
-fn shown_size(w: u32, h: u32) -> (u32, u32) {
-    let scale = (640.0 / w as f64).min(1.0);
+fn shown_size(w: u32, h: u32, max_w: f64) -> (u32, u32) {
+    let scale = (max_w / w as f64).min(1.0);
     (
         ((w as f64 * scale) as u32).max(1),
         ((h as f64 * scale) as u32).max(1),
@@ -377,7 +386,7 @@ async fn run() -> Result<(), JsValue> {
         return Err("Press Load network first.".into());
     }
     out("Reading the picture…");
-    let (w, h, rgba, cut_note) = load_picture(&file).await?;
+    let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
     let mut log = format!("{cut_note}\n");
     let input = preprocess(w, h, &rgba);
     let mut depth: Vec<f32> = vec![];

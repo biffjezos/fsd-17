@@ -129,7 +129,18 @@ Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at bui
 - Network input is made by `birdseye_core::resize::rgba_to_planar_area` (area average). The first version (bilinear without averaging) made the depth depend on the working resolution: the same frame auto-cropped vs cropped by hand at full resolution differed 5 % in median depth (7.15 vs 7.52 m); with area averaging 0.6 % (6.73 vs 6.69 m). Held-out check: `f10.png` (with bars) vs `f10_hand.png` (hand crop), `tools/test_perception.mjs`.
 - The depth values are only good to a few percent against themselves; the absolute accuracy outdoors is not measured.
 - Deployed and checked 9 Dec 2026 (commit 29399a3): the live page serves the wasm (25 MB) and the weights (56.5 MB gz); `BASE=https://biffjezos.github.io/fsd-17/web/ node tools/test_perception.mjs <picture> cpu` gave the same depth numbers as the local run (nearest 6.31, median 7.67). A colon in a workflow step name once made `pages.yml` invalid YAML (no jobs, silent failure): check `yaml.safe_load` before pushing.
-- Not done yet: segmentation (SegFormer int8 import untried), live camera input, multi-threaded CPU, `wasm-opt`.
+- Not done yet: live camera input, multi-threaded CPU, `wasm-opt`.
+
+### Segmentation (9 Dec 2026, `crates/perception/src/seg.rs`, plan step 2)
+SegFormer-B0 fine-tuned on Cityscapes (19 street classes), Xenova's fp32 ONNX export (pinned revision 64e537c, sha256 checked in `tools/prepare_models.sh`), imported by `burn-onnx` (the legacy int8 `segformer_b0_ade_q.onnx` was not tried: float export imports cleanly). Fixed-shape copies by `tools/make_seg_models.py`.
+Four generated networks share one set of weights (`pkg-perception/seg_cityscapes_b0.bpk.gz`, 13.8 MB; the four .bpk files differ only in the 26 KB header, `build_perception.sh` checks the data): Phone 192x384 and Standard 384x768 (height x width), each also turned around for portrait pictures. UI: button "Segmentation size" cycles the tier, "Run segmentation" runs on the picked picture, overlay in the page.
+Import check (held-out): on the same pictures the page (CPU and WebGPU) gives the same class shares as onnxruntime for all four nets; spike at 256x512: max logit difference 3e-5, argmax agreement 100 %.
+**Accuracy vs input size, measured on 42 REAL labelled Cityscapes validation frames** (HF `Chris1/cityscapes`, shard validation-00000, kept in the scratchpad only: research-only licence, never commit it; labelIds mapped to the 19 trainIds; `miou.py` is not kept, rewrite from this description), landscape 2:1 frames, onnxruntime:
+128x256 mIoU 0.351 (road 0.90) | 192x384 0.454 (road 0.94) | 256x512 0.522 | 384x768 0.603 (road 0.96, person 0.68, bicycle 0.56) | 512x1024 0.681 (road 0.97). Published full-size value for this model is about 0.72, so the pipeline is sound. Road is good at every size; people and bicycles are what small sizes lose.
+Tall 1:2 crops (centre 512x1024 of the same frames), so portrait inputs: 256x128 pixel acc 0.90 / mIoU 0.33, 384x192 0.925 / 0.42, 512x256 0.937 / 0.47, 768x384 0.949 / 0.56 (fewer classes per crop lowers mIoU).
+Agreement between two input sizes is NOT a proxy for accuracy (512x896 agreed only 61 % with 768x1344 on the Grok frames): object size in pixels changes what the net sees. Always measure against labels.
+Cost in the sandbox (4 cores, wasm single thread, CPU): Phone about 0.7 s per frame, Standard about 3.6 s; WebGPU on SwiftShader (software) Phone 6.4 s warm. Native burn `flex` 256x512 324 ms vs onnxruntime 51 ms (multi-threaded). wasm grew only 0.5 MB for the four nets.
+NOT verified: speed and memory on the phone (T7), segmentation on bike footage (no labels), the legacy/Grok frames only show plausible output.
 
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).

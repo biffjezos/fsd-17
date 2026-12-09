@@ -24,7 +24,7 @@
 </head>
 <body>
 <main>
-  <h1>Full Space Drama 17 (FSD 17) · perception: the depth network in Rust, on the CPU or WebGPU</h1>
+  <h1>Full Space Drama 17 (FSD 17) · perception: depth and segmentation networks in Rust, on the CPU or WebGPU</h1>
   <div><a class="nav" href="./">Recorder</a> · <a class="nav" href="replay.html">Replay</a></div>
   <div class="row"><button id="pc-backend" class="plain">Backend</button><button id="pc-load">Load network</button></div>
   <label class="pick">Image or video
@@ -32,6 +32,10 @@
   </label>
   <div class="row"><button id="pc-run">Run</button></div>
   <pre id="pc-out">Loading…</pre>
+  <h1>Segmentation (street classes)</h1>
+  <div class="row"><button id="pc-segsize" class="plain">Segmentation size</button><button id="pc-seg">Run segmentation</button></div>
+  <pre id="pc-segout">Pick an image or a video above, then press Run segmentation (it downloads the 14 MB network the first time).</pre>
+  <canvas id="pc-segview" width="16" height="9"></canvas>
   <canvas id="pc-in" width="16" height="9"></canvas>
   <canvas id="pc-depth" width="196" height="196"></canvas>
   <video id="pc-video" muted playsinline preload="auto"></video>

@@ -10,7 +10,13 @@ cargo build --release --target wasm32-unknown-unknown
 OUT=../../web/pkg-perception
 mkdir -p "$OUT"
 "${WASM_BINDGEN:-wasm-bindgen}" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/birdseye_perception.wasm" --target web --out-dir "$OUT" --no-typescript
-BPK=$(find "${CARGO_TARGET_DIR:-target}" -name metric_outdoor_196.bpk | head -1)
-if [ -z "$BPK" ]; then echo "weights file metric_outdoor_196.bpk not found; files named metric_outdoor_196.* :"; find . "${CARGO_TARGET_DIR:-target}" -name 'metric_outdoor_196*' -ls; exit 2; fi
+REL="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
+BPK=$(find "$REL" -name metric_outdoor_196.bpk | head -1)
+if [ -z "$BPK" ]; then echo "weights file metric_outdoor_196.bpk not found; files named metric_outdoor_196.* :"; find . "$REL" -name 'metric_outdoor_196*' -ls; exit 2; fi
 gzip -9 -c "$BPK" > "$OUT/depth_outdoor_196.bpk.gz"
+# the four segmentation networks share one set of weights: ship one file. They differ only in the header (per-tensor ids,
+# the first 26 KB); the tensor data after it must be identical, or the build fails
+SEG=$(find "$REL" -name seg_cs_192x384.bpk | head -1)
+for n in 384x192 384x768 768x384; do cmp -i 32768 "$SEG" "$(dirname "$SEG")/seg_cs_$n.bpk" || { echo "segmentation weights differ between sizes ($n)"; exit 3; }; done
+gzip -9 -c "$SEG" > "$OUT/seg_cityscapes_b0.bpk.gz"
 ls -la "$OUT"

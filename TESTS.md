@@ -58,3 +58,13 @@ Why: the depth network is the first learned part of the pipeline. I need to know
 2. With "Backend: CPU": press Load network, wait for "Network loaded", pick any photo or a video from the phone, press Run. Note the four run times.
 3. Press the Backend button once (it changes to WebGPU), press Load network again, press Run again. Note the four run times, or the error.
 Send: the page text after step 2 and after step 3 (copy it), the phone model is already known.
+
+## [ ] T7 · Segmentation on your phone (any time, indoors is fine, 5 minutes)
+When: any time, after the next deploy (the build id bottom-right must be newer than 1a90f5b).
+Why: the depth network took about 2 s per picture in my sandbox; segmentation should take about 0.7 s at the Phone size and about 3.6 s at the Standard size. Your phone is the target, so I need its real time and whether the Standard size runs out of memory.
+1. Open the Perception page (the Perception link at the top of the Recorder). Press Backend once if you want to try WebGPU (CPU is the default).
+2. Pick a picture or video (a street, a room, or a video you recorded). Press "Run segmentation". The first press downloads 14 MB.
+3. Note "warm run" (ms), and whether the coloured overlay looks plausible (road purple, sky blue, building grey, vegetation green).
+4. Press "Segmentation size" to switch to Standard, press Run segmentation again, note the warm run. Do the same with Backend set to WebGPU if the page says WebGPU is available.
+5. Do the same with a portrait picture or video (a portrait recording) and a landscape one.
+Send: the text under "Run segmentation" for each of those runs (or just the lines "warm run" and "classes over 0.5 %"), and whether the page ever stopped, reloaded or showed "Failed".
