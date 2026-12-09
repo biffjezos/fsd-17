@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>Full Space Drama 17 (FSD 17) · tests to do</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; box-sizing: border-box; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+  .card { background: #151a22; border-radius: 10px; padding: 4px 14px 10px; }
+  .card.done { opacity: .5; }
+  .card h2 { font-size: 17px; margin: 10px 0 6px; }
+  .card input[type=checkbox] { width: 22px; height: 22px; vertical-align: -4px; }
+  .card p { margin: 6px 0; }
+  .card ol { margin: 6px 0; padding-left: 22px; }
+  .card li { margin: 4px 0; }
+  a.nav { color: #8fb4ff; }
+  #tl-count { color: #98a2b3; }
+  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Full Space Drama 17 (FSD 17) · tests to do</h1>
+  <a class="nav" href="./">← Recorder</a> <a class="nav" href="replay.html">Replay →</a>
+  <div id="tl-count"></div>
+  <div id="tl-list"></div>
+</main>
+<div id="build"></div>
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which builds the list above.
+  import init from './pkg/birdseye_recorder.js';
+  init();
+</script>
+</body>
+</html>

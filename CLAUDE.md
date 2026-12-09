@@ -117,6 +117,10 @@ Limits: forward walking/riding makes near objects move too (the similarity fit t
   no PRs to `dev` for small tweaks, refactors or unverified fixes. Biff cannot run a CLI or test on his phone except through the deployed page, so a testable UI is the exception he asked for.
 - The legacy photogrammetry app (and its long list of tuning notes, Dec 2026) still lives in the history of `origin/dev` before the restart and under the tag `legacy-v1`; it was deleted on purpose.
 
+## Tests for Biff (standing rule, 9 Dec 2026)
+- Biff cannot always test (night, cold). **Everything that needs his phone goes into `TESTS.md`** (id, when, why, steps, what to send); the app shows it on `web/tests.html` with tick-boxes (`crates/recorder/src/tests_page.rs` renders the file, so the list and the page cannot drift).
+  Add a test there whenever a new feature needs real-phone data, and keep building meanwhile: nothing waits on the list.
+
 ## Name and branch (Biff, 9 Dec 2026)
 - The app is called **Full Space Drama 17 (FSD 17)**. "birdseye" survives only as internal crate and file names (`birdseye-core`, `birdseye_recorder.js`); renaming those is not worth the churn.
 - Work happens on `dev` (the default and deploy branch). Ignore `main`.
