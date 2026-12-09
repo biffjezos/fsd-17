@@ -1,0 +1,676 @@
+use crate::util::*;
+use birdseye_core::log::{Frame, Gps, Meta, Record, LOG_VERSION};
+use std::cell::RefCell;
+use std::rc::Rc;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{
+    Blob, BlobPropertyBag, DeviceMotionEvent, DeviceOrientationEvent, Event, EventTarget,
+    HtmlVideoElement, MediaRecorder, MediaRecorderOptions, MediaStream,
+};
+
+type Shared = Rc<RefCell<Rec>>;
+type EventFn = Closure<dyn FnMut(Event)>;
+
+/// Mime types in order of preference. mp4/H.264 is hardware encoded on most phones; webm is the fallback.
+const MIMES: [&str; 5] = [
+    "video/mp4;codecs=avc1",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+    "video/mp4",
+];
+
+struct Listener {
+    target: EventTarget,
+    name: &'static str,
+    f: EventFn,
+}
+
+#[derive(Default)]
+struct Rec {
+    running: bool,
+    starting: bool,
+    start_t: f64,
+    lines: Vec<String>,
+    n_imu: u32,
+    n_ori: u32,
+    /// Events that arrived with every value null (what Chrome sends when a sensor is missing or blocked).
+    n_empty: u32,
+    n_gps: u32,
+    n_frame: u32,
+    last_gps: Option<(f64, Option<f64>)>,
+    presented_prev: u32,
+    skipped: u32,
+    chunks: Vec<Blob>,
+    bytes: f64,
+    mime: String,
+    recorder: Option<MediaRecorder>,
+    stream: Option<MediaStream>,
+    watch: Option<JsValue>,
+    wake: Option<JsValue>,
+    listeners: Vec<Listener>,
+    // closures that must outlive their registration
+    keep: Vec<Box<dyn std::any::Any>>,
+    urls: Vec<String>,
+}
+
+impl Rec {
+    fn push(&mut self, r: Record) {
+        self.lines.push(r.to_line());
+    }
+}
+
+fn pad(n: u32) -> String {
+    format!("{n:02}")
+}
+fn stamp() -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "{}{}{}-{}{}{}",
+        d.get_full_year(),
+        pad(d.get_month() + 1),
+        pad(d.get_date()),
+        pad(d.get_hours()),
+        pad(d.get_minutes()),
+        pad(d.get_seconds())
+    )
+}
+fn set_text(id: &str, t: &str) {
+    el::<web_sys::HtmlElement>(id).set_inner_text(t);
+}
+fn xyz3(o: &JsValue) -> Option<[Option<f64>; 3]> {
+    if o.is_null() || o.is_undefined() {
+        return None;
+    }
+    let v = [num(o, "x"), num(o, "y"), num(o, "z")];
+    if v.iter().all(|x| x.is_none()) {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+pub fn mount() {
+    let rec: Shared = Rc::new(RefCell::new(Rec::default()));
+    let on = |id: &str, f: Box<dyn FnMut()>| {
+        let c = Closure::<dyn FnMut()>::new(f);
+        el::<web_sys::HtmlElement>(id).set_onclick(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    };
+    {
+        let r = rec.clone();
+        on("start", Box::new(move || start(r.clone())));
+    }
+    {
+        let r = rec.clone();
+        on("stop", Box::new(move || stop(&r)));
+    }
+    {
+        let r = rec.clone();
+        on(
+            "mark",
+            Box::new(move || {
+                let mut s = r.borrow_mut();
+                if s.running {
+                    let label = format!(
+                        "mark {}",
+                        s.lines
+                            .iter()
+                            .filter(|l| l.starts_with(r#"{"k":"mark""#))
+                            .count()
+                            + 1
+                    );
+                    s.push(Record::Mark { t: now(), label });
+                }
+            }),
+        );
+    }
+    // status line
+    let r = rec.clone();
+    let tick = Closure::<dyn FnMut()>::new(move || refresh_status(&r));
+    let _ = win()
+        .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 500);
+    tick.forget();
+    set_text(
+        "status",
+        "Ready. Mount the phone, press Start, ride, press Stop, then save both files.",
+    );
+}
+
+fn refresh_status(rec: &Shared) {
+    let s = rec.borrow();
+    if !s.running {
+        return;
+    }
+    let secs = ((now() - s.start_t) / 1000.0).max(0.001);
+    let m = secs as u32;
+    let gps = match s.last_gps {
+        Some((acc, spd)) => format!(
+            "{} fixes (±{:.0} m, {})",
+            s.n_gps,
+            acc,
+            spd.map_or("no speed".to_string(), |v| format!("{v:.1} m/s"))
+        ),
+        None => format!("{} fixes", s.n_gps),
+    };
+    let mut warn = String::new();
+    if secs > 3.0 && s.n_imu == 0 {
+        warn += &format!(
+            "\n⚠ no motion sensor data ({} empty events: sensor missing or blocked)",
+            s.n_empty
+        );
+    }
+    if secs > 3.0 && s.n_frame == 0 {
+        warn += "\n⚠ no video frames";
+    }
+    set_text(
+        "status",
+        &format!(
+            "● REC {}:{:02}\nvideo {:.1} MB · frames {} ({:.0}/s, {} skipped)\nIMU {} ({:.0}/s) · orientation {} · GPS {}{}",
+            m / 60,
+            m % 60,
+            s.bytes / 1e6,
+            s.n_frame,
+            s.n_frame as f64 / secs,
+            s.skipped,
+            s.n_imu,
+            s.n_imu as f64 / secs,
+            s.n_ori,
+            gps,
+            warn
+        ),
+    );
+}
+
+fn listen(
+    rec: &Shared,
+    target: &EventTarget,
+    name: &'static str,
+    mut f: impl FnMut(Event) + 'static,
+) {
+    let c: EventFn = Closure::new(move |e: Event| f(e));
+    let _ = target.add_event_listener_with_callback(name, c.as_ref().unchecked_ref());
+    rec.borrow_mut().listeners.push(Listener {
+        target: target.clone(),
+        name,
+        f: c,
+    });
+}
+
+fn start(rec: Shared) {
+    if rec.borrow().running || rec.borrow().starting {
+        return;
+    }
+    rec.borrow_mut().starting = true;
+    el::<web_sys::HtmlElement>("links").set_inner_html("");
+    set_text("status", "Asking for the camera…");
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = begin(&rec).await {
+            let msg = e
+                .as_string()
+                .or_else(|| num(&e, "message").map(|_| String::new()))
+                .unwrap_or_else(|| format!("{:?}", get(&e, "message")));
+            set_text("status", &format!("Could not start: {msg}"));
+            teardown(&rec);
+        }
+        rec.borrow_mut().starting = false;
+    });
+}
+
+async fn begin(rec: &Shared) -> Result<(), JsValue> {
+    let video: HtmlVideoElement = el("video");
+    // ---- camera
+    let (cam, vc) = (obj(), obj());
+    let ideal = |v: f64| {
+        let o = obj();
+        set(&o, "ideal", v);
+        o
+    };
+    set(&vc, "facingMode", {
+        let o = obj();
+        set(&o, "ideal", "environment");
+        o
+    });
+    set(&vc, "width", ideal(1280.0));
+    set(&vc, "height", ideal(720.0));
+    set(&vc, "frameRate", ideal(30.0));
+    set(&cam, "video", vc);
+    set(&cam, "audio", false);
+    let devices = win().navigator().media_devices()?;
+    let constraints: web_sys::MediaStreamConstraints = cam.unchecked_into();
+    let stream: MediaStream = wasm_bindgen_futures::JsFuture::from(
+        devices.get_user_media_with_constraints(&constraints)?,
+    )
+    .await?
+    .dyn_into()?;
+    let track: web_sys::MediaStreamTrack = stream.get_video_tracks().get(0).dyn_into()?;
+    let settings = track.get_settings();
+    video.set_src_object(Some(&stream));
+    video.set_muted(true);
+    let _ = video.set_attribute("playsinline", "");
+    let _ = wasm_bindgen_futures::JsFuture::from(video.play()?).await;
+
+    // ---- recorder
+    let mime = MIMES
+        .iter()
+        .find(|m| MediaRecorder::is_type_supported(m))
+        .copied()
+        .unwrap_or("");
+    let opts = MediaRecorderOptions::new();
+    if !mime.is_empty() {
+        opts.set_mime_type(mime);
+    }
+    opts.set_video_bits_per_second(6_000_000);
+    let recorder = MediaRecorder::new_with_media_stream_and_media_recorder_options(&stream, &opts)?;
+    {
+        let r = rec.clone();
+        let c = Closure::<dyn FnMut(web_sys::BlobEvent)>::new(move |e: web_sys::BlobEvent| {
+            if let Some(b) = e.data() {
+                let mut s = r.borrow_mut();
+                s.bytes += b.size();
+                s.chunks.push(b);
+            }
+        });
+        recorder.set_ondataavailable(Some(c.as_ref().unchecked_ref()));
+        rec.borrow_mut().keep.push(Box::new(c));
+        let r = rec.clone();
+        let c = Closure::<dyn FnMut()>::new(move || finish(&r));
+        recorder.set_onstop(Some(c.as_ref().unchecked_ref()));
+        rec.borrow_mut().keep.push(Box::new(c));
+    }
+
+    // ---- reset state, write the header
+    let t0 = now();
+    {
+        let mut s = rec.borrow_mut();
+        *s = Rec {
+            starting: true,
+            running: true,
+            start_t: t0,
+            mime: mime.to_string(),
+            recorder: Some(recorder.clone()),
+            stream: Some(stream.clone()),
+            keep: std::mem::take(&mut s.keep),
+            ..Rec::default()
+        };
+        let scr = win().screen()?;
+        let angle = scr.orientation().angle().map_or(0.0, f64::from);
+        let cam_desc = format!("facing={:?} {}", settings.get_facing_mode(), track.label());
+        s.push(Record::Meta(Meta {
+            v: LOG_VERSION,
+            ua: win().navigator().user_agent().unwrap_or_default(),
+            time_origin_ms: win().performance().map_or(0.0, |p| p.time_origin()),
+            start_t: t0,
+            screen_w: scr.width().unwrap_or(0) as f64,
+            screen_h: scr.height().unwrap_or(0) as f64,
+            screen_angle: angle,
+            video_mime: mime.to_string(),
+            video_w: settings.get_width().map(|v| v as f64),
+            video_h: settings.get_height().map(|v| v as f64),
+            video_fps: settings.get_frame_rate(),
+            camera: Some(cam_desc),
+        }));
+        if mime.is_empty() {
+            s.push(Record::Note {
+                t: t0,
+                text: "MediaRecorder reports no supported mime type; using the browser default"
+                    .into(),
+            });
+        }
+    }
+    recorder.start_with_time_slice(1000)?;
+
+    install_sensors(rec);
+    install_gps(rec);
+    install_frame_loop(rec, &video);
+    request_wake_lock(rec);
+    {
+        let w = win();
+        let _ = el::<web_sys::HtmlElement>("start").set_attribute("disabled", "");
+        let _ = el::<web_sys::HtmlElement>("stop").remove_attribute("disabled");
+        let _ = el::<web_sys::HtmlElement>("mark").remove_attribute("disabled");
+        let _ = w;
+    }
+    Ok(())
+}
+
+fn install_sensors(rec: &Shared) {
+    let w: EventTarget = win().into();
+    {
+        let r = rec.clone();
+        listen(rec, &w, "devicemotion", move |e| {
+            let tr = now();
+            let Ok(e) = e.dyn_into::<DeviceMotionEvent>() else {
+                return;
+            };
+            let rr = e.rotation_rate().map(|x| [x.alpha(), x.beta(), x.gamma()]);
+            let acc = e.acceleration().and_then(|a| xyz3(&a.into()));
+            let acg = e
+                .acceleration_including_gravity()
+                .and_then(|a| xyz3(&a.into()));
+            let iv = e.interval().filter(|v| v.is_finite() && *v > 0.0);
+            let mut s = r.borrow_mut();
+            if !s.running {
+                return;
+            }
+            if rr.is_some_and(|x| x.iter().any(Option::is_some)) || acc.is_some() || acg.is_some() {
+                s.n_imu += 1;
+            } else {
+                s.n_empty += 1;
+            }
+            s.push(Record::Imu {
+                t: e.time_stamp(),
+                tr,
+                interval: iv,
+                rot: rr,
+                acc,
+                acg,
+            });
+        });
+    }
+    for name in ["deviceorientationabsolute", "deviceorientation"] {
+        let r = rec.clone();
+        listen(rec, &w, name, move |e| {
+            let tr = now();
+            let Ok(e) = e.dyn_into::<DeviceOrientationEvent>() else {
+                return;
+            };
+            let mut s = r.borrow_mut();
+            if !s.running {
+                return;
+            }
+            if e.alpha().is_some() || e.beta().is_some() || e.gamma().is_some() {
+                s.n_ori += 1;
+            } else {
+                s.n_empty += 1;
+            }
+            s.push(Record::Ori {
+                t: e.time_stamp(),
+                tr,
+                absolute: e.absolute(),
+                a: e.alpha(),
+                b: e.beta(),
+                g: e.gamma(),
+            });
+        });
+    }
+    if let Ok(scr) = win().screen() {
+        let o: EventTarget = scr.orientation().into();
+        let r = rec.clone();
+        listen(rec, &o, "change", move |e| {
+            let t = e.time_stamp();
+            let angle = win()
+                .screen()
+                .ok()
+                .and_then(|s| s.orientation().angle().ok())
+                .map_or(0.0, f64::from);
+            r.borrow_mut().push(Record::Screen { t, angle });
+        });
+    }
+}
+
+fn install_gps(rec: &Shared) {
+    let Ok(geo) = win().navigator().geolocation() else {
+        rec.borrow_mut().push(Record::Note {
+            t: now(),
+            text: "no geolocation API".into(),
+        });
+        return;
+    };
+    let geo: JsValue = geo.into();
+    let r = rec.clone();
+    let ok = Closure::<dyn FnMut(JsValue)>::new(move |p: JsValue| {
+        let tr = now();
+        let c = get(&p, "coords");
+        let epoch = num(&p, "timestamp").unwrap_or(0.0);
+        let origin = win().performance().map_or(0.0, |x| x.time_origin());
+        let (Some(lat), Some(lon)) = (num(&c, "latitude"), num(&c, "longitude")) else {
+            return;
+        };
+        let g = Gps {
+            t: epoch - origin,
+            tr,
+            epoch_ms: epoch,
+            lat,
+            lon,
+            acc: num(&c, "accuracy"),
+            alt: num(&c, "altitude"),
+            alt_acc: num(&c, "altitudeAccuracy"),
+            spd: num(&c, "speed"),
+            hdg: num(&c, "heading"),
+        };
+        let mut s = r.borrow_mut();
+        if !s.running {
+            return;
+        }
+        s.n_gps += 1;
+        s.last_gps = Some((g.acc.unwrap_or(0.0), g.spd));
+        s.push(Record::Gps(g));
+    });
+    let r = rec.clone();
+    let err = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
+        let text = format!(
+            "gps error {:?}: {:?}",
+            num(&e, "code"),
+            get(&e, "message").as_string()
+        );
+        r.borrow_mut().push(Record::Note { t: now(), text });
+    });
+    let opts = obj();
+    set(&opts, "enableHighAccuracy", true);
+    set(&opts, "maximumAge", 0.0);
+    set(&opts, "timeout", 15000.0);
+    match call(
+        &geo,
+        "watchPosition",
+        &[ok.as_ref().clone(), err.as_ref().clone(), opts],
+    ) {
+        Ok(id) => rec.borrow_mut().watch = Some(id),
+        Err(e) => rec.borrow_mut().push(Record::Note {
+            t: now(),
+            text: format!("watchPosition failed: {:?}", e.as_string()),
+        }),
+    }
+    let mut s = rec.borrow_mut();
+    s.keep.push(Box::new(ok));
+    s.keep.push(Box::new(err));
+}
+
+fn install_frame_loop(rec: &Shared, video: &HtmlVideoElement) {
+    type Slot = Rc<RefCell<Option<Closure<dyn FnMut(f64, JsValue)>>>>;
+    let slot: Slot = Rc::new(RefCell::new(None));
+    let register = {
+        let v: JsValue = video.clone().into();
+        let slot = slot.clone();
+        move || {
+            if let Some(c) = slot.borrow().as_ref() {
+                let _ = call(&v, "requestVideoFrameCallback", &[c.as_ref().clone()]);
+            }
+        }
+    };
+    if get(video, "requestVideoFrameCallback").is_undefined() {
+        rec.borrow_mut().push(Record::Note {
+            t: now(),
+            text: "requestVideoFrameCallback is not available: no per-frame timestamps".into(),
+        });
+        return;
+    }
+    let r = rec.clone();
+    let again = register.clone();
+    *slot.borrow_mut() = Some(Closure::new(move |cb_now: f64, md: JsValue| {
+        {
+            let mut s = r.borrow_mut();
+            if !s.running {
+                return;
+            }
+            let n = num(&md, "presentedFrames").unwrap_or(0.0) as u32;
+            if s.n_frame > 0 && n > s.presented_prev + 1 {
+                s.skipped += n - s.presented_prev - 1;
+            }
+            s.presented_prev = n;
+            s.n_frame += 1;
+            s.push(Record::Frame(Frame {
+                t: cb_now,
+                n,
+                mt: num(&md, "mediaTime").unwrap_or(0.0),
+                ct: num(&md, "captureTime"),
+                rt: num(&md, "receiveTime"),
+                pt: num(&md, "presentationTime").unwrap_or(0.0),
+                w: num(&md, "width"),
+                h: num(&md, "height"),
+            }));
+        }
+        again();
+    }));
+    register();
+    // the closure lives as long as the page (one small allocation per recording)
+    std::mem::forget(slot);
+}
+
+fn request_wake_lock(rec: &Shared) {
+    let nav: JsValue = win().navigator().into();
+    let wl = get(&nav, "wakeLock");
+    if wl.is_undefined() {
+        rec.borrow_mut().push(Record::Note {
+            t: now(),
+            text: "no wake lock: the screen may turn off and stop the camera".into(),
+        });
+        return;
+    }
+    let r = rec.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let res = match call(&wl, "request", &[JsValue::from_str("screen")]) {
+            Ok(p) => wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(p)).await,
+            Err(e) => Err(e),
+        };
+        let mut s = r.borrow_mut();
+        match res {
+            Ok(sentinel) => s.wake = Some(sentinel),
+            Err(e) => s.push(Record::Note {
+                t: now(),
+                text: format!("wake lock refused: {:?}", get(&e, "message").as_string()),
+            }),
+        }
+    });
+}
+
+fn stop(rec: &Shared) {
+    let rc = {
+        let mut s = rec.borrow_mut();
+        if !s.running {
+            return;
+        }
+        s.running = false;
+        s.recorder.clone()
+    };
+    set_text("status", "Finishing the video…");
+    // the recorder's `stop` event fires after the last chunk; `finish` then builds the files
+    match rc {
+        Some(r) if r.state() != web_sys::RecordingState::Inactive => {
+            let _ = r.stop();
+        }
+        _ => finish(rec),
+    }
+}
+
+/// Runs when the recorder has delivered its last chunk.
+fn finish(rec: &Shared) {
+    let (chunks, lines, mime, secs, n) = {
+        let mut s = rec.borrow_mut();
+        s.running = false;
+        (
+            std::mem::take(&mut s.chunks),
+            std::mem::take(&mut s.lines),
+            s.mime.clone(),
+            (now() - s.start_t) / 1000.0,
+            (s.n_frame, s.n_imu, s.n_ori, s.n_gps),
+        )
+    };
+    teardown(rec);
+    let make = |parts: js_sys::Array, ty: &str| -> Option<String> {
+        let o = BlobPropertyBag::new();
+        o.set_type(ty);
+        let b = Blob::new_with_blob_sequence_and_options(&parts, &o).ok()?;
+        web_sys::Url::create_object_url_with_blob(&b).ok()
+    };
+    let video_parts = js_sys::Array::new();
+    for c in &chunks {
+        video_parts.push(c);
+    }
+    let video_ty = mime.split(';').next().unwrap_or("video/webm").to_string();
+    let ext = if video_ty.contains("mp4") {
+        "mp4"
+    } else {
+        "webm"
+    };
+    let log_text = lines.join("\n") + "\n";
+    let log_blob = {
+        let o = BlobPropertyBag::new();
+        o.set_type("application/x-ndjson");
+        let parts = js_sys::Array::of1(&JsValue::from_str(&log_text));
+        Blob::new_with_str_sequence_and_options(&parts, &o)
+            .ok()
+            .and_then(|b| web_sys::Url::create_object_url_with_blob(&b).ok())
+    };
+    let video_url = make(video_parts, &video_ty);
+    let id = stamp();
+    let links = el::<web_sys::HtmlElement>("links");
+    links.set_inner_html("");
+    let mut urls = vec![];
+    for (url, name, label) in [
+        (video_url, format!("ride-{id}.{ext}"), "video"),
+        (log_blob, format!("ride-{id}.jsonl"), "sensor log"),
+    ] {
+        if let Some(u) = url {
+            if let Ok(a) = doc().create_element("a") {
+                a.set_text_content(Some(&format!("Save {label}: {name}")));
+                let _ = a.set_attribute("href", &u);
+                let _ = a.set_attribute("download", &name);
+                let _ = links.append_child(&a);
+                urls.push(u);
+            }
+        }
+    }
+    rec.borrow_mut().urls = urls;
+    set_text("status", &format!("Stopped after {:.0} s: {} frames, {} IMU, {} orientation, {} GPS fixes.\nTap both links below to save them (video + sensor log belong together).", secs, n.0, n.1, n.2, n.3));
+    let _ = el::<web_sys::HtmlElement>("start").remove_attribute("disabled");
+    let _ = el::<web_sys::HtmlElement>("stop").set_attribute("disabled", "");
+    let _ = el::<web_sys::HtmlElement>("mark").set_attribute("disabled", "");
+}
+
+/// Release everything that keeps the camera, sensors and screen busy.
+fn teardown(rec: &Shared) {
+    let (stream, listeners, watch, wake) = {
+        let mut s = rec.borrow_mut();
+        s.running = false;
+        (
+            s.stream.take(),
+            std::mem::take(&mut s.listeners),
+            s.watch.take(),
+            s.wake.take(),
+        )
+    };
+    if let Some(st) = stream {
+        let tracks = st.get_tracks();
+        for i in 0..tracks.length() {
+            if let Ok(t) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                t.stop();
+            }
+        }
+    }
+    for l in listeners {
+        let _ = l
+            .target
+            .remove_event_listener_with_callback(l.name, l.f.as_ref().unchecked_ref());
+    }
+    if let (Some(id), Ok(geo)) = (watch, win().navigator().geolocation()) {
+        let _ = call(&geo.into(), "clearWatch", &[id]);
+    }
+    if let Some(w) = wake {
+        let _ = call(&w, "release", &[]);
+    }
+    let video: HtmlVideoElement = el("video");
+    video.set_src_object(None);
+    let _ = el::<web_sys::HtmlElement>("start").remove_attribute("disabled");
+}

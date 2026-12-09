@@ -1,0 +1,23 @@
+[package]
+name = "birdseye-recorder"
+description = "Records camera video + IMU + GPS with timestamps on one clock (runs in the browser)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+birdseye-core = { path = "../core" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+  "Window", "Document", "Element", "HtmlElement", "HtmlVideoElement", "HtmlAnchorElement", "Navigator", "Performance",
+  "MediaDevices", "MediaStream", "MediaStreamTrack", "MediaTrackSettings", "MediaStreamConstraints",
+  "MediaRecorder", "MediaRecorderOptions", "RecordingState", "BlobEvent", "Blob", "BlobPropertyBag", "Url",
+  "DeviceMotionEvent", "DeviceRotationRate", "DeviceAcceleration", "DeviceOrientationEvent",
+  "Geolocation", "Screen", "ScreenOrientation", "Event", "EventTarget", "Storage", "console",
+] }

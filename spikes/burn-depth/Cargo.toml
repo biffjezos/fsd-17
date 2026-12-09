@@ -1,0 +1,25 @@
+[package]
+name = "burn-depth-spike"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+burn = { version = "0.22", default-features = false, features = ["std", "flex", "wgpu", "webgpu"] }
+burn-store = "0.22"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Request", "Response", "console", "Performance", "WorkerGlobalScope"] }
+console_error_panic_hook = "0.1"
+
+[build-dependencies]
+burn-onnx = "0.22"
+
+[profile.release]
+opt-level = 3
+
+[workspace]
