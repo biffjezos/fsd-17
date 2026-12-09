@@ -17,6 +17,11 @@
   button:disabled { opacity: .35; }
   #status { white-space: pre-wrap; font: 14px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; min-height: 4.5em; }
   #links a { display: block; padding: 14px; margin-top: 8px; background: #1d2430; border-radius: 10px; color: #8fb4ff; word-break: break-all; }
+  button.plain { background: #3a4252; padding: 12px 8px; font-size: 16px; }
+  pre#report { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 8px 0; }
+  label.open { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
+  label.open input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  [hidden] { display: none !important; }
   h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
 </style>
 </head>
@@ -31,6 +36,14 @@
   </div>
   <div id="status">Loading…</div>
   <div id="links"></div>
+  <div id="report-box" hidden>
+    <h1>Ride report</h1>
+    <pre id="report"></pre>
+    <div class="row"><button id="copy" class="plain">Copy report</button></div>
+  </div>
+  <label class="open">Check a saved sensor log (.jsonl)
+    <input id="open" type="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+  </label>
 </main>
 <script type="module">
   // The only script: it loads the Rust/WASM module, which wires up everything above.

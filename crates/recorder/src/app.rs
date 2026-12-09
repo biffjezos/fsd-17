@@ -126,6 +126,13 @@ pub fn mount() {
             }),
         );
     }
+    // report: copy it, or open a saved .jsonl log and check it
+    on("copy", Box::new(copy_report));
+    {
+        let c = Closure::<dyn FnMut()>::new(open_log);
+        el::<web_sys::HtmlElement>("open").set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    }
     // status line
     let r = rec.clone();
     let tick = Closure::<dyn FnMut()>::new(move || refresh_status(&r));
@@ -633,6 +640,7 @@ fn finish(rec: &Shared) {
         }
     }
     rec.borrow_mut().urls = urls;
+    show_report(&birdseye_core::report::report(&log_text));
     set_text("status", &format!("Stopped after {:.0} s: {} frames, {} IMU, {} orientation, {} GPS fixes.\nTap both links below to save them (video + sensor log belong together).", secs, n.0, n.1, n.2, n.3));
     let _ = el::<web_sys::HtmlElement>("start").remove_attribute("disabled");
     let _ = el::<web_sys::HtmlElement>("stop").set_attribute("disabled", "");
@@ -673,4 +681,43 @@ fn teardown(rec: &Shared) {
     let video: HtmlVideoElement = el("video");
     video.set_src_object(None);
     let _ = el::<web_sys::HtmlElement>("start").remove_attribute("disabled");
+}
+
+fn show_report(text: &str) {
+    set_text("report", text);
+    let _ = el::<web_sys::HtmlElement>("report-box").remove_attribute("hidden");
+}
+
+/// Copies the report text so it can be pasted into a message.
+fn copy_report() {
+    let text = el::<web_sys::HtmlElement>("report")
+        .text_content()
+        .unwrap_or_default();
+    let clip = get(&win().navigator().into(), "clipboard");
+    let ok = call(&clip, "writeText", &[JsValue::from_str(&text)]).is_ok();
+    el::<web_sys::HtmlElement>("copy").set_text_content(Some(if ok {
+        "Copied"
+    } else {
+        "Copy failed: select the text instead"
+    }));
+}
+
+/// The file picker changed: read the chosen `.jsonl` and show its report.
+fn open_log() {
+    let input: web_sys::HtmlInputElement = el("open");
+    let Some(file) = input.files().and_then(|f| f.get(0)) else {
+        return;
+    };
+    let name = file.name();
+    wasm_bindgen_futures::spawn_local(async move {
+        let promise = call(file.as_ref(), "text", &[]).map(js_sys::Promise::from);
+        let text = match promise {
+            Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await,
+            Err(e) => Err(e),
+        };
+        match text.ok().and_then(|t| t.as_string()) {
+            Some(t) => show_report(&format!("{name}\n{}", birdseye_core::report::report(&t))),
+            None => show_report(&format!("{name}: could not read this file")),
+        }
+    });
 }

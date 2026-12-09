@@ -108,6 +108,8 @@ await page.screenshot({ path: path.join(outDir, 'recording.png') });
 await page.click('#stop');
 await page.waitForFunction(() => document.querySelectorAll('#links a').length === 2, null, { timeout: 30000 });
 const status = await page.textContent('#status');
+const reportAfterStop = await page.textContent('#report');
+if (!/imu\s+\d+/.test(reportAfterStop) || !/frames\s+\d+/.test(reportAfterStop)) throw new Error('no report on the page after Stop:\n' + reportAfterStop);
 const files = [];
 for (const a of await page.$$('#links a')) {
   const [dl] = await Promise.all([page.waitForEvent('download'), a.click()]);
@@ -115,9 +117,17 @@ for (const a of await page.$$('#links a')) {
   await dl.saveAs(dest);
   files.push(dest);
 }
+// the file picker must give the same report for the saved log
+await page.evaluate(() => { document.getElementById('report').textContent = ''; });
+await page.setInputFiles('#open', files.find((f) => f.endsWith('.jsonl')));
+await page.waitForFunction(() => document.getElementById('report').textContent.includes('log v1'), null, { timeout: 10000 });
+const reportFromFile = await page.textContent('#report');
+const body = (t) => t.split('\n').filter((l) => /^(imu|orientation|frames|gps)\s/.test(l)).join('\n');
+if (body(reportFromFile) !== body(reportAfterStop)) throw new Error('report from the picked file differs:\n' + reportFromFile + '\n---\n' + reportAfterStop);
+fs.writeFileSync(path.join(outDir, 'report.txt'), reportFromFile);
 fs.writeFileSync(path.join(outDir, 'injected.json'), JSON.stringify({ injected, gpsTruth }));
 fs.writeFileSync(path.join(outDir, 'console.log'), logs.join('\n'));
-await page.screenshot({ path: path.join(outDir, 'stopped.png') });
+await page.screenshot({ path: path.join(outDir, 'stopped.png'), fullPage: true });
 await browser.close();
 server.close();
 console.log(status);

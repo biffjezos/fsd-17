@@ -22,6 +22,7 @@ Please include in one test ride: straight riding, a few left and right pans of t
 
 ```sh
 cargo run -p birdseye-core --bin logcheck -- ride-YYYYMMDD-HHMMSS.jsonl
+# the same report is shown on the recorder page after Stop, and for any saved .jsonl via "Check a saved sensor log"
 ```
 
 prints, per stream (IMU, orientation, video frames, GPS): count, rate, gaps, backwards timestamps, delivery latency, frames
