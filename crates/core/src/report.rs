@@ -89,10 +89,64 @@ fn ang_diff(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Movement of one orientation stream inside [from, to): pan (alpha, unwrapped across 0/360), tilt (beta) and roll (gamma)
+/// as the span covered and the fastest change over about 0.2 s.
+fn segment(o: &Turn, from: f64, to: f64) -> String {
+    let pts: Vec<&(f64, [f64; 3])> = o
+        .samples
+        .iter()
+        .filter(|(t, _)| *t >= from && *t < to)
+        .collect();
+    if pts.len() < 2 {
+        return "no orientation samples".into();
+    }
+    // unwrap alpha
+    let mut un = vec![pts[0].1[0]];
+    for w in pts.windows(2) {
+        let mut d = w[1].1[0] - w[0].1[0];
+        while d > 180.0 {
+            d -= 360.0;
+        }
+        while d < -180.0 {
+            d += 360.0;
+        }
+        un.push(un.last().copied().unwrap_or(0.0) + d);
+    }
+    let span = |v: &mut dyn Iterator<Item = f64>| {
+        let (lo, hi) = v.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        hi - lo
+    };
+    let pan = span(&mut un.iter().cloned());
+    let tilt = span(&mut pts.iter().map(|p| p.1[1]));
+    let roll = span(&mut pts.iter().map(|p| p.1[2]));
+    // fastest change over >= 200 ms
+    let mut fast = [0f64; 3];
+    let mut j = 0;
+    for i in 0..pts.len() {
+        while j + 1 < i && pts[i].0 - pts[j + 1].0 >= 200.0 {
+            j += 1;
+        }
+        let dt = pts[i].0 - pts[j].0;
+        if dt >= 200.0 {
+            let da = (un[i] - un[j]).abs();
+            let db = (pts[i].1[1] - pts[j].1[1]).abs();
+            let dg = (pts[i].1[2] - pts[j].1[2]).abs();
+            for (f, d) in fast.iter_mut().zip([da, db, dg]) {
+                *f = f.max(d / dt * 1000.0);
+            }
+        }
+    }
+    format!(
+        "pan {pan:.0} deg (fastest {:.0} deg/s), tilt {tilt:.0} deg ({:.0} deg/s), roll {roll:.0} deg ({:.0} deg/s)",
+        fast[0], fast[1], fast[2]
+    )
+}
+
 /// How one orientation stream moved: samples, and the total turned about each axis.
 #[derive(Default)]
 struct Turn {
     t: Vec<f64>,
+    samples: Vec<(f64, [f64; 3])>,
     last: Option<[f64; 3]>,
     total: [f64; 3],
     range: [(f64, f64); 3],
@@ -104,6 +158,7 @@ impl Turn {
             return;
         };
         let cur = [a, b, g];
+        self.samples.push((t, cur));
         if self.last.is_none() {
             self.range = [(a, a), (b, b), (g, g)];
         }
@@ -394,6 +449,26 @@ pub fn report(text: &str) -> String {
     for (t, l) in &marks {
         let _ = writeln!(out, "mark  t={:.1}s  {l}", (t - m.start_t) / 1000.0);
     }
+    if !ori_abs.samples.is_empty() {
+        // movement between marks, from the compass-based orientation (the only rotation source without a gyro)
+        let mut edges = vec![m.start_t];
+        edges.extend(marks.iter().map(|(t, _)| *t));
+        edges.push(f64::MAX);
+        let _ = writeln!(out, "orientation movement between marks:");
+        for (i, w) in edges.windows(2).enumerate() {
+            let name = if i == 0 {
+                "start".to_string()
+            } else {
+                marks[i - 1].1.clone()
+            };
+            let _ = writeln!(
+                out,
+                "  from {name} ({:.1}s): {}",
+                (w[0] - m.start_t) / 1000.0,
+                segment(&ori_abs, w[0], w[1])
+            );
+        }
+    }
     for (t, x) in &notes {
         let _ = writeln!(out, "note  t={:.1}s  {x}", (t - m.start_t) / 1000.0);
     }
@@ -447,5 +522,36 @@ mod tests {
         assert!(r.contains("accelerometer: yes"), "{r}");
         assert!(r.contains("no gyro-fused relative orientation"), "{r}");
         assert!(r.contains("gps: no fix at all"), "{r}");
+    }
+
+    #[test]
+    fn marks_split_pan_from_tilt_and_alpha_wraps() {
+        let meta = r#"{"k":"meta","v":1,"ua":"x","start_t":0,"time_origin_ms":0,"screen_w":360,"screen_h":800,"screen_angle":0,"video_mime":"video/mp4"}"#;
+        let mut text = format!("{meta}\n");
+        // 0-2 s still; mark at 2 s; 2-4 s pan 90 deg across the 0/360 wrap (330 -> 60); then tilt 40 deg
+        for i in 0..100 {
+            let t = i as f64 * 40.0;
+            let (a, b) = if t < 2000.0 {
+                (330.0, 80.0)
+            } else if t < 4000.0 {
+                ((330.0 + 90.0 * (t - 2000.0) / 2000.0) % 360.0, 80.0)
+            } else {
+                (60.0, 80.0 + 40.0 * ((t - 4000.0) / 40.0).min(1.0))
+            };
+            if i == 50 {
+                text.push_str(&format!(
+                    "{{\"k\":\"mark\",\"t\":{t},\"label\":\"mark 1\"}}\n"
+                ));
+            }
+            text.push_str(&format!(
+                r#"{{"k":"ori","t":{t},"tr":{t},"absolute":true,"src":"deviceorientationabsolute","a":{a},"b":{b},"g":0}}"#
+            ));
+            text.push('\n');
+        }
+        let r = report(&text);
+        let line = r.lines().find(|l| l.contains("from mark 1")).expect(&r);
+        assert!(line.contains("pan 9") || line.contains("pan 8"), "{line}");
+        let first = r.lines().find(|l| l.contains("from start")).expect(&r);
+        assert!(first.contains("pan 0 deg"), "{first}");
     }
 }
