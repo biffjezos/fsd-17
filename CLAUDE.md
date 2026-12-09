@@ -86,6 +86,11 @@ Read from the on-page report he pasted (old report format):
 - Orientation from the compass stream is NOT validated: panning gave "pan 473 deg, up to 1570 deg/s" and a still-ish stretch gave hundreds of deg/s. Walking and hand motion with a magnetometer is noisy; no ground truth yet.
   Proper test to define before using it: phone on a table turned by a known angle (4 x 90 deg) and held still; compare measured bearing change and the jitter at rest.
 
+- Landscape recording (build 5db1531, 1280x720, screen 90 deg, no rotation): the 720p request WAS honoured this time. The page saw 22.5 fps and the camera's own capture times give median gap 40.2 ms (24.9 fps), p95 70 ms,
+  so the camera itself delivers about 25 fps with drops (the page is not the bottleneck). Across all runs the rate varied 14.7-25 fps by conditions, not by resolution. "30 required" was not tried yet.
+  Compass orientation again showed implausible peaks (fastest rotation 874 deg/s over 0.2 s): treat it as unvalidated and spiky. Next risk to retire: can rotation be recovered from the VIDEO alone (no gyro), checked against
+  the compass over the same segments and against a table test with known 90 deg turns.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.
