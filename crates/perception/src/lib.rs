@@ -12,24 +12,50 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod seg;
 
-mod net {
+mod net196 {
     include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_196.rs"));
 }
+mod net266 {
+    include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_266.rs"));
+}
 
-const SIZE: usize = 196;
-const WEIGHTS: &str = "pkg-perception/depth_outdoor_196.bpk.gz";
+/// Depth network sizes: name, square input size, weights file. Phone is the smallest outdoor network that exists.
+const DEPTH_TIERS: [(&str, usize, &str); 2] = [
+    ("Phone 196", 196, "pkg-perception/depth_outdoor_196.bpk.gz"),
+    (
+        "Standard 266",
+        266,
+        "pkg-perception/depth_outdoor_266.bpk.gz",
+    ),
+];
+
+enum DepthNet {
+    Phone(net196::Model),
+    Standard(net266::Model),
+}
+
+impl DepthNet {
+    fn forward(&self, x: Tensor<4>) -> Tensor<3> {
+        match self {
+            DepthNet::Phone(m) => m.forward(x),
+            DepthNet::Standard(m) => m.forward(x),
+        }
+    }
+}
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 struct Loaded {
     device: Device,
-    model: net::Model,
+    model: DepthNet,
+    tier: usize,
     backend: &'static str,
 }
 
 thread_local! {
     static LOADED: RefCell<Option<Loaded>> = const { RefCell::new(None) };
     static WEBGPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEPTH_TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -108,6 +134,19 @@ pub fn main() {
             out("Backend changed. Press Load network (the weights are downloaded again only if the browser did not keep them).");
         }),
     );
+    on(
+        "pc-depthsize",
+        Box::new(|| {
+            if BUSY.with(std::cell::Cell::get) {
+                return;
+            }
+            DEPTH_TIER.with(|t| t.set((t.get() + 1) % DEPTH_TIERS.len()));
+            LOADED.with(|l| *l.borrow_mut() = None);
+            show_depth_tier();
+            out("Depth size changed. Press Load network (the 266 network is a separate download).");
+        }),
+    );
+    show_depth_tier();
     on("pc-load", Box::new(|| spawn(load())));
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-segsize", Box::new(seg::next_tier));
@@ -141,6 +180,13 @@ pub fn main() {
     ));
 }
 
+fn show_depth_tier() {
+    el::<web_sys::HtmlElement>("pc-depthsize").set_text_content(Some(&format!(
+        "Depth size: {}",
+        DEPTH_TIERS[DEPTH_TIER.with(std::cell::Cell::get)].0
+    )));
+}
+
 fn show_backend() {
     el::<web_sys::HtmlElement>("pc-backend")
         .set_text_content(Some(&format!("Backend: {}", backend_name())));
@@ -172,6 +218,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
 
 async fn load() -> Result<(), JsValue> {
     let want_gpu = WEBGPU.with(std::cell::Cell::get);
+    let tier = DEPTH_TIER.with(std::cell::Cell::get);
     let t0 = now();
     out(&format!("Starting the {} backend…", backend_name()));
     let device: Device = if want_gpu {
@@ -184,7 +231,7 @@ async fn load() -> Result<(), JsValue> {
     };
     let t1 = now();
     out("Downloading the network (about 50 MB)…");
-    let gz = fetch_bytes(WEIGHTS).await?;
+    let gz = fetch_bytes(DEPTH_TIERS[tier].2).await?;
     let t2 = now();
     out(&format!("Unpacking {:.0} MB…", gz.len() as f64 / 1e6));
     let mut raw = Vec::with_capacity(gz.len() * 2);
@@ -202,12 +249,18 @@ async fn load() -> Result<(), JsValue> {
     ));
     // let the page repaint before the long, blocking step
     sleep(30).await;
-    let model = net::Model::from_bytes(Bytes::from_bytes_vec(raw), &device);
+    let bytes = Bytes::from_bytes_vec(raw);
+    let model = if tier == 0 {
+        DepthNet::Phone(net196::Model::from_bytes(bytes, &device))
+    } else {
+        DepthNet::Standard(net266::Model::from_bytes(bytes, &device))
+    };
     let t4 = now();
     LOADED.with(|l| {
         *l.borrow_mut() = Some(Loaded {
             device,
             model,
+            tier,
             backend: backend_name(),
         })
     });
@@ -369,14 +422,20 @@ fn draw(ctx: &CanvasRenderingContext2d, src: &JsValue, dw: u32, dh: u32) -> Resu
 }
 
 /// RGBA at any size -> the network input: 196x196 (squashed, area-averaged), RGB, 0..1, ImageNet normalisation, planar.
-fn preprocess(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
-    let mut out = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, SIZE, SIZE);
+fn preprocess(w: usize, h: usize, rgba: &[u8], size: usize) -> Vec<f32> {
+    let mut out = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, size, size);
     for c in 0..3 {
-        for v in &mut out[c * SIZE * SIZE..(c + 1) * SIZE * SIZE] {
+        for v in &mut out[c * size * size..(c + 1) * size * size] {
             *v = (*v - MEAN[c]) / STD[c];
         }
     }
     out
+}
+
+/// Side of the square input of the depth network that is loaded (or chosen, when none is loaded).
+fn depth_size() -> usize {
+    let tier = LOADED.with(|l| l.borrow().as_ref().map(|x| x.tier));
+    DEPTH_TIERS[tier.unwrap_or_else(|| DEPTH_TIER.with(std::cell::Cell::get))].1
 }
 
 /// A warm-to-cool colour ramp (near = warm), t in 0..1.
@@ -403,11 +462,12 @@ fn colour(t: f32) -> [u8; 3] {
 /// One depth pass on a prepared input (196x196 planar). Returns metres per pixel and the time in ms.
 async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     let t0 = now();
+    let size = depth_size();
     let tensor = LOADED.with(|l| {
         let b = l.borrow();
         let l = b.as_ref().ok_or("Press Load network first.")?;
         let x = Tensor::<4>::from_data(
-            TensorData::new(input.to_vec(), [1, 3, SIZE, SIZE]),
+            TensorData::new(input.to_vec(), [1, 3, size, size]),
             &l.device,
         );
         Ok::<_, JsValue>(l.model.forward(x))
@@ -424,12 +484,13 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
 
 /// Draws the depth map and returns nearest, median, 98th percentile and farthest (metres).
 fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
+    let size = depth_size();
     let mut s = depth.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     let (lo, med, hi) = (s[0], s[s.len() / 2], s[s.len() - 1]);
     let p98 = s[(s.len() as f32 * 0.98) as usize];
-    let (_c, ctx) = canvas("pc-depth", SIZE as u32, SIZE as u32)?;
-    let mut px = vec![0u8; SIZE * SIZE * 4];
+    let (_c, ctx) = canvas("pc-depth", size as u32, size as u32)?;
+    let mut px = vec![0u8; size * size * 4];
     let span = (p98 - lo).max(1e-3);
     for (i, d) in depth.iter().enumerate() {
         let c = colour((d - lo) / span);
@@ -440,8 +501,8 @@ fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
     }
     let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
         wasm_bindgen::Clamped(&px),
-        SIZE as u32,
-        SIZE as u32,
+        size as u32,
+        size as u32,
     )?;
     ctx.put_image_data(&img, 0.0, 0.0)?;
     Ok((lo, med, p98, hi))
@@ -458,7 +519,7 @@ async fn run() -> Result<(), JsValue> {
     out("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
     let mut log = format!("{cut_note}\n");
-    let input = preprocess(w, h, &rgba);
+    let input = preprocess(w, h, &rgba, depth_size());
     let mut depth: Vec<f32> = vec![];
     let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
     for k in 0..4 {
@@ -474,8 +535,9 @@ async fn run() -> Result<(), JsValue> {
         sleep(10).await;
     }
     let (lo, med, p98, hi) = draw_depth(&depth)?;
+    let size = depth_size();
     out(&format!(
-        "{backend}: picture {w}x{h} -> network {SIZE}x{SIZE}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
+        "{backend}: picture {w}x{h} -> network {size}x{size}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
         if depth.iter().any(|d| !d.is_finite()) { "WARNING: the output contains NaN or infinity\n" } else { "" }
     ));
     Ok(())
@@ -576,7 +638,7 @@ async fn live() -> Result<(), JsValue> {
             let (w, h, rgba) = grab_camera(640.0)?;
             let mut line = format!("{backend} · camera {w}x{h}\n");
             if use_depth {
-                let input = preprocess(w, h, &rgba);
+                let input = preprocess(w, h, &rgba, depth_size());
                 let (depth, ms) = depth_infer(&input).await?;
                 let (lo, med, _p98, _hi) = draw_depth(&depth)?;
                 ema_d = if frames == 0 { ms } else { ema_d * 0.8 + ms * 0.2 };

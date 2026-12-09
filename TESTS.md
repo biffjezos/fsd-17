@@ -77,3 +77,10 @@ Why: the networks now run on the live camera picture. I need the real frame rate
 3. Point the phone at a street or a path for about a minute, then press "Stop live".
 4. Do the same for "segmentation" only (needs no depth network) and for both.
 Send: the text after Stop for each mode (it shows milliseconds per network and frames per second), whether the phone got hot, and whether the page ever reloaded or showed "Failed".
+
+## [ ] T9 · Depth size on your phone (5 minutes)
+When: after the next deploy (build id newer than dbed90c).
+Why: the Standard depth network (266 px) measures better in my sandbox but costs about 2.6 times as much; I need its real time and memory on your phone.
+1. Perception page, Backend CPU. Press "Depth size" once (it says Standard 266), press Load network (another 57 MB), pick a photo, press Run. Note the four run times.
+2. Press "Depth size" again (Phone 196), Load network, Run, note the times.
+Send: the page text after each Run, and whether the page ran out of memory or reloaded at the 266 size.

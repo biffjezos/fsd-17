@@ -2,8 +2,9 @@
 //! files that the page downloads: the depth network, and the segmentation network in four fixed input sizes.
 use burn_onnx::{LoadStrategy, ModelGen};
 
-const MODELS: [&str; 5] = [
+const MODELS: [&str; 6] = [
     "metric_outdoor_196",
+    "metric_outdoor_266",
     "seg_cs_192x384",
     "seg_cs_384x192",
     "seg_cs_384x768",

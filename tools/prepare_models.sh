@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Model files for the Rust importer in crates/perception/model/ (not committed).
 # Needs python3 with `onnx` and `numpy` (pip install onnx numpy) and network access to huggingface.co for the segmentation model.
-#  1. depth: fp32 copy of the shipped (fp16-weight) Depth Anything V2 metric outdoor model
+#  1. depth: fp32 copies (196 and 266 px) of the shipped (fp16-weight) Depth Anything V2 metric outdoor models
 #  2. segmentation: SegFormer-B0 fine-tuned on Cityscapes (Xenova ONNX export, pinned revision and checked sha256), fixed-shape copies
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p crates/perception/model
-python3 spikes/burn-depth/convert_weights_f32.py web/models/metric_outdoor_196.onnx crates/perception/model/metric_outdoor_196.onnx
+for n in 196 266; do
+  python3 spikes/burn-depth/convert_weights_f32.py web/models/metric_outdoor_$n.onnx crates/perception/model/metric_outdoor_$n.onnx
+done
 
 REV=64e537ca2bf6bf2afc13727ee6bb61cfca9e1048
 SHA=142427caa45a47d57d5bd23b62c3bfc852fa7df0c6c2291c5ef34f581fa406bf

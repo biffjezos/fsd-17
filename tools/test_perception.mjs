@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
-const [file, backend = 'cpu'] = process.argv.slice(2);
+const [file, backend = 'cpu', sizeClicks = '0'] = process.argv.slice(2);  // sizeClicks: 0 = Phone 196, 1 = Standard 266
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.gz': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
@@ -34,6 +34,8 @@ await page.goto(base + 'perception.html');
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 if (backend === 'webgpu') await page.click('#pc-backend');
 console.log(await page.textContent('#pc-backend'));
+for (let i = 0; i < Number(sizeClicks); i++) await page.click('#pc-depthsize');
+console.log(await page.textContent('#pc-depthsize'));
 await page.click('#pc-load');
 await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
 console.log(await page.textContent('#pc-out'));
@@ -42,7 +44,7 @@ await page.setInputFiles('#pc-file', file);
 await page.click('#pc-run');
 await page.waitForFunction(() => /nearest|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 900000 });
 const text = await page.textContent('#pc-out');
-await page.screenshot({ path: path.join(path.dirname(path.resolve(file)), 'perception-' + backend + '.png'), fullPage: true });
+await page.screenshot({ path: path.join(path.dirname(path.resolve(file)), 'perception-' + backend + sizeClicks + '.png'), fullPage: true });
 await browser.close();
 server.close();
 console.log(text);
