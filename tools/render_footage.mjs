@@ -8,6 +8,7 @@
 // reconstruction places fewer than --min-placed frames (default 8), so it can serve as a regression check.
 import { createRequire } from 'node:module';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,7 @@ const dumpDir = opt('dump', null);   // keyframes in the format of `SFM_DUMP=dir
 const [video, outDir] = args;
 if (!video || !outDir) { console.error('usage: render_footage.mjs <video> <outDir> [--ort dir] [--timeout s] [--min-placed n]'); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });
+execFileSync(new URL('./stamp.sh', import.meta.url).pathname); // web/version.js = current commit id (the app has no fallback)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.json': 'application/json', '.css': 'text/css' };

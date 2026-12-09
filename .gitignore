@@ -8,3 +8,4 @@ target/
 *.webm
 *.mov
 *.mkv
+web/version.js

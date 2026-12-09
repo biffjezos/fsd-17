@@ -147,3 +147,6 @@ What was checked against the docs, what was found, what was measured. All number
   Stricter limit (dev override `p:quar`, `Reconstruction.set_quarantine`, `QUAR=` in `real_dump`): 5 px → 32/90 placed, a clean enclosure with a floor; 4 px → 17/90; 3 px → 1/90. The 8 px value was chosen because it placed more lobby frames, i.e. it was tuned to the very metric that hides warped geometry.
 - Next time: get the owner's clip (or a similar portrait plain-wall clip), render old vs new, look at the picture and at the error of placed frames; check ≥ 2 clips before changing a threshold.
 - 9 Dec 2026, later: default `QUARANTINE_PX` set back to **5** (was 8) so the owner can test whether fewer, better-constrained frames look less warped on his clip. Expect fewer frames placed than before (lobby clip: about half). If his scene is still warped, the cause is not this limit; `p:quar` overrides it for experiments.
+
+## Commit id in the app (9 Dec 2026)
+- The app shows the commit id (bottom-right badge + status line) from `web/version.js`, which is **generated, untracked and has no fallback**: `tools/stamp.sh` locally (`render_footage.mjs` runs it), the Pages workflow at deploy. Without the file the app does not start: run `tools/stamp.sh` before serving `web/` by hand.
