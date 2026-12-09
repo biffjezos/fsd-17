@@ -1,5 +1,6 @@
 import { BUILD } from './version.js';
-import init, { Engine, Reconstruction, Scanner } from './pkg/birdseye.js';
+import init, { Engine, Scanner } from './pkg/birdseye.js';
+import { RemoteRec as Reconstruction } from './sfm.js';
 import { SplatRenderer, MeshRenderer, DroneCam } from './renderer.js';
 import { SamModel } from './sam.js';
 import { SegModel } from './seg.js';
@@ -299,7 +300,7 @@ async function startLive(file) {
       await vid.play();
     }
     engine.clear(); live.last = -1; live.orient = null;
-    live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; if (live.sc) { live.sc.free(); live.sc = null; } live.keyId = null; live.prev = null; live.cntAvg = 0;
+    live.rec?.dispose(); live.rec = null; live.kfs = []; live.queue = []; live.solvedAt = 0; live.solved = false; live.lastPlaced = 0; live.finishing = false; live.capturing = false; live.full = false; if (live.sc) { live.sc.free(); live.sc = null; } live.keyId = null; live.prev = null; live.cntAvg = 0;
     if (!file) { startRecording(live.stream); liveWorker(token); }
     // live camera: the scene persists as you turn (nothing expires by age); footage: every frame stays
     engine.set_param('prune', file ? 0 : 1);
@@ -331,6 +332,7 @@ function stopLive() {
   v.srcObject = null; v.onended = null;
   if (live.url) { v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(live.url); live.url = null; }
   live.img = null;
+  live.rec?.dispose(); live.rec = null;   // closes the solver worker after any solve still running
   if (state.mode === 'live') {
     live.file = false; live.hq = false;
     state.mode = 'idle'; updateButtons();
@@ -645,7 +647,7 @@ async function runFootageInner(token) {
     const d = await perceive(fr, big);
     const { depth, labels } = d;
     d.w = d.dw; d.h = d.dh;
-    rec ??= new Reconstruction(vfov(fr.w, fr.h));
+    if (!rec) live.rec = rec = new Reconstruction(vfov(fr.w, fr.h));   // live.rec so stopLive can release the solver
     if (params.get('quar')) rec.set_quarantine(+params.get('quar'));
     rec.add_frame(big.rgba, big.w, big.h, depth, d.w, d.h);
     kfs.push({ rgba: fr.rgba, w: fr.w, h: fr.h, depth, labels, dw: d.w, dh: d.h, big: { rgba: big.rgba, w: big.w, h: big.h } });
@@ -673,9 +675,9 @@ async function runFootageInner(token) {
  * camera (default 30 m) or beyond the frame cap are dropped from the reconstruction and the scene is rebuilt without them
  * (`src/expiry.rs`). Footage keeps every frame. Developer overrides: p:maxAge, p:maxRadius, p:maxFrames.
  */
-function expireOld(rec, kfs) {
+async function expireOld(rec, kfs) {
   const cap = +(params.get('maxFrames') || Math.max(20, Math.floor(MAX_QUEUE * 0.75)));
-  const mask = rec.expire_mask(Float64Array.from(kfs.map((k) => k.t ?? 0)), +(params.get('maxAge') || 600), +(params.get('maxRadius') || 30), cap);
+  const mask = await rec.expire_mask(Float64Array.from(kfs.map((k) => k.t ?? 0)), +(params.get('maxAge') || 600), +(params.get('maxRadius') || 30), cap);
   if (mask.length !== kfs.length || mask.every(Boolean)) return 0;
   rec.retain(mask);
   let w = 0;
@@ -689,8 +691,12 @@ function expireOld(rec, kfs) {
 
 /** Camera positions of all keyframes (SfM), then fuse them into the scene. Shared by footage and live camera. */
 async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
+  try { return await solveAndFuseInner(rec, kfs, token, alive, what, minPlaced); }
+  catch (err) { if (/released/.test(err.message) && !alive()) return 0; throw err; }   // stopped while the solver ran: nothing to show
+}
+async function solveAndFuseInner(rec, kfs, token, alive, what, minPlaced = 0) {
   state.work++; state.idleLevel = 0;     // any new solve restarts the idle refinement
-  if (!live.file && kfs === live.kfs && kfs.length > 4 && expireOld(rec, kfs)) { minPlaced = 0; live.lastPlaced = 0; }
+  if (!live.file && kfs === live.kfs && kfs.length > 4 && await expireOld(rec, kfs)) { minPlaced = 0; live.lastPlaced = 0; }
   $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)…`;
   await yieldNow(); await yieldNow();
   const t0 = performance.now();
@@ -708,13 +714,16 @@ async function solveAndFuse(rec, kfs, token, alive, what, minPlaced = 0) {
     let fy = 0, deg = state.fov;
     for (const st of stages) {
       const ok = st.filter((m) => !rec.fovLock || (deg * m >= rec.fovLock * 0.9 && deg * m <= rec.fovLock * 1.1));
-      fy = rec.estimate_fov(Float64Array.from((ok.length ? ok : [1]).map((m) => toY(deg * m))));
+      fy = await rec.estimate_fov(Float64Array.from((ok.length ? ok : [1]).map((m) => toY(deg * m))));
       deg = (k0.w >= k0.h ? 2 * Math.atan(Math.tan(fy / 2) * k0.w / k0.h) : fy) * 180 / Math.PI;
     }
     if (coarse && enough) rec.fovLock = deg;
     state.fov = Math.round(deg * 10) / 10; rec.fovDone = true;
   }
-  const reg = rec.solve();
+  // the solver runs in a worker: the page stays responsive, the status shows that it is working
+  const ticker = setInterval(() => { $('status').textContent = `Solving the camera positions (${what}: matching features across all frames)… ${Math.round((performance.now() - t0) / 1000)} s`; }, 1000);
+  let reg;
+  try { reg = await rec.solve(); } finally { clearInterval(ticker); }
   rec.placedFrac = reg / Math.max(1, kfs.length);
   const lost = []; for (let i = 0; i < kfs.length; i++) if (!rec.pose(i).length) lost.push(i + 1);
   const info = `${reg}/${kfs.length} frames placed${lost.length ? ` (not connected: ${lost.length > 8 ? lost.length + ' frames' : lost.join(', ')} — too fast, blurry or too little overlap)` : ''} · ${rec.log()} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;

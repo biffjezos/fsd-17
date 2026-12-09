@@ -53,6 +53,8 @@ if (ortDir) {
   });
 }
 if (sets.length) await ctx.addInitScript((kv) => { for (const p of kv) { const i = p.indexOf('='); localStorage.setItem(p.slice(0, i), p.slice(i + 1)); } }, sets);
+// responsiveness: the longest stretch the page's main thread was blocked (the solve must not freeze the UI)
+await ctx.addInitScript(() => { window.__long = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long = Math.max(window.__long, e.duration); }).observe({ entryTypes: ['longtask'] }); } catch { /* no longtask support */ } });
 const page = await ctx.newPage();
 page.setDefaultTimeout(900000);   // a solve blocks the page's main thread for a while
 const log = fs.createWriteStream(path.join(outDir, 'console.log'));
@@ -83,6 +85,7 @@ const stats = await page.evaluate(() => ({
   placed: window.birdseye.solved?.length ?? (window.birdseye.solved ? Object.keys(window.birdseye.solved).length : 0),
   picks: window.birdseye.picks,
   fovDeg: window.birdseye.state.fov,
+  longestBlockMs: Math.round(window.__long),
 }));
 fs.writeFileSync(path.join(outDir, 'stats.json'), JSON.stringify(stats, null, 1));
 
