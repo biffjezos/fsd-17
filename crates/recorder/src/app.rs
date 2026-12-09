@@ -345,6 +345,24 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
 fn install_sensors(rec: &Shared) {
     let w: EventTarget = win().into();
     {
+        // Chrome pauses sensors and camera in a hidden page; the note says when that happened.
+        let d: EventTarget = doc().into();
+        let r = rec.clone();
+        listen(rec, &d, "visibilitychange", move |e| {
+            let hidden = get(&doc().into(), "hidden").as_bool().unwrap_or(false);
+            let text = if hidden {
+                "page hidden"
+            } else {
+                "page visible"
+            }
+            .to_string();
+            r.borrow_mut().push(Record::Note {
+                t: e.time_stamp(),
+                text,
+            });
+        });
+    }
+    {
         let r = rec.clone();
         listen(rec, &w, "devicemotion", move |e| {
             let tr = now();
@@ -457,10 +475,15 @@ fn install_gps(rec: &Shared) {
     });
     let r = rec.clone();
     let err = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
+        let what = match num(&e, "code") {
+            Some(1.0) => "permission denied",
+            Some(2.0) => "position unavailable",
+            Some(3.0) => "timed out without a fix",
+            _ => "unknown error",
+        };
         let text = format!(
-            "gps error {:?}: {:?}",
-            num(&e, "code"),
-            get(&e, "message").as_string()
+            "gps: {what} ({})",
+            get(&e, "message").as_string().unwrap_or_default()
         );
         r.borrow_mut().push(Record::Note { t: now(), text });
     });

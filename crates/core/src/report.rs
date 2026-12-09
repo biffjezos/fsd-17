@@ -56,6 +56,70 @@ fn stream(out: &mut String, name: &str, ts: &[f64], span_s: f64) {
     );
 }
 
+/// Gaps longer than `min_ms`, as "t=12.3s lasted 2717 ms" (time relative to the start of the recording).
+fn big_gaps(name: &str, ts: &[f64], start: f64, min_ms: f64, out: &mut String) {
+    let list: Vec<String> = ts
+        .windows(2)
+        .filter(|w| w[1] - w[0] > min_ms)
+        .take(8)
+        .map(|w| {
+            format!(
+                "t={:.1}s for {:.0} ms",
+                (w[0] - start) / 1000.0,
+                w[1] - w[0]
+            )
+        })
+        .collect();
+    if !list.is_empty() {
+        let _ = writeln!(
+            out,
+            "  {name} stalls over {min_ms:.0} ms: {}",
+            list.join(", ")
+        );
+    }
+}
+
+/// Smallest angle between two compass-style angles (degrees).
+fn ang_diff(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(360.0);
+    if d > 180.0 {
+        360.0 - d
+    } else {
+        d
+    }
+}
+
+/// How one orientation stream moved: samples, and the total turned about each axis.
+#[derive(Default)]
+struct Turn {
+    t: Vec<f64>,
+    last: Option<[f64; 3]>,
+    total: [f64; 3],
+    range: [(f64, f64); 3],
+}
+impl Turn {
+    fn add(&mut self, t: f64, v: [Option<f64>; 3]) {
+        self.t.push(t);
+        let (Some(a), Some(b), Some(g)) = (v[0], v[1], v[2]) else {
+            return;
+        };
+        let cur = [a, b, g];
+        if self.last.is_none() {
+            self.range = [(a, a), (b, b), (g, g)];
+        }
+        if let Some(p) = self.last {
+            for (tot, (c, q)) in self.total.iter_mut().zip(cur.iter().zip(p.iter())) {
+                *tot += ang_diff(*c, *q);
+            }
+        }
+        for (r, c) in self.range.iter_mut().zip(cur.iter()) {
+            r.0 = r.0.min(*c);
+            r.1 = r.1.max(*c);
+        }
+        self.last = Some(cur);
+    }
+}
+
 /// The report for the text of a `.jsonl` ride log.
 pub fn report(text: &str) -> String {
     let mut out = String::new();
@@ -66,6 +130,10 @@ pub fn report(text: &str) -> String {
     let (mut imu_lat, mut ori_lat, mut cap_lat, mut rcv_lat) = (vec![], vec![], vec![], vec![]);
     let (mut rot_missing, mut acc_missing, mut spd_null, mut presented_jumps, mut prev_n) =
         (0, 0, 0, 0u32, None::<u32>);
+    // gyro: samples with real numbers, with only nulls, and with exactly zero on all three axes
+    let (mut rot_real, mut rot_null, mut rot_zero) = (0, 0, 0);
+    let (mut g_min, mut g_max, mut a_peak) = (f64::MAX, f64::MIN, 0f64);
+    let (mut ori_abs, mut ori_rel) = (Turn::default(), Turn::default());
     let (mut speeds, mut accs) = (vec![], vec![]);
     let mut max_rot = 0f64;
     for r in &recs {
@@ -83,19 +151,49 @@ pub fn report(text: &str) -> String {
                 imu_lat.push(tr - t);
                 match rot {
                     Some(x) => {
-                        for v in x.iter().flatten() {
+                        let vals: Vec<f64> = x.iter().flatten().cloned().collect();
+                        if vals.is_empty() {
+                            rot_null += 1;
+                        } else {
+                            rot_real += 1;
+                            if vals.iter().all(|v| *v == 0.0) {
+                                rot_zero += 1;
+                            }
+                        }
+                        for v in &vals {
                             max_rot = max_rot.max(v.abs());
                         }
                     }
                     None => rot_missing += 1,
                 }
+                if let Some([Some(x), Some(y), Some(z)]) = acc {
+                    a_peak = a_peak.max((x * x + y * y + z * z).sqrt());
+                }
+                if let Some([Some(x), Some(y), Some(z)]) = acg {
+                    let m = (x * x + y * y + z * z).sqrt();
+                    g_min = g_min.min(m);
+                    g_max = g_max.max(m);
+                }
                 if acc.is_none() && acg.is_none() {
                     acc_missing += 1;
                 }
             }
-            Record::Ori { t, tr, .. } => {
+            Record::Ori {
+                t,
+                tr,
+                absolute,
+                a,
+                b,
+                g,
+            } => {
                 ori.push(*t);
                 ori_lat.push(tr - t);
+                if *absolute {
+                    &mut ori_abs
+                } else {
+                    &mut ori_rel
+                }
+                .add(*t, [*a, *b, *g]);
             }
             Record::Gps(g) => {
                 gps.push(g.t);
@@ -171,7 +269,34 @@ pub fn report(text: &str) -> String {
         out,
         "frames the browser presented but we never saw: {presented_jumps}"
     );
-    let _ = writeln!(out, "imu with no gyro: {rot_missing}, with no accelerometer: {acc_missing}, peak |rotation rate| {max_rot:.1} deg/s");
+    let _ = writeln!(out, "gyro: {rot_real} samples with numbers ({rot_zero} exactly zero on every axis), {rot_null} all-null, {rot_missing} absent; peak |rotation rate| {max_rot:.1} deg/s");
+    let _ = writeln!(out, "accelerometer: {acc_missing} samples without any; gravity vector length {} (9.8 expected); peak acceleration without gravity {a_peak:.1} m/s2",
+        if g_min <= g_max { format!("{g_min:.1}..{g_max:.1}") } else { "-".into() });
+    for (name, o) in [
+        ("orientation absolute", &ori_abs),
+        ("orientation relative", &ori_rel),
+    ] {
+        if o.t.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "{name}: {} samples, {:.0}/s; total turned alpha {:.0} beta {:.0} gamma {:.0} deg; range alpha {:.0}..{:.0} beta {:.0}..{:.0} gamma {:.0}..{:.0}",
+            o.t.len(),
+            o.t.len() as f64 / span.max(0.001),
+            o.total[0], o.total[1], o.total[2],
+            o.range[0].0, o.range[0].1, o.range[1].0, o.range[1].1, o.range[2].0, o.range[2].1
+        );
+    }
+    let _ = writeln!(out, "gaps:");
+    big_gaps("imu", &imu, m.start_t, 500.0, &mut out);
+    for (name, o) in [
+        ("orientation absolute", &ori_abs),
+        ("orientation relative", &ori_rel),
+    ] {
+        big_gaps(name, &o.t, m.start_t, 500.0, &mut out);
+    }
+    big_gaps("frames", &frames, m.start_t, 150.0, &mut out);
     let _ = writeln!(
         out,
         "gps: {} fixes, speed null in {}, accuracy median {}, speed median {}",
