@@ -17,3 +17,4 @@ spikes/burn-depth/web/*.wasm
 spikes/burn-depth/web/burn_depth_spike.js
 spikes/burn-depth/.venv/
 .venv/
+web/version.js

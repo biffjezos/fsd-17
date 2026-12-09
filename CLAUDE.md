@@ -66,3 +66,9 @@ Known gaps:
 - `web/models/` (328 MB) comes from the legacy app and is not published by the Pages workflow. The fp16 weight storage in those ONNX files is
   what breaks WebGPU adapters without `shader-f16` (see the spike README).
 - A very long heredoc containing JavaScript template strings tripped the tool safety check once; write such files with the file tool.
+
+## Deployment (Biff's rules)
+- GitHub Pages deploys from `dev` (`.github/workflows/pages.yml`: builds the wasm with the wasm-bindgen CLI matching `Cargo.lock`, publishes `index.html` + `web/`). The site is `https://biffjezos.github.io/fsd-17/`.
+- **RULE (Biff, 9 Dec 2026): nothing is merged into `dev` unless it significantly improves the app and the improvement was measured.** Work stays on its own branch until then;
+  no PRs to `dev` for small tweaks, refactors or unverified fixes. Biff cannot run a CLI or test on his phone except through the deployed page, so a testable UI is the exception he asked for.
+- The legacy photogrammetry app (and its long list of tuning notes, Dec 2026) still lives in the history of `origin/dev` before the restart and under the tag `legacy-v1`; it was deleted on purpose.
