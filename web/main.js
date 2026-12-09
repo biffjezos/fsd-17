@@ -14,16 +14,7 @@ import { DepthModel, saveModelToFile, loadModelFromFile, resetModels, slotOf, si
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./coi-sw.js').catch(() => {});
 const $ = (id) => document.getElementById(id);
 const params = { get: (k) => { try { return localStorage.getItem('p:' + k); } catch { return null; } } };
-let build = BUILD;
-$('buildTag').textContent = build;
-// Pages can serve the raw files of a branch (no workflow stamp): then ask GitHub for the newest commit of main instead of showing 'dev'.
-if (BUILD === 'dev' && location.hostname.endsWith('github.io')) {
-  const repo = location.pathname.split('/')[1];
-  fetch(`https://api.github.com/repos/${location.hostname.split('.')[0]}/${repo}/commits/main`, { headers: { Accept: 'application/vnd.github.sha' } })
-    .then((r) => (r.ok ? r.text() : Promise.reject()))
-    .then((sha) => { build = sha.trim().slice(0, 7); $('buildTag').textContent = build; })
-    .catch(() => {});
-}
+$('buildTag').textContent = BUILD;
 const wasm = await init();
 const engine = new Engine();
 
@@ -155,7 +146,7 @@ function setCam(pose) {
 }
 function stats() {
   $('stats').textContent =
-    `build ${build} · ${engine.count().toLocaleString()} surfels` +
+    `build ${BUILD} · ${engine.count().toLocaleString()} surfels` +
     (state.mode === 'live' ? (live.file ? ' · footage' : sensor.ok ? ' · gyro tracking' : ' · fixed camera (no motion sensor)') : '') +
     (model ? ` · model ${model.kind}/${model.ep} (${model.source}, ${model.mb.toFixed(0)} MB)` : '') +
     ((state.show === 'splats' || state.show === 'scene') && state.gaussInfo ? ` · ${state.gaussInfo}` : '') +
