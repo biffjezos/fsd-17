@@ -230,6 +230,9 @@ pub fn report(text: &str) -> String {
     let (mut ori_plain_n, mut ori_plain_abs) = (0usize, 0usize);
     let (mut speeds, mut accs) = (vec![], vec![]);
     let mut cap_t: Vec<f64> = vec![];
+    // screen rotations (t, angle) and the distinct frame sizes seen: (w, h, first t, count)
+    let mut rotations: Vec<(f64, f64)> = vec![];
+    let mut sizes: Vec<(f64, f64, f64, usize)> = vec![];
     let mut max_rot = 0f64;
     for r in &recs {
         match r {
@@ -308,6 +311,12 @@ pub fn report(text: &str) -> String {
             }
             Record::Frame(f) => {
                 frames.push(f.t);
+                if let (Some(w), Some(h)) = (f.w, f.h) {
+                    match sizes.iter_mut().find(|x| x.0 == w && x.1 == h) {
+                        Some(x) => x.3 += 1,
+                        None => sizes.push((w, h, f.t, 1)),
+                    }
+                }
                 if let Some(ct) = f.ct {
                     cap_t.push(ct);
                     cap_lat.push(f.t - ct);
@@ -324,7 +333,7 @@ pub fn report(text: &str) -> String {
             }
             Record::Mark { t, label } => marks.push((*t, label.clone())),
             Record::Note { t, text } => notes.push((*t, text.clone())),
-            Record::Screen { .. } => {}
+            Record::Screen { t, angle } => rotations.push((*t, *angle)),
         }
     }
     let Some(m) = meta else {
@@ -392,6 +401,37 @@ pub fn report(text: &str) -> String {
         fmt(cap_med, " ms"),
         cap_med.map_or("-".into(), |g| format!("{:.1}", 1000.0 / g)),
         fmt(cap_p95, " ms")
+    );
+    let shape = |w: f64, h: f64| if w > h { "landscape" } else { "portrait" };
+    let first = sizes
+        .first()
+        .map(|x| format!("{} {}x{}", shape(x.0, x.1), x.0, x.1));
+    let _ = writeln!(
+        out,
+        "- video shape: {}; screen at start {} deg{}",
+        first.unwrap_or_else(|| "no frame sizes logged".into()),
+        m.screen_angle,
+        if rotations.is_empty() && sizes.len() <= 1 {
+            "; no rotation or size change during the recording".to_string()
+        } else {
+            let mut parts = vec![];
+            for (t, a) in &rotations {
+                parts.push(format!(
+                    "screen turned to {a} deg at t={:.1}s",
+                    (t - m.start_t) / 1000.0
+                ));
+            }
+            for x in sizes.iter().skip(1) {
+                parts.push(format!(
+                    "frame size became {}x{} ({}) at t={:.1}s",
+                    x.0,
+                    x.1,
+                    shape(x.0, x.1),
+                    (x.2 - m.start_t) / 1000.0
+                ));
+            }
+            format!("; CHANGED during the recording: {}", parts.join(", "))
+        }
     );
     let _ = writeln!(
         out,
@@ -606,5 +646,38 @@ mod tests {
         let first = r.lines().find(|l| l.contains("from start")).expect(&r);
         assert!(first.contains("pan 0 deg"), "{first}");
         assert!(first.contains("tilt 0 deg"), "{first}");
+    }
+
+    #[test]
+    fn flags_a_rotation_in_the_middle() {
+        let meta = r#"{"k":"meta","v":1,"ua":"x","start_t":0,"time_origin_ms":0,"screen_w":360,"screen_h":800,"screen_angle":0,"video_mime":"video/mp4"}"#;
+        let mut text = format!("{meta}\n");
+        for i in 0..20 {
+            let (w, h) = if i < 10 { (480, 640) } else { (640, 480) };
+            let t = i as f64 * 33.3;
+            if i == 10 {
+                text.push_str(&format!("{{\"k\":\"screen\",\"t\":{t},\"angle\":90}}\n"));
+            }
+            text.push_str(&format!(
+                r#"{{"k":"frame","t":{t},"n":{i},"mt":0,"ct":null,"rt":null,"pt":0,"w":{w},"h":{h}}}"#
+            ));
+            text.push('\n');
+        }
+        let r = report(&text);
+        assert!(r.contains("portrait 480x640"), "{r}");
+        assert!(
+            r.contains("CHANGED during the recording: screen turned to 90 deg"),
+            "{r}"
+        );
+        assert!(r.contains("frame size became 640x480 (landscape)"), "{r}");
+        let quiet = report(
+            &text
+                .lines()
+                .filter(|l| !l.contains("\"w\":640"))
+                .filter(|l| !l.contains("screen\""))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        assert!(quiet.contains("no rotation or size change"), "{quiet}");
     }
 }
