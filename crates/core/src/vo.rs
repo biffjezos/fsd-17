@@ -15,7 +15,9 @@ impl Gray {
     /// From RGBA bytes (what a canvas gives), using the Rec. 601 weights.
     pub fn from_rgba(w: usize, h: usize, rgba: &[u8]) -> Gray {
         let d = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(w * h)
             .map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32)
             .collect();

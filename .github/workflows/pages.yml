@@ -27,7 +27,7 @@ jobs:
           curl -sL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-x86_64-unknown-linux-musl.tar.gz" | tar xz
           echo "WASM_BINDGEN=$PWD/wasm-bindgen-$V-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
       - run: ./tools/build_web.sh
-      - name: Perception page (the depth network: fp32 copy of the model, burn code generation, wasm, gzipped weights)
+      - name: Perception page (depth network, fp32 model copy, burn codegen, wasm, gzipped weights)
         run: |
           pip install onnx numpy
           V1=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)
