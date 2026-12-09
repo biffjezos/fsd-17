@@ -150,3 +150,6 @@ What was checked against the docs, what was found, what was measured. All number
 
 ## Commit id in the app (9 Dec 2026)
 - The app shows the commit id (bottom-right badge + status line) from `web/version.js`, which is **generated, untracked and has no fallback**: `tools/stamp.sh` locally (`render_footage.mjs` runs it), the Pages workflow at deploy. Without the file the app does not start: run `tools/stamp.sh` before serving `web/` by hand.
+
+## RULE: deploy only significant improvements (Biff, 9 Dec 2026)
+- Nothing is merged into `dev` (the Pages deploy branch) unless it significantly improves the app and the improvement was measured (before/after numbers or screenshots, ideally on a real clip). Work stays on its own branch until then. Do not open or merge PRs to `dev` for small tweaks, refactors or unverified fixes.
