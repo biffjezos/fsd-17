@@ -37,6 +37,8 @@ struct Rec {
     n_ori: u32,
     /// Events that arrived with every value null (what Chrome sends when a sensor is missing or blocked).
     n_empty: u32,
+    /// Id of the live frame-callback loop; an older loop that wakes up in a later recording stops itself.
+    frame_gen: u32,
     n_gps: u32,
     n_frame: u32,
     last_gps: Option<(f64, Option<f64>)>,
@@ -528,10 +530,15 @@ fn install_frame_loop(rec: &Shared, video: &HtmlVideoElement) {
     }
     let r = rec.clone();
     let again = register.clone();
+    let gen = {
+        let mut s = rec.borrow_mut();
+        s.frame_gen += 1;
+        s.frame_gen
+    };
     *slot.borrow_mut() = Some(Closure::new(move |cb_now: f64, md: JsValue| {
         {
             let mut s = r.borrow_mut();
-            if !s.running {
+            if s.frame_gen != gen || !s.running {
                 return;
             }
             let n = num(&md, "presentedFrames").unwrap_or(0.0) as u32;

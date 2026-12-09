@@ -55,6 +55,16 @@ Known gaps:
   headless has no wake-lock permission; Chrome sends one all-null `devicemotion`/`deviceorientation` event when no sensor exists (the recorder
   logs it and does not count it as data, so the status line warns).
 
+## First real-phone recordings (9 Dec 2026, Biff's Android 10, Chrome 158, back camera 720x1280)
+Read from the on-page report he pasted (old report format):
+- IMU about 60 Hz (gap median 16.7 ms, p95 17.7), orientation about 58 Hz per stream (absolute and relative both arrive, so the combined rate is about 116/s), delivery latency 0.1 ms,
+  `captureTime` present on every frame (callback minus capture about 5-6 ms), `receiveTime` absent. Frames ran at 25-30 fps with 66 ms gaps (15 fps) now and then.
+- Recording 1 (23 s, indoors): one 2.7 s stall of both IMU and orientation while the camera kept going (cause unknown; the new report prints stall times and the recorder now logs page hidden/visible).
+  GPS: no fix in 23 s (timeout, indoors), so GPS speed availability is still unknown.
+- Recording 2 (6 s, deliberate tilting): "peak rotation rate 0.0" although 369 IMU samples arrived. The old report could not say whether the gyro values were null, exactly zero or the phone was still.
+  The new report counts samples with numbers / exactly zero / all-null and prints how far each orientation stream turned. **Open: does devicemotion.rotationRate carry real values on this phone?** If not, rotation must come from the orientation stream.
+- BUG found by that report and fixed: a second recording in the same page logged every frame twice (an old `requestVideoFrameCallback` loop survived Stop and woke up in the next recording). `tools/test_recorder.mjs` now records twice; the old code gives log 514 vs video 256, the fix 255 vs 255.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.

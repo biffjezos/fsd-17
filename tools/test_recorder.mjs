@@ -58,6 +58,13 @@ page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 await page.goto(base, { waitUntil: 'load' });
 await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Ready'), null, { timeout: 15000 });
 
+// A first, short recording in the same page: a second recording must not log frames twice (real-phone bug, 9 Dec).
+await page.click('#start');
+await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('● REC'), null, { timeout: 20000 });
+await page.waitForTimeout(1500);
+await page.click('#stop');
+await page.waitForFunction(() => document.querySelectorAll('#links a').length === 2, null, { timeout: 30000 });
+
 await page.click('#start');
 await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('● REC'), null, { timeout: 20000 });
 
