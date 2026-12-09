@@ -8,6 +8,7 @@
 // reconstruction places fewer than --min-placed frames (default 8), so it can serve as a regression check.
 import { createRequire } from 'node:module';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,7 @@ const dumpDir = opt('dump', null);   // keyframes in the format of `SFM_DUMP=dir
 const [video, outDir] = args;
 if (!video || !outDir) { console.error('usage: render_footage.mjs <video> <outDir> [--ort dir] [--timeout s] [--min-placed n]'); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });
+execFileSync(new URL('./stamp.sh', import.meta.url).pathname); // web/version.js = current commit id (the app has no fallback)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.json': 'application/json', '.css': 'text/css' };
@@ -51,6 +53,8 @@ if (ortDir) {
   });
 }
 if (sets.length) await ctx.addInitScript((kv) => { for (const p of kv) { const i = p.indexOf('='); localStorage.setItem(p.slice(0, i), p.slice(i + 1)); } }, sets);
+// responsiveness: the longest stretch the page's main thread was blocked (the solve must not freeze the UI)
+await ctx.addInitScript(() => { window.__long = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long = Math.max(window.__long, e.duration); }).observe({ entryTypes: ['longtask'] }); } catch { /* no longtask support */ } });
 const page = await ctx.newPage();
 page.setDefaultTimeout(900000);   // a solve blocks the page's main thread for a while
 const log = fs.createWriteStream(path.join(outDir, 'console.log'));
@@ -81,6 +85,7 @@ const stats = await page.evaluate(() => ({
   placed: window.birdseye.solved?.length ?? (window.birdseye.solved ? Object.keys(window.birdseye.solved).length : 0),
   picks: window.birdseye.picks,
   fovDeg: window.birdseye.state.fov,
+  longestBlockMs: Math.round(window.__long),
 }));
 fs.writeFileSync(path.join(outDir, 'stats.json'), JSON.stringify(stats, null, 1));
 
