@@ -21,6 +21,7 @@
   pre#report { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 8px 0; }
   label.open { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
   label.open input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
   [hidden] { display: none !important; }
   h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
 </style>
@@ -45,6 +46,7 @@
     <input id="open" type="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
   </label>
 </main>
+<div id="build"></div>
 <script type="module">
   // The only script: it loads the Rust/WASM module, which wires up everything above.
   import init from './pkg/birdseye_recorder.js';

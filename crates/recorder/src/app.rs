@@ -93,7 +93,14 @@ fn xyz3(o: &JsValue) -> Option<[Option<f64>; 3]> {
     }
 }
 
+/// The commit this build was made from, set by `tools/build_web.sh` (and so by the Pages workflow).
+pub const BUILD: &str = match option_env!("FSD_COMMIT") {
+    Some(c) => c,
+    None => "unstamped",
+};
+
 pub fn mount() {
+    set_text("build", &format!("build {BUILD}"));
     let rec: Shared = Rc::new(RefCell::new(Rec::default()));
     let on = |id: &str, f: Box<dyn FnMut()>| {
         let c = Closure::<dyn FnMut()>::new(f);
@@ -320,6 +327,10 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
             video_fps: settings.get_frame_rate(),
             camera: Some(cam_desc),
         }));
+        s.push(Record::Note {
+            t: now(),
+            text: format!("build {BUILD}"),
+        });
         if mime.is_empty() {
             s.push(Record::Note {
                 t: t0,
