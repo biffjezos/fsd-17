@@ -1,4 +1,4 @@
-# CLAUDE.md: handoff notes for birdseye
+# CLAUDE.md: handoff notes for Full Space Drama 17 (FSD 17)
 
 Read README.md first. This file has the context the README does not.
 
@@ -72,3 +72,7 @@ Known gaps:
 - **RULE (Biff, 9 Dec 2026): nothing is merged into `dev` unless it significantly improves the app and the improvement was measured.** Work stays on its own branch until then;
   no PRs to `dev` for small tweaks, refactors or unverified fixes. Biff cannot run a CLI or test on his phone except through the deployed page, so a testable UI is the exception he asked for.
 - The legacy photogrammetry app (and its long list of tuning notes, Dec 2026) still lives in the history of `origin/dev` before the restart and under the tag `legacy-v1`; it was deleted on purpose.
+
+## Name and branch (Biff, 9 Dec 2026)
+- The app is called **Full Space Drama 17 (FSD 17)**. "birdseye" survives only as internal crate and file names (`birdseye-core`, `birdseye_recorder.js`); renaming those is not worth the churn.
+- Work happens on `dev` (the default and deploy branch). Ignore `main`.

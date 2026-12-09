@@ -1,4 +1,4 @@
-# birdseye
+# Full Space Drama 17 (FSD 17)
 
 A phone on a bike (or in a hand, walking) → a live top-down 3D view of the surroundings, inspired by Tesla FSD v15's
 "Reality View". Rust everywhere except the HTML for the UI. Compute runs on WebGPU when there is a GPU and on the CPU
