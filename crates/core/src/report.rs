@@ -134,6 +134,7 @@ pub fn report(text: &str) -> String {
     let (mut rot_real, mut rot_null, mut rot_zero) = (0, 0, 0);
     let (mut g_min, mut g_max, mut a_peak) = (f64::MAX, f64::MIN, 0f64);
     let (mut ori_abs, mut ori_rel) = (Turn::default(), Turn::default());
+    let (mut ori_plain_n, mut ori_plain_abs) = (0usize, 0usize);
     let (mut speeds, mut accs) = (vec![], vec![]);
     let mut max_rot = 0f64;
     for r in &recs {
@@ -182,18 +183,24 @@ pub fn report(text: &str) -> String {
                 t,
                 tr,
                 absolute,
+                src,
                 a,
                 b,
                 g,
             } => {
                 ori.push(*t);
                 ori_lat.push(tr - t);
-                if *absolute {
-                    &mut ori_abs
-                } else {
-                    &mut ori_rel
+                let plain = match src.as_deref() {
+                    Some(s) => s == "deviceorientation",
+                    None => !*absolute,
+                };
+                if plain {
+                    ori_plain_n += 1;
+                    if *absolute {
+                        ori_plain_abs += 1;
+                    }
                 }
-                .add(*t, [*a, *b, *g]);
+                if plain { &mut ori_rel } else { &mut ori_abs }.add(*t, [*a, *b, *g]);
             }
             Record::Gps(g) => {
                 gps.push(g.t);
@@ -234,6 +241,85 @@ pub fn report(text: &str) -> String {
         .fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(*t), b.max(*t)));
     let span = ((hi - m.start_t).max(0.0)) / 1000.0;
     let _ = writeln!(out, "log v{}  {}", m.v, m.ua);
+    // plain-language verdict first: what this phone and browser give us
+    let stalls = |ts: &[f64], min: f64| ts.windows(2).filter(|w| w[1] - w[0] > min).count();
+    let _ = writeln!(out, "VERDICT");
+    let _ = writeln!(
+        out,
+        "- gyroscope: {}",
+        if rot_real > 0 {
+            format!("yes ({rot_real} samples, peak {max_rot:.0} deg/s)")
+        } else if rot_null > 0 {
+            format!("NO: rotationRate is null in all {rot_null} motion samples (the browser gets no gyro from this phone; rotation must come from the orientation stream and the video)")
+        } else {
+            "no motion samples".to_string()
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- accelerometer: {}",
+        if imu.len() > acc_missing {
+            format!("yes, {:.0} Hz", imu.len() as f64 / span.max(0.001))
+        } else {
+            "NO".to_string()
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- orientation: {} absolute events{}{}",
+        ori_abs.t.len(),
+        if ori_plain_n > 0 {
+            format!(", {ori_plain_n} plain events")
+        } else {
+            String::new()
+        },
+        if ori_plain_n > 0 && ori_plain_abs * 2 > ori_plain_n {
+            " (plain deviceorientation says absolute=true: no gyro-fused relative orientation, so both streams carry the same compass-based data)"
+        } else {
+            ""
+        }
+    );
+    let fps = frames.len() as f64 / span.max(0.001);
+    let _ = writeln!(
+        out,
+        "- camera: {:.1} frames/s{}",
+        fps,
+        if fps < 27.0 {
+            " (below 30: dark scene, exposure or load)"
+        } else {
+            ""
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- gps: {}",
+        if gps.is_empty() {
+            "no fix at all (indoors, or location off)".to_string()
+        } else {
+            format!(
+                "{} fix(es), accuracy median {}{}, speed given in {} of {}",
+                gps.len(),
+                fmt(median(&mut accs.clone()), " m"),
+                if median(&mut accs.clone()).is_some_and(|a| a > 100.0) {
+                    " (over 100 m: this is a network location, not GPS; go outdoors with a clear sky)"
+                } else {
+                    ""
+                },
+                gps.len() - spd_null,
+                gps.len()
+            )
+        }
+    );
+    let n_stall = stalls(&imu, 500.0) + stalls(&ori, 500.0) + stalls(&frames, 500.0);
+    let _ = writeln!(
+        out,
+        "- stalls over 500 ms (sensors or camera): {}",
+        if n_stall == 0 {
+            "none".to_string()
+        } else {
+            n_stall.to_string()
+        }
+    );
     let _ = writeln!(
         out,
         "video {} {}x{} @ {} fps (requested; actual below)  camera: {}",
@@ -273,15 +359,15 @@ pub fn report(text: &str) -> String {
     let _ = writeln!(out, "accelerometer: {acc_missing} samples without any; gravity vector length {} (9.8 expected); peak acceleration without gravity {a_peak:.1} m/s2",
         if g_min <= g_max { format!("{g_min:.1}..{g_max:.1}") } else { "-".into() });
     for (name, o) in [
-        ("orientation absolute", &ori_abs),
-        ("orientation relative", &ori_rel),
+        ("deviceorientationabsolute events", &ori_abs),
+        ("deviceorientation events", &ori_rel),
     ] {
         if o.t.is_empty() {
             continue;
         }
         let _ = writeln!(
             out,
-            "{name}: {} samples, {:.0}/s; total turned alpha {:.0} beta {:.0} gamma {:.0} deg; range alpha {:.0}..{:.0} beta {:.0}..{:.0} gamma {:.0}..{:.0}",
+            "{name}: {} samples, {:.0}/s; summed change (inflated by noise) alpha {:.0} beta {:.0} gamma {:.0} deg; range alpha {:.0}..{:.0} beta {:.0}..{:.0} gamma {:.0}..{:.0}",
             o.t.len(),
             o.t.len() as f64 / span.max(0.001),
             o.total[0], o.total[1], o.total[2],
@@ -291,8 +377,8 @@ pub fn report(text: &str) -> String {
     let _ = writeln!(out, "gaps:");
     big_gaps("imu", &imu, m.start_t, 500.0, &mut out);
     for (name, o) in [
-        ("orientation absolute", &ori_abs),
-        ("orientation relative", &ori_rel),
+        ("deviceorientationabsolute events", &ori_abs),
+        ("deviceorientation events", &ori_rel),
     ] {
         big_gaps(name, &o.t, m.start_t, 500.0, &mut out);
     }
@@ -336,5 +422,30 @@ mod tests {
         let r = report(text);
         assert!(r.contains("imu"), "{r}");
         assert!(r.contains("log v1"), "{r}");
+    }
+
+    #[test]
+    fn verdict_names_a_phone_without_gyro() {
+        // what Biff's phone sent on 9 Dec: rotationRate null, accelerometer fine, plain deviceorientation with absolute=true
+        let meta = r#"{"k":"meta","v":1,"ua":"x","start_t":0,"time_origin_ms":0,"screen_w":360,"screen_h":800,"screen_angle":0,"video_mime":"video/mp4"}"#;
+        let mut text = String::from(meta);
+        text.push('\n');
+        for i in 0..50 {
+            let t = i as f64 * 16.7;
+            text.push_str(&format!(
+                r#"{{"k":"imu","t":{t},"tr":{t},"interval":16,"rot":[null,null,null],"acc":[0,0,0.1],"acg":[0,0,9.8]}}"#
+            ));
+            text.push('\n');
+            text.push_str(&format!(
+                r#"{{"k":"ori","t":{t},"tr":{t},"absolute":true,"src":"deviceorientation","a":{},"b":80,"g":0}}"#,
+                i as f64
+            ));
+            text.push('\n');
+        }
+        let r = report(&text);
+        assert!(r.contains("gyroscope: NO"), "{r}");
+        assert!(r.contains("accelerometer: yes"), "{r}");
+        assert!(r.contains("no gyro-fused relative orientation"), "{r}");
+        assert!(r.contains("gps: no fix at all"), "{r}");
     }
 }

@@ -427,6 +427,7 @@ fn install_sensors(rec: &Shared) {
                 t: e.time_stamp(),
                 tr,
                 absolute: e.absolute(),
+                src: Some(name.to_string()),
                 a: e.alpha(),
                 b: e.beta(),
                 g: e.gamma(),

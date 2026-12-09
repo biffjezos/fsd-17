@@ -33,6 +33,9 @@ pub enum Record {
         t: f64,
         tr: f64,
         absolute: bool,
+        /// Which listener delivered it (`deviceorientationabsolute` or `deviceorientation`); older logs lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<String>,
         a: Option<f64>,
         b: Option<f64>,
         g: Option<f64>,
@@ -179,6 +182,7 @@ mod tests {
                 t: 1002.0,
                 tr: 1002.1,
                 absolute: true,
+                src: None,
                 a: Some(90.0),
                 b: Some(1.0),
                 g: Some(-3.0),
