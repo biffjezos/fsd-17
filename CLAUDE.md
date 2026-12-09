@@ -65,6 +65,13 @@ Read from the on-page report he pasted (old report format):
   The new report counts samples with numbers / exactly zero / all-null and prints how far each orientation stream turned. **Open: does devicemotion.rotationRate carry real values on this phone?** If not, rotation must come from the orientation stream.
 - BUG found by that report and fixed: a second recording in the same page logged every frame twice (an old `requestVideoFrameCallback` loop survived Stop and woke up in the next recording). `tools/test_recorder.mjs` now records twice; the old code gives log 514 vs video 256, the fix 255 vs 255.
 
+- Recording 3 (24 s, build b355fc7, deliberate tilting and two marks): **`rotationRate` is null in all 1427 motion samples: the browser gets no gyroscope from Biff's phone** (Android 10, model hidden by the UA).
+  Accelerometer fine (gravity length 7.2-13.6 m/s2 while moving), no stalls over 500 ms this time, camera 24.5 fps, GPS one network fix of 2000 m accuracy with null speed (indoors).
+  Orientation arrives at about 117/s because both listeners fire and the plain `deviceorientation` carries `absolute=true` (the browser has no relative orientation without a gyro), so the two streams are
+  compass + accelerometer data, noisy and disturbed by metal (a bike frame). Consequence for step 3 (ego-motion): do NOT plan on gyro rotation priors for this phone; rotation has to come from video (feature or
+  depth based visual odometry) with the absolute orientation as a slow, noisy reference. `Sfm::gyro_edge` ideas from the legacy app do not apply here. Unknown: whether other phones he may use have a gyro
+  (ask for the model, or compare with a second phone). Log field `src` (new) says which listener produced an orientation record.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.
