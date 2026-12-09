@@ -32,7 +32,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "debuginfo"
 
 # not part of the root workspace: burn is heavy and only this page needs it
 [workspace]

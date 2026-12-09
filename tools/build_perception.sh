@@ -7,6 +7,7 @@ cargo build --release --target wasm32-unknown-unknown
 OUT=../../web/pkg-perception
 mkdir -p "$OUT"
 "${WASM_BINDGEN:-wasm-bindgen}" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/birdseye_perception.wasm" --target web --out-dir "$OUT" --no-typescript
-BPK=$(ls "${CARGO_TARGET_DIR:-target}"/wasm32-unknown-unknown/release/build/birdseye-perception-*/out/model/metric_outdoor_196.bpk | head -1)
+BPK=$(find "${CARGO_TARGET_DIR:-target}" -name metric_outdoor_196.bpk | head -1)
+if [ -z "$BPK" ]; then echo "weights file metric_outdoor_196.bpk not found; files named metric_outdoor_196.* :"; find . "${CARGO_TARGET_DIR:-target}" -name 'metric_outdoor_196*' -ls; exit 2; fi
 gzip -9 -c "$BPK" > "$OUT/depth_outdoor_196.bpk.gz"
 ls -la "$OUT"
