@@ -118,8 +118,13 @@ Limits: forward walking/riding makes near objects move too (the similarity fit t
 - The legacy photogrammetry app (and its long list of tuning notes, Dec 2026) still lives in the history of `origin/dev` before the restart and under the tag `legacy-v1`; it was deleted on purpose.
 
 ## Tests for Biff (standing rule, 9 Dec 2026)
-- Biff cannot always test (night, cold). **Everything that needs his phone goes into `TESTS.md`** (id, when, why, steps, what to send); the app shows it on `web/tests.html` with tick-boxes (`crates/recorder/src/tests_page.rs` renders the file, so the list and the page cannot drift).
+- Biff cannot always test (night, cold). **Everything that needs his phone goes into `TESTS.md` in the repository, on GitHub. NOT inside the app** (he said so explicitly: a tests page in the app was removed again).
   Add a test there whenever a new feature needs real-phone data, and keep building meanwhile: nothing waits on the list.
+
+## Target technology (Biff, 9 Dec 2026, said twice, angrily): NO ALTERNATIVES
+- The app is "Tesla's FSD Reality View (he now says FSD 16), scaled down", with **the same technology**: a learned vision network produces shared features from the camera, and a learned generative model redraws the scene from a virtual overhead camera.
+  Do not replace any part of that with a classical shortcut (ground-plane projection, photogrammetry, hand-made occupancy rules) and do not propose "do this instead". Classical code may only be a measuring tool or a test oracle, never the product.
+  A ground-plane top-down projection (`ground.rs`) was started on 9 Dec and thrown away unmerged because of this.
 
 ## Name and branch (Biff, 9 Dec 2026)
 - The app is called **Full Space Drama 17 (FSD 17)**. "birdseye" survives only as internal crate and file names (`birdseye-core`, `birdseye_recorder.js`); renaming those is not worth the churn.

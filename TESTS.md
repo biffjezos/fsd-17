@@ -1,9 +1,9 @@
 # Tests for Biff
 
-The app shows this list on its "Tests to do" page (web/tests.html) with a tick-box per test. Do them whenever it suits you; nothing is blocked on them.
+Do them whenever it suits you; nothing is blocked on them. Tick them off by editing this file on GitHub (change `[ ]` to `[x]` in the title line) or just tell me in the chat.
 Format: `## ID · title`, then `When:`, `Why:`, numbered steps, `Send:` (what to paste into the chat). Newest tests are added at the bottom.
 
-## T1 · Table turn test (indoors, 5 minutes)
+## [ ] T1 · Table turn test (indoors, 5 minutes)
 When: any time, no need to go outside.
 Why: the compass orientation shows spikes of hundreds of degrees per second. A table test with known turns tells me how noisy it is and how accurate a turn is.
 1. Open the recorder, set Camera to 720p, hold the phone upright (portrait is fine) against a book or mug on a table so the camera looks along the table.
@@ -12,7 +12,7 @@ Why: the compass orientation shows spikes of hundreds of degrees per second. A t
 4. Stop and paste the report.
 Send: the whole report (I look at "orientation movement between marks": it should say about 90 degrees per turn and almost nothing while still).
 
-## T2 · Daylight ride walk, with Replay (outdoors, 10 minutes)
+## [ ] T2 · Daylight ride walk, with Replay (outdoors, 10 minutes)
 When: daylight, dry.
 Why: the key question: does the rotation measured from the video agree with the compass? If yes, video can replace the missing gyro.
 1. Landscape, Camera 720p, Frame rate automatic. Start, walk slowly for 20 to 30 seconds.
@@ -21,14 +21,14 @@ Why: the key question: does the rotation measured from the video agree with the 
 4. Open the Replay page, pick both files, leave Field of view at 70 degrees, press Analyse. Note how many seconds it took on the phone.
 Send: the Replay result text, the recorder report, and the seconds Replay took.
 
-## T3 · Can the camera reach 30 fps (outdoors, 5 minutes)
+## [ ] T3 · Can the camera reach 30 fps (outdoors, 5 minutes)
 When: daylight.
 Why: the camera gave 14 to 25 fps. With the "30 required" setting I find out whether that is fixable.
 1. Landscape, Camera 720p, set Frame rate to "30 required". Start, record 20 seconds, Stop.
 2. Same again at Camera 480p with "30 required".
 Send: both reports (the "camera:" lines show the delivered size, fps and the camera's own capture timing; the notes show if the phone refused the request).
 
-## T4 · Handlebar mount (outdoors, only when safe)
+## [ ] T4 · Handlebar mount (outdoors, only when safe)
 When: a quiet, safe path, daylight. Do not touch the phone while riding: press Start before you set off and Stop after you stop.
 Why: vibration, heat, battery, real speed on GPS, and a real view of the road.
 1. Mount the phone landscape on the handlebar, camera forward. Note the battery percentage.
@@ -36,7 +36,7 @@ Why: vibration, heat, battery, real speed on GPS, and a real view of the road.
 3. Save both files, open Replay with them.
 Send: the report, the Replay result, battery before and after, and whether the phone got hot or the page stopped.
 
-## T5 · Long recording (5 minutes, indoors is fine)
+## [ ] T5 · Long recording (5 minutes, indoors is fine)
 When: any time, phone on charge is fine.
 Why: video is held in memory until Stop. I need to know if a 5 minute recording survives on your phone.
 1. Camera 720p. Start, leave the phone on a table for 5 minutes, Stop.

@@ -3,7 +3,6 @@
 
 mod app;
 mod replay;
-mod tests_page;
 mod util;
 
 use wasm_bindgen::prelude::*;
@@ -16,7 +15,5 @@ pub fn main() {
         app::mount();
     } else if util::doc().get_element_by_id("rv-go").is_some() {
         replay::mount();
-    } else if util::doc().get_element_by_id("tl-list").is_some() {
-        tests_page::mount();
     }
 }
