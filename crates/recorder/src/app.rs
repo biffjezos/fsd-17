@@ -39,6 +39,9 @@ struct Rec {
     n_empty: u32,
     /// Id of the live frame-callback loop; an older loop that wakes up in a later recording stops itself.
     frame_gen: u32,
+    /// `deviceorientationabsolute` has delivered: a plain `deviceorientation` event that says absolute is then a duplicate.
+    abs_seen: bool,
+    n_dup_ori: u32,
     n_gps: u32,
     n_frame: u32,
     last_gps: Option<(f64, Option<f64>)>,
@@ -93,6 +96,16 @@ fn xyz3(o: &JsValue) -> Option<[Option<f64>; 3]> {
     }
 }
 
+/// Camera sizes the CAMERA button cycles through (asked for as ideal values; the log records what the phone really gave).
+const SIZES: [(f64, f64, &str); 3] = [
+    (640.0, 480.0, "480p"),
+    (1280.0, 720.0, "720p"),
+    (1920.0, 1080.0, "1080p"),
+];
+thread_local! {
+    static SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
+
 /// The commit this build was made from, set by `tools/build_web.sh` (and so by the Pages workflow).
 pub const BUILD: &str = match option_env!("FSD_COMMIT") {
     Some(c) => c,
@@ -135,6 +148,21 @@ pub fn mount() {
             }),
         );
     }
+    on(
+        "cam",
+        Box::new(|| {
+            let i = (SIZE.with(std::cell::Cell::get) + 1) % SIZES.len();
+            SIZE.with(|c| c.set(i));
+            set_text("cam", &format!("Camera: {} (next recording)", SIZES[i].2));
+        }),
+    );
+    set_text(
+        "cam",
+        &format!(
+            "Camera: {} (next recording)",
+            SIZES[SIZE.with(std::cell::Cell::get)].2
+        ),
+    );
     // report: copy it, or open a saved .jsonl log and check it
     on("copy", Box::new(copy_report));
     {
@@ -248,8 +276,9 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
         set(&o, "ideal", "environment");
         o
     });
-    set(&vc, "width", ideal(1280.0));
-    set(&vc, "height", ideal(720.0));
+    let (sw, sh, _) = SIZES[SIZE.with(std::cell::Cell::get)];
+    set(&vc, "width", ideal(sw));
+    set(&vc, "height", ideal(sh));
     set(&vc, "frameRate", ideal(30.0));
     set(&cam, "video", vc);
     set(&cam, "audio", false);
@@ -332,6 +361,13 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
         s.push(Record::Note {
             t: now(),
             text: format!("build {BUILD}"),
+        });
+        s.push(Record::Note {
+            t: now(),
+            text: format!(
+                "camera setting {}",
+                SIZES[SIZE.with(std::cell::Cell::get)].2
+            ),
         });
         if mime.is_empty() {
             s.push(Record::Note {
@@ -418,6 +454,13 @@ fn install_sensors(rec: &Shared) {
             };
             let mut s = r.borrow_mut();
             if !s.running {
+                return;
+            }
+            if name == "deviceorientationabsolute" {
+                s.abs_seen = true;
+            } else if s.abs_seen && e.absolute() {
+                // same compass-based data again (a phone without gyro sends it twice): not logged
+                s.n_dup_ori += 1;
                 return;
             }
             if e.alpha().is_some() || e.beta().is_some() || e.gamma().is_some() {

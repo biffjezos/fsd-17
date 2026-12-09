@@ -89,8 +89,32 @@ fn ang_diff(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Movement of one orientation stream inside [from, to): pan (alpha, unwrapped across 0/360), tilt (beta) and roll (gamma)
-/// as the span covered and the fastest change over about 0.2 s.
+/// The W3C device orientation (alpha about z, beta about x, gamma about y, degrees) as a rotation matrix
+/// device -> world (x east, y north, z up).
+fn rot(a: f64, b: f64, g: f64) -> [[f64; 3]; 3] {
+    let (a, b, g) = (a.to_radians(), b.to_radians(), g.to_radians());
+    let (ca, sa, cb, sb, cg, sg) = (a.cos(), a.sin(), b.cos(), b.sin(), g.cos(), g.sin());
+    [
+        [ca * cg - sa * sb * sg, -sa * cb, ca * sg + sa * sb * cg],
+        [sa * cg + ca * sb * sg, ca * cb, sa * sg - ca * sb * cg],
+        [-cb * sg, sb, cb * cg],
+    ]
+}
+
+/// Angle of the rotation taking `p` to `q` (degrees).
+fn geodesic(p: &[[f64; 3]; 3], q: &[[f64; 3]; 3]) -> f64 {
+    let mut tr = 0.0;
+    for i in 0..3 {
+        for k in 0..3 {
+            tr += p[k][i] * q[k][i];
+        }
+    }
+    ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// What the back camera did inside [from, to): where it points (compass bearing = pan, elevation = tilt), how the
+/// picture's horizon rolled, and the fastest change over about 0.2 s. Euler angles alone mislead when the phone is
+/// held upright (alpha and gamma trade places there), so everything is computed from the rotation matrix.
 fn segment(o: &Turn, from: f64, to: f64) -> String {
     let pts: Vec<&(f64, [f64; 3])> = o
         .samples
@@ -100,27 +124,38 @@ fn segment(o: &Turn, from: f64, to: f64) -> String {
     if pts.len() < 2 {
         return "no orientation samples".into();
     }
-    // unwrap alpha
-    let mut un = vec![pts[0].1[0]];
-    for w in pts.windows(2) {
-        let mut d = w[1].1[0] - w[0].1[0];
+    let mats: Vec<[[f64; 3]; 3]> = pts.iter().map(|p| rot(p.1[0], p.1[1], p.1[2])).collect();
+    // forward = -(third column) in world coordinates
+    let fwd: Vec<[f64; 3]> = mats
+        .iter()
+        .map(|m| [-m[0][2], -m[1][2], -m[2][2]])
+        .collect();
+    let mut az = vec![fwd[0][0].atan2(fwd[0][1]).to_degrees()];
+    for w in fwd.windows(2) {
+        let mut d = w[1][0].atan2(w[1][1]).to_degrees() - w[0][0].atan2(w[0][1]).to_degrees();
         while d > 180.0 {
             d -= 360.0;
         }
         while d < -180.0 {
             d += 360.0;
         }
-        un.push(un.last().copied().unwrap_or(0.0) + d);
+        az.push(az.last().copied().unwrap_or(0.0) + d);
     }
-    let span = |v: &mut dyn Iterator<Item = f64>| {
-        let (lo, hi) = v.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    let el: Vec<f64> = fwd
+        .iter()
+        .map(|f| f[2].clamp(-1.0, 1.0).asin().to_degrees())
+        .collect();
+    let roll: Vec<f64> = mats
+        .iter()
+        .map(|m| (-m[2][0]).clamp(-1.0, 1.0).asin().to_degrees())
+        .collect();
+    let span = |v: &[f64]| {
+        let (lo, hi) = v
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
         hi - lo
     };
-    let pan = span(&mut un.iter().cloned());
-    let tilt = span(&mut pts.iter().map(|p| p.1[1]));
-    let roll = span(&mut pts.iter().map(|p| p.1[2]));
-    // fastest change over >= 200 ms
-    let mut fast = [0f64; 3];
+    let mut fast = [0f64; 4];
     let mut j = 0;
     for i in 0..pts.len() {
         while j + 1 < i && pts[i].0 - pts[j + 1].0 >= 200.0 {
@@ -128,17 +163,20 @@ fn segment(o: &Turn, from: f64, to: f64) -> String {
         }
         let dt = pts[i].0 - pts[j].0;
         if dt >= 200.0 {
-            let da = (un[i] - un[j]).abs();
-            let db = (pts[i].1[1] - pts[j].1[1]).abs();
-            let dg = (pts[i].1[2] - pts[j].1[2]).abs();
-            for (f, d) in fast.iter_mut().zip([da, db, dg]) {
+            let d = [
+                (az[i] - az[j]).abs(),
+                (el[i] - el[j]).abs(),
+                (roll[i] - roll[j]).abs(),
+                geodesic(&mats[j], &mats[i]),
+            ];
+            for (f, d) in fast.iter_mut().zip(d) {
                 *f = f.max(d / dt * 1000.0);
             }
         }
     }
     format!(
-        "pan {pan:.0} deg (fastest {:.0} deg/s), tilt {tilt:.0} deg ({:.0} deg/s), roll {roll:.0} deg ({:.0} deg/s)",
-        fast[0], fast[1], fast[2]
+        "camera pan {:.0} deg ({:.0} deg/s), tilt {:.0} deg ({:.0} deg/s), horizon roll {:.0} deg ({:.0} deg/s); fastest rotation {:.0} deg/s",
+        span(&az), fast[0], span(&el), fast[1], span(&roll), fast[2], fast[3]
     )
 }
 
@@ -529,7 +567,7 @@ mod tests {
         let meta = r#"{"k":"meta","v":1,"ua":"x","start_t":0,"time_origin_ms":0,"screen_w":360,"screen_h":800,"screen_angle":0,"video_mime":"video/mp4"}"#;
         let mut text = format!("{meta}\n");
         // 0-2 s still; mark at 2 s; 2-4 s pan 90 deg across the 0/360 wrap (330 -> 60); then tilt 40 deg
-        for i in 0..100 {
+        for i in 0..150 {
             let t = i as f64 * 40.0;
             let (a, b) = if t < 2000.0 {
                 (330.0, 80.0)
@@ -551,7 +589,12 @@ mod tests {
         let r = report(&text);
         let line = r.lines().find(|l| l.contains("from mark 1")).expect(&r);
         assert!(line.contains("pan 9") || line.contains("pan 8"), "{line}");
+        assert!(
+            line.contains("tilt 40") || line.contains("tilt 39"),
+            "{line}"
+        );
         let first = r.lines().find(|l| l.contains("from start")).expect(&r);
         assert!(first.contains("pan 0 deg"), "{first}");
+        assert!(first.contains("tilt 0 deg"), "{first}");
     }
 }
