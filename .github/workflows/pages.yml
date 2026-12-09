@@ -31,7 +31,7 @@ jobs:
         run: |
           mkdir -p _site/web
           cp index.html .nojekyll _site/
-          cp web/index.html _site/web/
+          cp web/*.html _site/web/
           cp -r web/pkg _site/web/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

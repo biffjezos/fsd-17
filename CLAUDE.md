@@ -91,6 +91,14 @@ Read from the on-page report he pasted (old report format):
   Compass orientation again showed implausible peaks (fastest rotation 874 deg/s over 0.2 s): treat it as unvalidated and spiky. Next risk to retire: can rotation be recovered from the VIDEO alone (no gyro), checked against
   the compass over the same segments and against a table test with known 90 deg turns.
 
+## Replay page (9 Dec 2026, `web/replay.html`, `crates/recorder/src/replay.rs`, `crates/core/src/{vo,orient}.rs`)
+Picks a video (+ optional ride log), seeks through it every 50/100/200 ms, cuts black bars, measures image motion on a 320 px copy (Shi-Tomasi corners in the upper 70 %, pyramidal Lucas-Kanade, RANSAC similarity: shift, roll, scale),
+turns the centre shift into yaw/pitch with an ASSUMED field of view (button: 60-90 deg), and with a log compares video yaw steps with the compass bearing steps over a +-1.5 s lag search (Pearson r, slope, the field of view that would make them equal).
+Verified: exact-motion unit tests (shift 3.4/-1.7 px within 0.15 px, roll 1.5 deg within 0.2 deg, scale 2 % within 0.6 %); in headless Chromium a known 79 deg pan measured +78 deg; positive control log (300 ms clock offset) gave lag +300 ms, r 0.95, slope 0.94;
+negative control gave r 0.21 "DO NOT AGREE". `tools/make_pan_videos.py` + `tools/test_replay.mjs` reproduce these.
+NOT verified: any real phone ride; the Grok clip (synthetic walk, 832x352 with 88 px black bars each side, 24 fps, 30 s) runs (299/299 steps, 63 % inliers, scale 1.003 per step = forward motion) but has no ground truth and generative video is not geometrically consistent, so it is a smoke test only.
+Limits: forward walking/riding makes near objects move too (the similarity fit takes the dominant motion; far field preferred), blur and plain walls lower the inlier share, the video clock vs log clock is aligned only by the lag search.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.

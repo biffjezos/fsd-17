@@ -19,5 +19,5 @@ web-sys = { version = "0.3", features = [
   "MediaDevices", "MediaStream", "MediaStreamTrack", "MediaTrackSettings", "MediaStreamConstraints",
   "MediaRecorder", "MediaRecorderOptions", "RecordingState", "BlobEvent", "Blob", "BlobPropertyBag", "Url",
   "DeviceMotionEvent", "DeviceRotationRate", "DeviceAcceleration", "DeviceOrientationEvent",
-  "Geolocation", "Screen", "ScreenOrientation", "Event", "EventTarget", "HtmlInputElement", "FileList", "File", "Storage", "console",
+  "Geolocation", "Screen", "ScreenOrientation", "Event", "EventTarget", "HtmlInputElement", "FileList", "File", "HtmlMediaElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "AddEventListenerOptions", "Storage", "console",
 ] }

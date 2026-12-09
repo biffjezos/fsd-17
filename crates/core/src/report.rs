@@ -91,7 +91,7 @@ fn ang_diff(a: f64, b: f64) -> f64 {
 
 /// The W3C device orientation (alpha about z, beta about x, gamma about y, degrees) as a rotation matrix
 /// device -> world (x east, y north, z up).
-fn rot(a: f64, b: f64, g: f64) -> [[f64; 3]; 3] {
+pub(crate) fn rot(a: f64, b: f64, g: f64) -> [[f64; 3]; 3] {
     let (a, b, g) = (a.to_radians(), b.to_radians(), g.to_radians());
     let (ca, sa, cb, sb, cg, sg) = (a.cos(), a.sin(), b.cos(), b.sin(), g.cos(), g.sin());
     [

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>Full Space Drama 17 (FSD 17) · replay</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; display: flex; flex-direction: column; min-height: 100dvh; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; width: 100%; box-sizing: border-box; }
+  .row { display: flex; gap: 10px; }
+  button { flex: 1; padding: 18px 8px; font-size: 18px; border: 0; border-radius: 10px; background: #2b6cff; color: #fff; }
+  button.plain { background: #3a4252; padding: 12px 8px; font-size: 16px; }
+  button:disabled { opacity: .35; }
+  label.pick { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
+  label.pick input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  pre#rv-out { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 0; min-height: 4.5em; }
+  canvas#rv-plot { width: 100%; background: #151a22; border-radius: 10px; }
+  video { display: none; }
+  a.nav { color: #8fb4ff; }
+  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Full Space Drama 17 (FSD 17) · replay: rotation from the video, checked against the compass</h1>
+  <a class="nav" href="./">← Recorder</a>
+  <label class="pick">Video (.mp4 / .webm)
+    <input id="rv-video-file" type="file" accept="video/*">
+  </label>
+  <label class="pick">Sensor log of the same ride (.jsonl), optional
+    <input id="rv-log-file" type="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+  </label>
+  <div class="row"><button id="rv-fov" class="plain">Field of view</button><button id="rv-step" class="plain">Step</button></div>
+  <div class="row"><button id="rv-go">Analyse</button></div>
+  <pre id="rv-out">Loading…</pre>
+  <canvas id="rv-plot" width="640" height="240"></canvas>
+  <video id="rv-video" muted playsinline preload="auto"></video>
+</main>
+<div id="build"></div>
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which wires up everything above.
+  import init from './pkg/birdseye_recorder.js';
+  init();
+</script>
+</body>
+</html>

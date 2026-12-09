@@ -2,6 +2,7 @@
 //! (`birdseye_core::log`). All behaviour is Rust; the page only holds static markup (see `web/index.html`).
 
 mod app;
+mod replay;
 mod util;
 
 use wasm_bindgen::prelude::*;
@@ -9,5 +10,10 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(start)]
 pub fn main() {
     console_error_panic_hook::set_once();
-    app::mount();
+    // one wasm module serves both pages; the markup decides which one is mounted
+    if util::doc().get_element_by_id("start").is_some() {
+        app::mount();
+    } else if util::doc().get_element_by_id("rv-go").is_some() {
+        replay::mount();
+    }
 }
