@@ -1,0 +1,357 @@
+//! Perception page: the depth network (Depth Anything V2 small, metric outdoor) running in Rust with burn, on the CPU
+//! or on WebGPU, chosen with a button. The page (`web/perception.html`) only holds static markup; everything else,
+//! including the download, the decompression, the network and the drawing, is Rust.
+
+use burn::tensor::{Bytes, Device, Tensor, TensorData};
+use std::cell::RefCell;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
+
+mod net {
+    include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_196.rs"));
+}
+
+const SIZE: usize = 196;
+const WEIGHTS: &str = "pkg-perception/depth_outdoor_196.bpk.gz";
+const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+const STD: [f32; 3] = [0.229, 0.224, 0.225];
+
+struct Loaded {
+    device: Device,
+    model: net::Model,
+    backend: &'static str,
+}
+
+thread_local! {
+    static LOADED: RefCell<Option<Loaded>> = const { RefCell::new(None) };
+    static WEBGPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// ---- small DOM helpers
+fn win() -> web_sys::Window {
+    web_sys::window().expect("no window")
+}
+fn doc() -> web_sys::Document {
+    win().document().expect("no document")
+}
+fn now() -> f64 {
+    win().performance().expect("no performance").now()
+}
+fn el<T: JsCast>(id: &str) -> T {
+    doc()
+        .get_element_by_id(id)
+        .unwrap_or_else(|| panic!("missing #{id}"))
+        .dyn_into::<T>()
+        .unwrap_or_else(|_| panic!("#{id} has the wrong type"))
+}
+fn get(o: &JsValue, key: &str) -> JsValue {
+    js_sys::Reflect::get(o, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+}
+fn call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
+    let f: js_sys::Function = get(o, method)
+        .dyn_into()
+        .map_err(|_| JsValue::from_str(&format!("{method} is not available")))?;
+    let a = js_sys::Array::new();
+    for x in args {
+        a.push(x);
+    }
+    f.apply(o, &a)
+}
+fn err_text(e: &JsValue) -> String {
+    if let Some(s) = e.as_string() {
+        return s;
+    }
+    let name = get(e, "name").as_string().unwrap_or_default();
+    let msg = get(e, "message").as_string().unwrap_or_default();
+    format!("{name} {msg}").trim().to_string()
+}
+fn out(text: &str) {
+    el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(text));
+}
+fn backend_name() -> &'static str {
+    if WEBGPU.with(std::cell::Cell::get) {
+        "WebGPU"
+    } else {
+        "CPU"
+    }
+}
+
+#[wasm_bindgen(start)]
+pub fn main() {
+    console_error_panic_hook::set_once();
+    let on = |id: &str, f: Box<dyn FnMut()>| {
+        let c = Closure::<dyn FnMut()>::new(f);
+        el::<web_sys::HtmlElement>(id).set_onclick(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    };
+    el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!(
+        "build {}",
+        option_env!("FSD_COMMIT").unwrap_or("unstamped")
+    )));
+    on(
+        "pc-backend",
+        Box::new(|| {
+            if BUSY.with(std::cell::Cell::get) {
+                return;
+            }
+            WEBGPU.with(|c| c.set(!c.get()));
+            // a model loaded for the other backend is dropped
+            LOADED.with(|l| *l.borrow_mut() = None);
+            show_backend();
+            out("Backend changed. Press Load network (the weights are downloaded again only if the browser did not keep them).");
+        }),
+    );
+    on("pc-load", Box::new(|| spawn(load())));
+    on("pc-run", Box::new(|| spawn(run())));
+    show_backend();
+    let gpu = get(&win().navigator().into(), "gpu");
+    out(&format!(
+        "WebGPU in this browser: {}.\nPress Load network, then pick an image or a video and press Run.",
+        if gpu.is_undefined() { "not available" } else { "available" }
+    ));
+}
+
+fn show_backend() {
+    el::<web_sys::HtmlElement>("pc-backend")
+        .set_text_content(Some(&format!("Backend: {}", backend_name())));
+}
+
+fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
+    if BUSY.with(std::cell::Cell::get) {
+        return;
+    }
+    BUSY.with(|b| b.set(true));
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = f.await {
+            out(&format!("Failed: {}", err_text(&e)));
+        }
+        BUSY.with(|b| b.set(false));
+    });
+}
+
+async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
+    let r: web_sys::Response = JsFuture::from(win().fetch_with_str(url)).await?.dyn_into()?;
+    if !r.ok() {
+        return Err(format!("{url}: HTTP {}", r.status()).into());
+    }
+    let b = JsFuture::from(r.array_buffer()?).await?;
+    Ok(js_sys::Uint8Array::new(&b).to_vec())
+}
+
+async fn load() -> Result<(), JsValue> {
+    let want_gpu = WEBGPU.with(std::cell::Cell::get);
+    let t0 = now();
+    out(&format!("Starting the {} backend…", backend_name()));
+    let device: Device = if want_gpu {
+        Device::wgpu_options()
+            .init_async()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?
+    } else {
+        Device::flex()
+    };
+    let t1 = now();
+    out("Downloading the network (about 50 MB)…");
+    let gz = fetch_bytes(WEIGHTS).await?;
+    let t2 = now();
+    out(&format!("Unpacking {:.0} MB…", gz.len() as f64 / 1e6));
+    let mut raw = Vec::with_capacity(gz.len() * 2);
+    {
+        use std::io::Read;
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_end(&mut raw)
+            .map_err(|e| JsValue::from_str(&format!("could not unpack the weights: {e}")))?;
+    }
+    drop(gz);
+    let t3 = now();
+    out(&format!("Building the network from {:.0} MB of weights…", raw.len() as f64 / 1e6));
+    // let the page repaint before the long, blocking step
+    sleep(30).await;
+    let model = net::Model::from_bytes(Bytes::from_bytes_vec(raw), &device);
+    let t4 = now();
+    LOADED.with(|l| {
+        *l.borrow_mut() = Some(Loaded {
+            device,
+            model,
+            backend: backend_name(),
+        })
+    });
+    out(&format!(
+        "Network loaded on {}.\nbackend start {:.0} ms, download {:.0} ms, unpack {:.0} ms, build {:.0} ms\nNow pick an image or a video and press Run.",
+        backend_name(),
+        t1 - t0,
+        t2 - t1,
+        t3 - t2,
+        t4 - t3
+    ));
+    Ok(())
+}
+
+async fn sleep(ms: i32) {
+    let p = js_sys::Promise::new(&mut |res, _| {
+        let _ = win().set_timeout_with_callback_and_timeout_and_arguments_0(&res, ms);
+    });
+    let _ = JsFuture::from(p).await;
+}
+
+async fn once(target: &web_sys::EventTarget, event: &str, timeout_ms: i32, then: impl FnOnce()) -> Result<(), JsValue> {
+    let p = js_sys::Promise::new(&mut |res, _| {
+        let c = Closure::once_into_js(move || {
+            let _ = res.call0(&JsValue::NULL);
+        });
+        let opts = web_sys::AddEventListenerOptions::new();
+        opts.set_once(true);
+        let _ = target.add_event_listener_with_callback_and_add_event_listener_options(event, c.unchecked_ref(), &opts);
+    });
+    then();
+    let timeout = js_sys::Promise::new(&mut |res, _| {
+        let _ = win().set_timeout_with_callback_and_timeout_and_arguments_0(&res, timeout_ms);
+    });
+    JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&p, &timeout))).await?;
+    Ok(())
+}
+
+fn canvas(id: &str, w: u32, h: u32) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
+    let c: HtmlCanvasElement = el(id);
+    c.set_width(w);
+    c.set_height(h);
+    let ctx: CanvasRenderingContext2d = c.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
+    Ok((c, ctx))
+}
+
+/// The picture to analyse: an image file, or the middle frame of a video file, as RGBA at its own size.
+async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>), JsValue> {
+    let is_video = file.type_().starts_with("video");
+    let url = web_sys::Url::create_object_url_with_blob(file)?;
+    let (src, w, h): (JsValue, u32, u32) = if is_video {
+        let v: web_sys::HtmlVideoElement = el("pc-video");
+        v.set_muted(true);
+        let target: web_sys::EventTarget = v.clone().into();
+        once(&target, "loadeddata", 20000, || v.set_src(&url)).await?;
+        let dur = v.duration();
+        if !dur.is_finite() || v.video_width() == 0 {
+            return Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into());
+        }
+        once(&target, "seeked", 5000, || v.set_current_time(dur / 2.0)).await?;
+        let (w, h) = (v.video_width(), v.video_height());
+        (v.into(), w, h)
+    } else {
+        let img: web_sys::HtmlImageElement = doc().create_element("img")?.dyn_into()?;
+        let target: web_sys::EventTarget = img.clone().into();
+        once(&target, "load", 20000, || img.set_src(&url)).await?;
+        let (w, h) = (img.natural_width(), img.natural_height());
+        if w == 0 {
+            return Err("the browser could not read this image".into());
+        }
+        (img.into(), w, h)
+    };
+    // keep the picture on screen at a sensible size
+    let scale = (640.0 / w as f64).min(1.0);
+    let (dw, dh) = (((w as f64 * scale) as u32).max(1), ((h as f64 * scale) as u32).max(1));
+    let (_c, ctx) = canvas("pc-in", dw, dh)?;
+    call(
+        ctx.as_ref(),
+        "drawImage",
+        &[src, 0.0.into(), 0.0.into(), (dw as f64).into(), (dh as f64).into()],
+    )?;
+    web_sys::Url::revoke_object_url(&url).ok();
+    let data = ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0;
+    Ok((dw as usize, dh as usize, data))
+}
+
+/// RGBA at any size -> the network input: 196x196 (squashed), RGB, 0..1, ImageNet normalisation, planar.
+fn preprocess(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
+    let mut out = vec![0f32; 3 * SIZE * SIZE];
+    for y in 0..SIZE {
+        let sy = ((y as f32 + 0.5) * h as f32 / SIZE as f32 - 0.5).clamp(0.0, h as f32 - 1.0);
+        let (y0, fy) = (sy.floor() as usize, sy - sy.floor());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..SIZE {
+            let sx = ((x as f32 + 0.5) * w as f32 / SIZE as f32 - 0.5).clamp(0.0, w as f32 - 1.0);
+            let (x0, fx) = (sx.floor() as usize, sx - sx.floor());
+            let x1 = (x0 + 1).min(w - 1);
+            for c in 0..3 {
+                let p = |xx: usize, yy: usize| rgba[(yy * w + xx) * 4 + c] as f32;
+                let top = p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx;
+                let bot = p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx;
+                let v = (top * (1.0 - fy) + bot * fy) / 255.0;
+                out[c * SIZE * SIZE + y * SIZE + x] = (v - MEAN[c]) / STD[c];
+            }
+        }
+    }
+    out
+}
+
+/// A warm-to-cool colour ramp (near = warm), t in 0..1.
+fn colour(t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    // piecewise linear through red, yellow, green, cyan, blue
+    let stops: [[f32; 3]; 5] = [[220.0, 40.0, 30.0], [240.0, 200.0, 40.0], [60.0, 190.0, 80.0], [40.0, 190.0, 220.0], [50.0, 60.0, 190.0]];
+    let f = t * 4.0;
+    let i = (f.floor() as usize).min(3);
+    let w = f - i as f32;
+    let mut o = [0u8; 3];
+    for c in 0..3 {
+        o[c] = (stops[i][c] * (1.0 - w) + stops[i + 1][c] * w) as u8;
+    }
+    o
+}
+
+async fn run() -> Result<(), JsValue> {
+    let file = el::<HtmlInputElement>("pc-file")
+        .files()
+        .and_then(|f| f.get(0))
+        .ok_or("Choose an image or a video first.")?;
+    if LOADED.with(|l| l.borrow().is_none()) {
+        return Err("Press Load network first.".into());
+    }
+    out("Reading the picture…");
+    let (w, h, rgba) = load_picture(&file).await?;
+    let input = preprocess(w, h, &rgba);
+    let mut log = String::new();
+    let mut depth: Vec<f32> = vec![];
+    let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
+    for k in 0..4 {
+        let t0 = now();
+        let tensor = LOADED.with(|l| {
+            let b = l.borrow();
+            let l = b.as_ref().expect("loaded");
+            let x = Tensor::<4>::from_data(TensorData::new(input.clone(), [1, 3, SIZE, SIZE]), &l.device);
+            l.model.forward(x)
+        });
+        let data = tensor
+            .into_data_async()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        depth = data.try_to_vec::<f32>().map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        let ms = now() - t0;
+        log += &format!("run {}{}: {:.0} ms\n", k + 1, if k == 0 { " (includes warm-up)" } else { "" }, ms);
+        out(&format!("Running on {backend}…\n{log}"));
+        sleep(10).await;
+    }
+    // statistics and drawing
+    let mut s = depth.clone();
+    s.sort_by(|a, b| a.total_cmp(b));
+    let (lo, med, hi) = (s[0], s[s.len() / 2], s[s.len() - 1]);
+    let p98 = s[(s.len() as f32 * 0.98) as usize];
+    let (_c, ctx) = canvas("pc-depth", SIZE as u32, SIZE as u32)?;
+    let mut px = vec![0u8; SIZE * SIZE * 4];
+    let span = (p98 - lo).max(1e-3);
+    for (i, d) in depth.iter().enumerate() {
+        let c = colour((d - lo) / span);
+        px[i * 4] = c[0];
+        px[i * 4 + 1] = c[1];
+        px[i * 4 + 2] = c[2];
+        px[i * 4 + 3] = 255;
+    }
+    let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(wasm_bindgen::Clamped(&px), SIZE as u32, SIZE as u32)?;
+    ctx.put_image_data(&img, 0.0, 0.0)?;
+    out(&format!(
+        "{backend}: picture {w}x{h} -> network {SIZE}x{SIZE}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
+        if depth.iter().any(|d| !d.is_finite()) { "WARNING: the output contains NaN or infinity\n" } else { "" }
+    ));
+    Ok(())
+}

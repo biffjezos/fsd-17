@@ -18,3 +18,6 @@ spikes/burn-depth/web/burn_depth_spike.js
 spikes/burn-depth/.venv/
 .venv/
 web/version.js
+crates/perception/model/
+crates/perception/target/
+web/pkg-perception/

@@ -27,12 +27,20 @@ jobs:
           curl -sL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-x86_64-unknown-linux-musl.tar.gz" | tar xz
           echo "WASM_BINDGEN=$PWD/wasm-bindgen-$V-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
       - run: ./tools/build_web.sh
-      - name: Assemble static site (the model files are not needed by the recorder, so they are not published yet)
+      - name: Perception page (the depth network: fp32 copy of the model, burn code generation, wasm, gzipped weights)
+        run: |
+          pip install onnx numpy
+          V1=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)
+          V2=$(grep -A1 'name = "wasm-bindgen"' crates/perception/Cargo.lock | grep version | cut -d'"' -f2)
+          [ "$V1" = "$V2" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V2 (perception)"; exit 1; }
+          ./tools/prepare_models.sh
+          ./tools/build_perception.sh
+      - name: Assemble static site
         run: |
           mkdir -p _site/web
           cp index.html .nojekyll _site/
           cp web/*.html _site/web/
-          cp -r web/pkg _site/web/
+          cp -r web/pkg web/pkg-perception _site/web/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

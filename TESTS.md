@@ -42,3 +42,11 @@ Why: video is held in memory until Stop. I need to know if a 5 minute recording 
 1. Camera 720p. Start, leave the phone on a table for 5 minutes, Stop.
 2. Check that both save links appear and the video plays.
 Send: whether it worked, the "video X MB" figure shown just before Stop, and the report.
+
+## [ ] T6 · Depth network on your phone (any time, indoors is fine, 5 minutes)
+When: any time; Wi-Fi recommended (the network is a 57 MB download).
+Why: the depth network is the first learned part of the pipeline. I need to know if it loads and how fast it runs on your phone, on the CPU and on its GPU (WebGPU).
+1. Open the Perception page. Note what the first line says about WebGPU ("available" or "not available").
+2. With "Backend: CPU": press Load network, wait for "Network loaded", pick any photo or a video from the phone, press Run. Note the four run times.
+3. Press the Backend button once (it changes to WebGPU), press Load network again, press Run again. Note the four run times, or the error.
+Send: the page text after step 2 and after step 3 (copy it), the phone model is already known.

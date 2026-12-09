@@ -99,6 +99,15 @@ negative control gave r 0.21 "DO NOT AGREE". `tools/make_pan_videos.py` + `tools
 NOT verified: any real phone ride; the Grok clip (synthetic walk, 832x352 with 88 px black bars each side, 24 fps, 30 s) runs (299/299 steps, 63 % inliers, scale 1.003 per step = forward motion) but has no ground truth and generative video is not geometrically consistent, so it is a smoke test only.
 Limits: forward walking/riding makes near objects move too (the similarity fit takes the dominant motion; far field preferred), blur and plain walls lower the inlier share, the video clock vs log clock is aligned only by the lag search.
 
+## Perception page (9 Dec 2026, `web/perception.html`, `crates/perception`, plan step 2)
+Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at build time and run in Rust (burn 0.22) on `flex` (CPU) or `wgpu` (WebGPU) chosen with a button; download, gunzip (`flate2`, pure Rust), network build and drawing are all Rust.
+- Standalone crate with its own `[workspace]` and `Cargo.lock` (burn is heavy; root CI does not build it; the Pages workflow does). Build chain: `tools/prepare_models.sh` (python `onnx` + `numpy`: fp32 copy of `web/models/metric_outdoor_196.onnx` into `crates/perception/model/`, not committed) then `tools/build_perception.sh` (cargo build, wasm-bindgen, gzip of the burnpack weights into `web/pkg-perception/`, not committed). wasm-bindgen versions of both lock files must match (the workflow checks).
+- Sizes: wasm 13-15 MB (opt-level s, lto, panic abort; the spike's opt-level 3 gave 56 MB), weights 97 MB fp32 -> 57 MB gzip (fp16 weights would break WebGPU adapters without `shader-f16`, so the weights are stored as fp32 and compressed).
+- Verified (headless Chromium, sandbox 4 cores, no GPU): loads in about 1 s locally; one 196x196 frame about 2 s on CPU (single thread); WebGPU (SwiftShader software) about 30 s per frame and the SAME depth statistics as the CPU. Against onnxruntime on the same input: nearest 6.31 vs 6.22 m, median 7.67 vs 7.57, p98 10.00 vs 9.88, farthest 15.19 vs 15.06 (about 1.4 % apart, the input resize differs slightly; the spike showed 2e-5 for identical input).
+- NOT verified: speed on a real GPU, anything on the phone (test T6 in TESTS.md), memory use on the phone (about 100 MB of weights plus the unpacked copy), metric accuracy of the outdoor model on bike footage.
+- The page does not crop black bars: feed pictures without them (a pillarboxed frame reads as very near).
+- Not done yet: segmentation (SegFormer int8 import untried), live camera input, multi-threaded CPU, `wasm-opt`.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.

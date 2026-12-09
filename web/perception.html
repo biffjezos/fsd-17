@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>Full Space Drama 17 (FSD 17) · perception</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; box-sizing: border-box; }
+  .row { display: flex; gap: 10px; }
+  button { flex: 1; padding: 18px 8px; font-size: 18px; border: 0; border-radius: 10px; background: #2b6cff; color: #fff; }
+  button.plain { background: #3a4252; padding: 12px 8px; font-size: 16px; }
+  label.pick { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
+  label.pick input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  pre#pc-out { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 0; min-height: 4.5em; }
+  canvas { width: 100%; background: #151a22; border-radius: 10px; image-rendering: pixelated; }
+  video { display: none; }
+  a.nav { color: #8fb4ff; }
+  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Full Space Drama 17 (FSD 17) · perception: the depth network in Rust, on the CPU or WebGPU</h1>
+  <div><a class="nav" href="./">Recorder</a> · <a class="nav" href="replay.html">Replay</a></div>
+  <div class="row"><button id="pc-backend" class="plain">Backend</button><button id="pc-load">Load network</button></div>
+  <label class="pick">Image or video
+    <input id="pc-file" type="file" accept="image/*,video/*">
+  </label>
+  <div class="row"><button id="pc-run">Run</button></div>
+  <pre id="pc-out">Loading…</pre>
+  <canvas id="pc-in" width="16" height="9"></canvas>
+  <canvas id="pc-depth" width="196" height="196"></canvas>
+  <video id="pc-video" muted playsinline preload="auto"></video>
+</main>
+<div id="build"></div>
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which wires up everything above.
+  import init from './pkg-perception/birdseye_perception.js';
+  init();
+</script>
+</body>
+</html>
