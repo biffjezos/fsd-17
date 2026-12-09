@@ -179,6 +179,8 @@ struct Step {
     roll: f64,
     scale: f64,
     inl: f64,
+    /// where the camera was heading in this step (az, el degrees from the optical axis), if forward motion was found
+    heading: Option<(f32, f32)>,
 }
 
 async fn run(video_file: web_sys::File, log_file: Option<web_sys::File>) -> Result<(), JsValue> {
@@ -213,16 +215,24 @@ async fn run(video_file: web_sys::File, log_file: Option<web_sys::File>) -> Resu
         )?;
         let data = ctx.get_image_data(0.0, 0.0, ww as f64, wh as f64)?.data().0;
         let g = Gray::from_rgba(ww as usize, wh as usize, &data);
-        let m = est.push(g, 0.7);
+        let m = est.push(g, 0.7, fov);
         if k > 0 {
             tried += 1;
             match m {
                 Some(m) => steps.push(Step {
                     t_ms: (t - step_s) * 1000.0,
                     dt_ms: step_s * 1000.0,
-                    yaw: yaw_deg(m.dx, ww as usize, fov) as f64,
-                    pitch: pitch_deg(m.dy, ww as usize, fov) as f64,
-                    roll: (m.roll as f64).to_degrees(),
+                    // rotation with forward motion separated out; the plain shift fit only when there are too few points
+                    yaw: m
+                        .ego
+                        .map_or_else(|| yaw_deg(m.dx, ww as usize, fov), |e| e.yaw.to_degrees())
+                        as f64,
+                    pitch: m.ego.map_or_else(
+                        || pitch_deg(m.dy, ww as usize, fov),
+                        |e| e.pitch.to_degrees(),
+                    ) as f64,
+                    roll: m.ego.map_or(m.roll, |e| e.roll).to_degrees() as f64,
+                    heading: m.ego.and_then(|e| e.heading),
                     scale: m.scale as f64,
                     inl: m.inliers as f64 / m.tracked.max(1) as f64,
                 }),
@@ -301,8 +311,27 @@ fn summary(steps: &[Step], tried: usize, failed: usize, step_s: f64) -> String {
     let mut inl: Vec<f64> = steps.iter().map(|s| s.inl).collect();
     let mut sc: Vec<f64> = steps.iter().map(|s| s.scale).collect();
     let mut roll: Vec<f64> = steps.iter().map(|s| s.roll.abs()).collect();
+    let mut haz: Vec<f64> = steps
+        .iter()
+        .filter_map(|s| s.heading.map(|h| h.0 as f64))
+        .collect();
+    let mut hel: Vec<f64> = steps
+        .iter()
+        .filter_map(|s| s.heading.map(|h| h.1 as f64))
+        .collect();
+    let fwd = if haz.is_empty() {
+        "forward motion: none found, rotation fitted alone\n".to_string()
+    } else {
+        format!(
+            "forward motion separated from the rotation in {} of {} steps; heading median {:+.0}° right, {:+.0}° up of the optical axis\n",
+            haz.len(),
+            steps.len(),
+            median(&mut haz),
+            median(&mut hel)
+        )
+    };
     format!(
-        "estimates: {} of {} frame pairs ({} without one: blur, plain walls or too fast)\nmedian share of tracked points that agree: {:.0} %\nyaw from video: net {net:+.0}°, total path {path:.0}°, fastest {fastest:.0} °/s\npitch from video: net {net_p:+.0}°\nroll per step: median {:.2}°; scale per step: median {:.4} (above 1 = moving forward)\n",
+        "{fwd}estimates: {} of {} frame pairs ({} without one: blur, plain walls or too fast)\nmedian share of tracked points that agree: {:.0} %\nyaw from video: net {net:+.0}°, total path {path:.0}°, fastest {fastest:.0} °/s\npitch from video: net {net_p:+.0}°\nroll per step: median {:.2}°; scale per step: median {:.4} (above 1 = moving forward)\n",
         steps.len(),
         tried,
         failed,

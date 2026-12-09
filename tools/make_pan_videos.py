@@ -6,7 +6,8 @@ Makes, from one still (a 654x352 picture area is cut from x=88 and padded with b
   pan_sine.mp4         16 s, a back-and-forth pan (varying speed, needed for correlation)
   ride_match.jsonl     compass log that follows pan_sine.mp4 with a 300 ms clock offset (positive control: AGREE, lag +300)
   ride_unrelated.jsonl compass log of a different motion (negative control: DO NOT AGREE)
-Then:  node tools/test_replay.mjs <outDir>/pan_known.mp4 - 79 6      and      node tools/test_replay.mjs <outDir>/pan_sine.mp4 <outDir>/ride_match.jsonl"""
+NOTE: pan_known is a flat picture shifted sideways, not a physical rotation: its "79 deg" follows the old centre-shift formula and the page now (correctly) reads about 65. The angle oracle is tools/make_walk_videos.py (a rendered 3D scene) and tools/check_walk_oracle.sh.
+Then:  node tools/test_replay.mjs <outDir>/pan_known.mp4 - 65 6      and      node tools/test_replay.mjs <outDir>/pan_sine.mp4 <outDir>/ride_match.jsonl"""
 import json, math, random, subprocess, sys, os
 
 still, out = sys.argv[1], sys.argv[2]

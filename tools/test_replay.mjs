@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
-const [video, log, expect, tol] = process.argv.slice(2).map((a) => (a === '-' ? undefined : a));
+const [video, log, expect, tol, expectPitch] = process.argv.slice(2).map((a) => (a === '-' ? undefined : a));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
 const server = http.createServer((q, r) => {
@@ -30,6 +30,7 @@ await page.goto('http://localhost:' + server.address().port + '/replay.html');
 await page.waitForFunction(() => document.getElementById('rv-out').textContent.startsWith('Pick a video'), null, { timeout: 15000 });
 await page.setInputFiles('#rv-video-file', video);
 if (log) await page.setInputFiles('#rv-log-file', log);
+for (let i = 0; i < Number(process.env.FOV_CLICKS || 0); i++) await page.click('#rv-fov'); // 70 -> 80 -> 90 -> 60 -> 70
 await page.click('#rv-go');
 await page.waitForFunction(() => /yaw from video|no motion could|Failed/.test(document.getElementById('rv-out').textContent), null, { timeout: 280000 });
 const text = await page.textContent('#rv-out');
@@ -44,5 +45,12 @@ if (expect !== undefined) {
   const net = m ? Number(m[1]) : NaN;
   const ok = Math.abs(net - Number(expect)) <= Number(tol ?? 5);
   console.log((ok ? 'PASS' : 'FAIL') + ' measured net yaw ' + net + ' vs expected ' + expect + ' +/- ' + (tol ?? 5));
-  if (!ok) process.exit(1);
+  let okp = true;
+  if (expectPitch !== undefined) {
+    const mp = text.match(/pitch from video: net ([+-]\d+)°/);
+    const np = mp ? Number(mp[1]) : NaN;
+    okp = Math.abs(np - Number(expectPitch)) <= Number(tol ?? 5);
+    console.log((okp ? 'PASS' : 'FAIL') + ' measured net pitch ' + np + ' vs expected ' + expectPitch + ' +/- ' + (tol ?? 5));
+  }
+  if (!ok || !okp) process.exit(1);
 }

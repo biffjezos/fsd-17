@@ -219,6 +219,22 @@ pub struct Motion {
     /// Points that agree with this motion, and how many were followed.
     pub inliers: usize,
     pub tracked: usize,
+    /// Camera rotation with forward motion separated out (see `fit_ego`); `None` when too few points.
+    pub ego: Option<Ego>,
+}
+
+/// Camera rotation between two frames, from the whole flow field (rotation + expansion about the heading point).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ego {
+    /// Radians in this step: yaw positive = turned right, pitch positive = turned up, roll positive = content clockwise.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    /// Where the camera is heading, as angles from the optical axis in degrees (right, up positive);
+    /// `None` = no forward motion found, pure rotation.
+    pub heading: Option<(f32, f32)>,
+    /// Typical misfit of the points to the chosen model, pixels.
+    pub misfit: f32,
 }
 
 /// A point and where it went (both in centred coordinates).
@@ -251,22 +267,25 @@ fn sim_from(pairs: &[Pair]) -> Option<(f32, f32, f32, f32)> {
     Some((a, b, mx2 - (a * mx - b * my), my2 - (b * mx + a * my)))
 }
 
-/// Dominant similarity motion of `pairs` (points in centred coordinates) by RANSAC; threshold in pixels.
-pub fn fit_similarity(pairs: &[Pair], thr: f32) -> Option<Motion> {
+type Sim = (f32, f32, f32, f32);
+
+fn sim_err(m: &Sim, p: &Pair) -> f32 {
+    let ((x, y), (u, v)) = *p;
+    let (ex, ey) = (m.0 * x - m.1 * y + m.2 - u, m.1 * x + m.0 * y + m.3 - v);
+    (ex * ex + ey * ey).sqrt()
+}
+
+/// Dominant similarity model of `pairs` by RANSAC, refitted on its inliers; threshold in pixels.
+fn loose_model(pairs: &[Pair], thr: f32) -> Option<Sim> {
     if pairs.len() < 6 {
         return None;
     }
-    let err = |m: &(f32, f32, f32, f32), p: &Pair| {
-        let ((x, y), (u, v)) = *p;
-        let (ex, ey) = (m.0 * x - m.1 * y + m.2 - u, m.1 * x + m.0 * y + m.3 - v);
-        (ex * ex + ey * ey).sqrt()
-    };
     let mut seed = 0x9E3779B9u32;
     let mut rnd = |n: usize| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 8) as usize % n
     };
-    let mut best: Option<((f32, f32, f32, f32), usize)> = None;
+    let mut best: Option<(Sim, usize)> = None;
     for _ in 0..150 {
         let (i, j) = (rnd(pairs.len()), rnd(pairs.len()));
         if i == j {
@@ -279,7 +298,7 @@ pub fn fit_similarity(pairs: &[Pair], thr: f32) -> Option<Motion> {
         if !(0.8..1.25).contains(&sc) {
             continue;
         }
-        let n = pairs.iter().filter(|p| err(&m, p) < thr).count();
+        let n = pairs.iter().filter(|p| sim_err(&m, p) < thr).count();
         if best.is_none_or(|b| n > b.1) {
             best = Some((m, n));
         }
@@ -287,10 +306,20 @@ pub fn fit_similarity(pairs: &[Pair], thr: f32) -> Option<Motion> {
     let (mut m, _) = best?;
     // refit on the inliers, twice
     for _ in 0..2 {
-        let inl: Vec<_> = pairs.iter().copied().filter(|p| err(&m, p) < thr).collect();
+        let inl: Vec<_> = pairs
+            .iter()
+            .copied()
+            .filter(|p| sim_err(&m, p) < thr)
+            .collect();
         m = sim_from(&inl)?;
     }
-    let inliers = pairs.iter().filter(|p| err(&m, p) < thr).count();
+    Some(m)
+}
+
+/// Dominant similarity motion of `pairs` (points in centred coordinates) by RANSAC; threshold in pixels.
+pub fn fit_similarity(pairs: &[Pair], thr: f32) -> Option<Motion> {
+    let m = loose_model(pairs, thr)?;
+    let inliers = pairs.iter().filter(|p| sim_err(&m, p) < thr).count();
     Some(Motion {
         dx: m.2,
         dy: m.3,
@@ -298,7 +327,234 @@ pub fn fit_similarity(pairs: &[Pair], thr: f32) -> Option<Motion> {
         scale: (m.0 * m.0 + m.1 * m.1).sqrt(),
         inliers,
         tracked: pairs.len(),
+        ego: None,
     })
+}
+
+/// Rotation basis flows (content motion in pixels per radian of camera yaw right, pitch up, roll) at the centred
+/// point (x, y) for focal length f (pixels). Small-angle, but exact in x and y: rotation flow grows toward the edges.
+fn basis(x: f32, y: f32, f: f32) -> [[f32; 2]; 3] {
+    [
+        [-(f + x * x / f), -(x * y / f)],
+        [x * y / f, f + y * y / f],
+        [-y, x],
+    ]
+}
+
+/// Solves the 3x3 system `a w = b`.
+fn solve3(a: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
+    let det = |m: [[f32; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let mut out = [0f32; 3];
+    for (k, o) in out.iter_mut().enumerate() {
+        let mut m = a;
+        for r in 0..3 {
+            m[r][k] = b[r];
+        }
+        *o = det(m) / d;
+    }
+    Some(out)
+}
+
+/// For one heading point `p` (None = no forward motion): least squares rotation of the flow `pairs`.
+/// With a heading, the flow left over after the rotation must point away from `p` (that is forward motion at any
+/// depth), so only the part perpendicular to that direction is fitted. Returns (rotation, misfit in px, kept points).
+fn rotation_for(
+    pairs: &[Pair],
+    f: f32,
+    p: Option<(f32, f32)>,
+    keep: Option<f32>,
+    w: Option<[f32; 3]>,
+) -> Option<([f32; 3], f32, usize)> {
+    let mut ata = [[0f32; 3]; 3];
+    let mut atb = [0f32; 3];
+    let mut n = 0usize;
+    // one constraint (heading) or two (no heading) per point
+    let rows = |q: &Pair| -> Vec<([f32; 3], f32)> {
+        let ((x, y), (u, v)) = *q;
+        let (fx, fy) = (u - x, v - y);
+        let b = basis(x, y, f);
+        match p {
+            Some((px, py)) => {
+                let (ex, ey) = (x - px, y - py);
+                let l = (ex * ex + ey * ey).sqrt();
+                if l < 15.0 {
+                    return vec![];
+                }
+                let (nx, ny) = (-ey / l, ex / l);
+                vec![(
+                    [
+                        nx * b[0][0] + ny * b[0][1],
+                        nx * b[1][0] + ny * b[1][1],
+                        nx * b[2][0] + ny * b[2][1],
+                    ],
+                    nx * fx + ny * fy,
+                )]
+            }
+            None => vec![
+                ([b[0][0], b[1][0], b[2][0]], fx),
+                ([b[0][1], b[1][1], b[2][1]], fy),
+            ],
+        }
+    };
+    let resid = |q: &Pair, w: [f32; 3]| -> f32 {
+        rows(q)
+            .iter()
+            .map(|(a, t)| (a[0] * w[0] + a[1] * w[1] + a[2] * w[2] - t).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    };
+    for q in pairs {
+        if let (Some(k), Some(w)) = (keep, w) {
+            if resid(q, w) > k {
+                continue;
+            }
+        }
+        for (a, t) in rows(q) {
+            for i in 0..3 {
+                for j in 0..3 {
+                    ata[i][j] += a[i] * a[j];
+                }
+                atb[i] += a[i] * t;
+            }
+            n += 1;
+        }
+    }
+    if n < 12 {
+        return None;
+    }
+    // tiny ridge: a few degrees of freedom are weakly constrained on a narrow set of points
+    for (i, r) in ata.iter_mut().enumerate() {
+        r[i] += 1e-3 * n as f32;
+    }
+    let w = solve3(ata, atb)?;
+    // misfit over the points that were used, and the contraction penalty (flow must point away from p)
+    let mut sum = 0f32;
+    let mut cnt = 0usize;
+    let mut contract = 0f32;
+    for q in pairs {
+        let r = rows(q);
+        if r.is_empty() {
+            continue;
+        }
+        let e = resid(q, w);
+        if let Some(k) = keep {
+            if e > k {
+                continue;
+            }
+        }
+        sum += e * e;
+        cnt += 1;
+        if let Some((px, py)) = p {
+            let ((x, y), (u, v)) = *q;
+            let b = basis(x, y, f);
+            let (rx, ry) = (
+                u - x - (w[0] * b[0][0] + w[1] * b[1][0] + w[2] * b[2][0]),
+                v - y - (w[0] * b[0][1] + w[1] * b[1][1] + w[2] * b[2][1]),
+            );
+            let (ex, ey) = (x - px, y - py);
+            let rad = (rx * ex + ry * ey) / (ex * ex + ey * ey).sqrt().max(1.0);
+            contract += rad.min(0.0).powi(2);
+        }
+    }
+    if cnt < 12 {
+        return None;
+    }
+    let misfit = (sum / cnt as f32).sqrt() + (contract / cnt as f32).sqrt();
+    Some((w, misfit, cnt))
+}
+
+/// Pixels of misfit that a heading 90 degrees off the optical axis must beat (see `fit_ego`).
+const AXIS_PRIOR: f32 = 0.05;
+
+/// Camera rotation from the flow of `pairs` (centred coordinates, working pixels) for focal length `f` (pixels).
+/// A plain shift/roll/scale fit reads forward motion off the image centre as a pan (measured: a camera pointing 25
+/// degrees off the walking direction read as a 57 degree turn over 10 s). Here the flow is explained as camera
+/// rotation plus expansion about a heading point, and the heading point is searched.
+pub fn fit_ego(pairs: &[Pair], f: f32, may_move_forward: bool) -> Option<Ego> {
+    if pairs.len() < 20 {
+        return None;
+    }
+    let rot_only = rotation_for(pairs, f, None, None, None)?;
+    if !may_move_forward {
+        let w = rot_only.0;
+        return Some(Ego {
+            yaw: w[0],
+            pitch: w[1],
+            roll: w[2],
+            heading: None,
+            misfit: rot_only.1,
+        });
+    }
+    // coarse search over the heading direction, then refine
+    let at = |az: f32, el: f32| (f * az.to_radians().tan(), -f * el.to_radians().tan());
+    let mut best: Option<(f32, f32, f32, [f32; 3])> = None; // misfit, az, el, rotation
+    let try_p = |az: f32, el: f32, best: &mut Option<(f32, f32, f32, [f32; 3])>| {
+        if let Some((w, m, _)) = rotation_for(pairs, f, Some(at(az, el)), None, None) {
+            // tie-break towards the optical axis: where the picture has no depth variation (one flat wall) every heading
+            // on a ridge fits equally well, and the nearest to the axis is the one that can never be worse than a plain shift fit
+            let m = m + AXIS_PRIOR * (az * az + el * el).sqrt() / 90.0;
+            if best.is_none_or(|b| m < b.0) {
+                *best = Some((m, az, el, w));
+            }
+        }
+    };
+    let mut az = -80.0;
+    while az <= 80.0 {
+        let mut el = -80.0;
+        while el <= 80.0 {
+            try_p(az, el, &mut best);
+            el += 10.0;
+        }
+        az += 10.0;
+    }
+    let (_, a0, e0, _) = best?;
+    let mut step = 5.0;
+    let (mut ca, mut ce) = (a0, e0);
+    for _ in 0..3 {
+        for da in [-1.0, 0.0, 1.0] {
+            for de in [-1.0, 0.0, 1.0] {
+                try_p(ca + da * step, ce + de * step, &mut best);
+            }
+        }
+        let b = best?;
+        ca = b.1;
+        ce = b.2;
+        step /= 2.0;
+    }
+    let (m_head, ha, he, w_head) = best?;
+    // trim gross outliers (moving objects, tracker slips) at 2.5 robust sigma and refit at the chosen heading
+    let trim = (2.5 * m_head.max(0.4)).max(1.0);
+    let (w, m, heading) = match rotation_for(pairs, f, Some(at(ha, he)), Some(trim), Some(w_head)) {
+        Some((w2, m2, _)) => (w2, m2, Some((ha, he))),
+        None => (w_head, m_head, Some((ha, he))),
+    };
+    // forward motion only if the heading model explains the flow clearly better than rotation alone
+    if m < 0.8 * rot_only.1 {
+        Some(Ego {
+            yaw: w[0],
+            pitch: w[1],
+            roll: w[2],
+            heading,
+            misfit: m,
+        })
+    } else {
+        let w = rot_only.0;
+        Some(Ego {
+            yaw: w[0],
+            pitch: w[1],
+            roll: w[2],
+            heading: None,
+            misfit: rot_only.1,
+        })
+    }
 }
 
 /// Feeds frames one by one and returns the motion since the previous one.
@@ -318,7 +574,7 @@ impl Estimator {
     }
     /// `far_fraction`: only the top part of the picture is used (the far field moves with rotation, the near
     /// ground mostly with translation).
-    pub fn push(&mut self, g: Gray, far_fraction: f32) -> Option<Motion> {
+    pub fn push(&mut self, g: Gray, far_fraction: f32, hfov_deg: f32) -> Option<Motion> {
         let pyr = Pyr::new(g, 3);
         let out = self.prev.as_ref().and_then(|prev| {
             let b = prev.base();
@@ -331,7 +587,20 @@ impl Estimator {
                 .zip(moved)
                 .filter_map(|(p, q)| q.map(|q| ((p.0 - cx, p.1 - cy), (q.0 - cx, q.1 - cy))))
                 .collect();
-            fit_similarity(&pairs, 1.0)
+            let mut m = fit_similarity(&pairs, 1.0)?;
+            let f = (b.w as f32 / 2.0) / (hfov_deg.to_radians() / 2.0).tan();
+            // gross tracker failures out first (loose, 6 px around the best similarity), then the rotation fit
+            let near: Vec<Pair> = match loose_model(&pairs, 6.0) {
+                Some(mdl) => pairs
+                    .iter()
+                    .copied()
+                    .filter(|q| sim_err(&mdl, q) < 6.0)
+                    .collect(),
+                None => pairs.clone(),
+            };
+            // a heading is only searched when the picture really grows (0.3 % per step); otherwise it would be free to absorb a pan
+            m.ego = fit_ego(&near, f, (m.scale - 1.0).abs() > 0.003);
+            Some(m)
         });
         self.prev = Some(pyr);
         out
@@ -386,8 +655,8 @@ mod tests {
         let a = render(w, h, |x, y| (x, y));
         let b = render(w, h, map);
         let mut e = Estimator::new();
-        assert!(e.push(a, 0.8).is_none());
-        e.push(b, 0.8).expect("a motion")
+        assert!(e.push(a, 0.8, 70.0).is_none());
+        e.push(b, 0.8, 70.0).expect("a motion")
     }
 
     #[test]
@@ -441,7 +710,88 @@ mod tests {
             d: vec![100.0; 320 * 180],
         };
         let mut e = Estimator::new();
-        e.push(flat.clone(), 0.8);
-        assert!(e.push(flat, 0.8).is_none());
+        e.push(flat.clone(), 0.8, 70.0);
+        assert!(e.push(flat, 0.8, 70.0).is_none());
+    }
+
+    /// Flow of a camera that turns by (yaw, pitch, roll) radians and moves forward: rotation flow plus expansion
+    /// about the heading point `p`, each point with its own inverse depth.
+    fn ego_flow(f: f32, w: [f32; 3], p: Option<(f32, f32)>, n: usize) -> Vec<Pair> {
+        let mut seed = 12345u32;
+        let mut r = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        (0..n)
+            .map(|_| {
+                let (x, y) = ((r() - 0.5) * 300.0, (r() - 0.5) * 400.0);
+                let b = basis(x, y, f);
+                let (mut u, mut v) = (
+                    w[0] * b[0][0] + w[1] * b[1][0] + w[2] * b[2][0],
+                    w[0] * b[0][1] + w[1] * b[1][1] + w[2] * b[2][1],
+                );
+                if let Some((px, py)) = p {
+                    let q = 0.004 + 0.03 * r(); // 1 / depth, near points expand more
+                    u += q * (x - px);
+                    v += q * (y - py);
+                }
+                (
+                    (x, y),
+                    (x + u + (r() - 0.5) * 0.4, y + v + (r() - 0.5) * 0.4),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rotation_is_separated_from_forward_motion_off_the_centre() {
+        let f = 230.0;
+        let w = [
+            0.6f32.to_radians(),
+            -0.2f32.to_radians(),
+            0.1f32.to_radians(),
+        ];
+        // heading 25 degrees to the right: the expansion centre is 107 px right of the image centre
+        let p = (f * 25f32.to_radians().tan(), 0.0);
+        let pairs = ego_flow(f, w, Some(p), 200);
+        let e = fit_ego(&pairs, f, true).expect("ego");
+        assert!(
+            (e.yaw - w[0]).abs().to_degrees() < 0.05,
+            "yaw {} vs {}",
+            e.yaw.to_degrees(),
+            w[0].to_degrees()
+        );
+        assert!(
+            (e.pitch - w[1]).abs().to_degrees() < 0.05,
+            "pitch {}",
+            e.pitch.to_degrees()
+        );
+        assert!(
+            (e.roll - w[2]).abs().to_degrees() < 0.1,
+            "roll {}",
+            e.roll.to_degrees()
+        );
+        let (az, _) = e.heading.expect("a heading");
+        assert!((az - 25.0).abs() < 3.0, "heading {az}");
+        // the plain similarity fit reads that same flow as a much bigger turn
+        let sim = fit_similarity(&pairs, 3.0).expect("similarity");
+        assert!(
+            yaw_deg(sim.dx, 320, 70.0).abs() > 1.5 * w[0].to_degrees(),
+            "similarity yaw {}",
+            yaw_deg(sim.dx, 320, 70.0)
+        );
+    }
+
+    #[test]
+    fn a_pure_pan_is_not_given_a_heading() {
+        let f = 230.0;
+        let w = [0.8f32.to_radians(), 0.0, 0.0];
+        let e = fit_ego(&ego_flow(f, w, None, 200), f, false).expect("ego");
+        assert!(e.heading.is_none());
+        assert!(
+            (e.yaw - w[0]).abs().to_degrees() < 0.05,
+            "yaw {}",
+            e.yaw.to_degrees()
+        );
     }
 }

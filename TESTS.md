@@ -6,6 +6,7 @@ Format: `## ID · title`, then `When:`, `Why:`, numbered steps, `Send:` (what to
 ## [ ] T1 · Table turn test (indoors, 5 minutes)
 When: any time, no need to go outside.
 Why: the compass orientation shows spikes of hundreds of degrees per second. A table test with known turns tells me how noisy it is and how accurate a turn is.
+(Replay needs a clip of at least 10 s: with 2.6 s the compass lag search has too few steps to mean anything.)
 1. Open the recorder, set Camera to 720p, hold the phone upright (portrait is fine) against a book or mug on a table so the camera looks along the table.
 2. Start. Leave it completely still for 10 seconds.
 3. Press Mark, turn the phone 90 degrees to the right on the spot (without lifting it), wait 5 seconds. Repeat that 4 times (a full circle), pressing Mark before each turn.
@@ -23,7 +24,7 @@ Send: the Replay result text, the recorder report, and the seconds Replay took.
 
 ## [ ] T2b · Straight walk, phone held fixed (outdoors, 5 minutes)
 When: daylight, dry. Do this before T2.
-Why: the first real Replay (9 Dec, 18.6 s walk) said net yaw -168 deg and net pitch +215 deg with only 23 % of tracked points agreeing. If the phone was not really turned that much, walking forward leaks into the "rotation" and I must correct for it. This is the control: no turning at all.
+Why: the first real Replay (9 Dec, 18.6 s walk) said net yaw -168 deg and net pitch +215 deg with only 23 % of tracked points agreeing. I found and fixed such a leak with a rendered test video (see CLAUDE.md), but real scenes differ: this is the real-world control with no turning at all. Use the build shown bottom-right after the next deploy.
 1. Portrait or landscape (say which), Camera 720p. Start, walk straight for 20 seconds, holding the phone steady and pointing straight ahead. Do not pan or tilt on purpose. Stop. Save both files.
 2. Replay: pick both files, field of view 70 degrees, Analyse.
 Send: the Replay result text. The true turn is about 0 degrees; whatever it says instead is the leak.
