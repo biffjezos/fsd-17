@@ -79,6 +79,13 @@ Read from the on-page report he pasted (old report format):
   The report's earlier pan/roll numbers were Euler-angle artefacts (upright phone: alpha and gamma trade places, peaks of 962 deg/s); `segment` now uses the rotation matrix (camera bearing, elevation, horizon roll, geodesic rate).
   The UA string says "Android 10; K" for every Chrome (frozen User-Agent), so it says nothing about the real Android version or model.
 
+- Camera size experiment (build a5833c7, same phone): the "480p" setting delivered 480x640 at 19.5 fps; the "720p" setting ALSO delivered 480x640 (19.9 fps) although the first outdoor run had given 720x1280;
+  "1080p" failed with "Could not start video source". Frame gaps are multiples of 16.7 ms (vsync of the page), median 50 ms. So resolution is not what limits the frame rate on this phone; suspects are auto-exposure
+  fps ranges or phone load. The recorder now falls back (chosen size -> 720p -> 480p -> no size) and logs every failed request; a "Frame rate: 30 required" button asks for min 30 fps; the report prints the camera's own
+  capture-time gaps to separate "camera is slow" from "page is slow". `tools/test_camera_fallback.mjs` simulates a refused 1080p.
+- Orientation from the compass stream is NOT validated: panning gave "pan 473 deg, up to 1570 deg/s" and a still-ish stretch gave hundreds of deg/s. Walking and hand motion with a magnetometer is noisy; no ground truth yet.
+  Proper test to define before using it: phone on a table turned by a known angle (4 x 90 deg) and held still; compare measured bearing change and the jitter at rest.
+
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).
 - burn 0.22: CPU backend is `flex` (`ndarray` is deprecated); GPU is `wgpu` (+ `webgpu` feature for browsers). ONNX import crate is `burn-onnx`.

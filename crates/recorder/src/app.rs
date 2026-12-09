@@ -104,6 +104,7 @@ const SIZES: [(f64, f64, &str); 3] = [
 ];
 thread_local! {
     static SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+    static FORCE30: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The commit this build was made from, set by `tools/build_web.sh` (and so by the Pages workflow).
@@ -162,6 +163,21 @@ pub fn mount() {
             "Camera: {} (next recording)",
             SIZES[SIZE.with(std::cell::Cell::get)].2
         ),
+    );
+    on(
+        "fps",
+        Box::new(|| {
+            let f = !FORCE30.with(std::cell::Cell::get);
+            FORCE30.with(|c| c.set(f));
+            set_text(
+                "fps",
+                if f {
+                    "Frame rate: 30 required"
+                } else {
+                    "Frame rate: automatic"
+                },
+            );
+        }),
     );
     // report: copy it, or open a saved .jsonl log and check it
     on("copy", Box::new(copy_report));
@@ -262,9 +278,8 @@ fn start(rec: Shared) {
     });
 }
 
-async fn begin(rec: &Shared) -> Result<(), JsValue> {
-    let video: HtmlVideoElement = el("video");
-    // ---- camera
+/// One `getUserMedia` request: an optional ideal size, and whether 30 fps is required (not just preferred).
+async fn try_camera(size: Option<(f64, f64)>, force_fps: bool) -> Result<MediaStream, JsValue> {
     let (cam, vc) = (obj(), obj());
     let ideal = |v: f64| {
         let o = obj();
@@ -276,19 +291,97 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
         set(&o, "ideal", "environment");
         o
     });
-    let (sw, sh, _) = SIZES[SIZE.with(std::cell::Cell::get)];
-    set(&vc, "width", ideal(sw));
-    set(&vc, "height", ideal(sh));
-    set(&vc, "frameRate", ideal(30.0));
+    if let Some((w, h)) = size {
+        set(&vc, "width", ideal(w));
+        set(&vc, "height", ideal(h));
+    }
+    set(&vc, "frameRate", {
+        let o = ideal(30.0);
+        if force_fps {
+            set(&o, "min", 30.0);
+        }
+        o
+    });
     set(&cam, "video", vc);
     set(&cam, "audio", false);
     let devices = win().navigator().media_devices()?;
     let constraints: web_sys::MediaStreamConstraints = cam.unchecked_into();
-    let stream: MediaStream = wasm_bindgen_futures::JsFuture::from(
-        devices.get_user_media_with_constraints(&constraints)?,
-    )
-    .await?
-    .dyn_into()?;
+    wasm_bindgen_futures::JsFuture::from(devices.get_user_media_with_constraints(&constraints)?)
+        .await?
+        .dyn_into()
+}
+
+fn err_text(e: &JsValue) -> String {
+    let name = get(e, "name").as_string().unwrap_or_default();
+    let msg = get(e, "message").as_string().unwrap_or_default();
+    format!("{name} {msg}").trim().to_string()
+}
+
+/// What was asked (for the log), the ideal size, and whether 30 fps is required.
+type Attempt = (String, Option<(f64, f64)>, bool);
+
+/// Opens the camera as chosen on the buttons; when that fails, tries the next simpler request and says so in notes.
+async fn open_camera() -> Result<(MediaStream, Vec<String>), JsValue> {
+    let chosen = SIZE.with(std::cell::Cell::get);
+    let force = FORCE30.with(std::cell::Cell::get);
+    let sz = |i: usize| Some((SIZES[i].0, SIZES[i].1));
+    let mut attempts: Vec<Attempt> = vec![(
+        format!(
+            "{}{}",
+            SIZES[chosen].2,
+            if force { " with 30 fps required" } else { "" }
+        ),
+        sz(chosen),
+        force,
+    )];
+    if force {
+        attempts.push((
+            format!("{}, fps not required", SIZES[chosen].2),
+            sz(chosen),
+            false,
+        ));
+    }
+    for i in [1usize, 0] {
+        if i != chosen {
+            attempts.push((format!("{} fallback", SIZES[i].2), sz(i), false));
+        }
+    }
+    attempts.push(("no size asked".to_string(), None, false));
+    let mut notes = vec![];
+    let mut last = JsValue::from_str("no camera attempt made");
+    for (n, (label, size, f)) in attempts.into_iter().enumerate() {
+        match try_camera(size, f).await {
+            Ok(stream) => {
+                notes.push(format!(
+                    "camera asked for {label}{}",
+                    if n == 0 {
+                        ""
+                    } else {
+                        " (the earlier requests failed)"
+                    }
+                ));
+                return Ok((stream, notes));
+            }
+            Err(e) => {
+                notes.push(format!("camera request '{label}' failed: {}", err_text(&e)));
+                last = e;
+                // a phone often needs a moment to release the camera
+                let _ =
+                    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::new(&mut |res, _| {
+                        let _ =
+                            win().set_timeout_with_callback_and_timeout_and_arguments_0(&res, 300);
+                    }))
+                    .await;
+            }
+        }
+    }
+    Err(last)
+}
+
+async fn begin(rec: &Shared) -> Result<(), JsValue> {
+    let video: HtmlVideoElement = el("video");
+    // ---- camera (falls back to smaller sizes when the phone cannot start the chosen one)
+    let (stream, camera_notes) = open_camera().await?;
     let track: web_sys::MediaStreamTrack = stream.get_video_tracks().get(0).dyn_into()?;
     let settings = track.get_settings();
     video.set_src_object(Some(&stream));
@@ -362,13 +455,9 @@ async fn begin(rec: &Shared) -> Result<(), JsValue> {
             t: now(),
             text: format!("build {BUILD}"),
         });
-        s.push(Record::Note {
-            t: now(),
-            text: format!(
-                "camera setting {}",
-                SIZES[SIZE.with(std::cell::Cell::get)].2
-            ),
-        });
+        for text in camera_notes {
+            s.push(Record::Note { t: now(), text });
+        }
         if mime.is_empty() {
             s.push(Record::Note {
                 t: t0,

@@ -229,6 +229,7 @@ pub fn report(text: &str) -> String {
     let (mut ori_abs, mut ori_rel) = (Turn::default(), Turn::default());
     let (mut ori_plain_n, mut ori_plain_abs) = (0usize, 0usize);
     let (mut speeds, mut accs) = (vec![], vec![]);
+    let mut cap_t: Vec<f64> = vec![];
     let mut max_rot = 0f64;
     for r in &recs {
         match r {
@@ -308,6 +309,7 @@ pub fn report(text: &str) -> String {
             Record::Frame(f) => {
                 frames.push(f.t);
                 if let Some(ct) = f.ct {
+                    cap_t.push(ct);
                     cap_lat.push(f.t - ct);
                 }
                 if let Some(rt) = f.rt {
@@ -373,15 +375,23 @@ pub fn report(text: &str) -> String {
         }
     );
     let fps = frames.len() as f64 / span.max(0.001);
+    let (mut cg, _) = gaps(&cap_t);
+    let cap_med = median(&mut cg.clone());
+    let cap_p95 = pct(&mut cg, 0.95);
     let _ = writeln!(
         out,
-        "- camera: {:.1} frames/s{}",
+        "- camera: {}x{} delivered, {:.1} frames/s seen by the page{}; the camera's own capture times: median gap {} (= {} fps), p95 {}",
+        m.video_w.unwrap_or(0.0),
+        m.video_h.unwrap_or(0.0),
         fps,
         if fps < 27.0 {
-            " (below 30: dark scene, exposure or load)"
+            " (below 30: the camera, not the page, is slow if the capture times say so too)"
         } else {
             ""
-        }
+        },
+        fmt(cap_med, " ms"),
+        cap_med.map_or("-".into(), |g| format!("{:.1}", 1000.0 / g)),
+        fmt(cap_p95, " ms")
     );
     let _ = writeln!(
         out,
