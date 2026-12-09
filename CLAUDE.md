@@ -105,7 +105,9 @@ Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at bui
 - Sizes: wasm 13-15 MB (opt-level s, lto, panic abort; the spike's opt-level 3 gave 56 MB), weights 97 MB fp32 -> 57 MB gzip (fp16 weights would break WebGPU adapters without `shader-f16`, so the weights are stored as fp32 and compressed).
 - Verified (headless Chromium, sandbox 4 cores, no GPU): loads in about 1 s locally; one 196x196 frame about 2 s on CPU (single thread); WebGPU (SwiftShader software) about 30 s per frame and the SAME depth statistics as the CPU. Against onnxruntime on the same input: nearest 6.31 vs 6.22 m, median 7.67 vs 7.57, p98 10.00 vs 9.88, farthest 15.19 vs 15.06 (about 1.4 % apart, the input resize differs slightly; the spike showed 2e-5 for identical input).
 - NOT verified: speed on a real GPU, anything on the phone (test T6 in TESTS.md), memory use on the phone (about 100 MB of weights plus the unpacked copy), metric accuracy of the outdoor model on bike footage.
-- The page does not crop black bars: feed pictures without them (a pillarboxed frame reads as very near).
+- Black bars baked into a file (the Grok clip has 88 px each side) are cut by `birdseye_core::bars` (used by Replay and Perception; five frames over the clip, never more than a third of an axis). The network reads a pillarboxed frame as nearer.
+- Network input is made by `birdseye_core::resize::rgba_to_planar_area` (area average). The first version (bilinear without averaging) made the depth depend on the working resolution: the same frame auto-cropped vs cropped by hand at full resolution differed 5 % in median depth (7.15 vs 7.52 m); with area averaging 0.6 % (6.73 vs 6.69 m). Held-out check: `f10.png` (with bars) vs `f10_hand.png` (hand crop), `tools/test_perception.mjs`.
+- The depth values are only good to a few percent against themselves; the absolute accuracy outdoors is not measured.
 - Deployed and checked 9 Dec 2026 (commit 29399a3): the live page serves the wasm (25 MB) and the weights (56.5 MB gz); `BASE=https://biffjezos.github.io/fsd-17/web/ node tools/test_perception.mjs <picture> cpu` gave the same depth numbers as the local run (nearest 6.31, median 7.67). A colon in a workflow step name once made `pages.yml` invalid YAML (no jobs, silent failure): check `yaml.safe_load` before pushing.
 - Not done yet: segmentation (SegFormer int8 import untried), live camera input, multi-threaded CPU, `wasm-opt`.
 
@@ -126,6 +128,11 @@ Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at bui
 - **RULE (Biff, 9 Dec 2026): nothing is merged into `dev` unless it significantly improves the app and the improvement was measured.** Work stays on its own branch until then;
   no PRs to `dev` for small tweaks, refactors or unverified fixes. Biff cannot run a CLI or test on his phone except through the deployed page, so a testable UI is the exception he asked for.
 - The legacy photogrammetry app (and its long list of tuning notes, Dec 2026) still lives in the history of `origin/dev` before the restart and under the tag `legacy-v1`; it was deleted on purpose.
+
+## Working rules added 9 Dec 2026 (Biff)
+- Stick exactly to the plan. After EVERY push or merge, tell him a short to-do / done list of the plan steps.
+- Scale down for the phone: the product must run on a budget Android phone, so compute is a design input. Every network gets a phone-sized setting (input size, frame rate, number of threads, weight size), chosen by a UI button, and the cost is measured (ms per frame, MB of weights and memory) before it is called good. The 8-core PC is the test machine for speed; the phone is the target.
+- Check workflow YAML parses (`python3 -c "import yaml;yaml.safe_load(open('.github/workflows/pages.yml'))"`) before pushing: a `: ` inside an unquoted step name silently produced a run with no jobs.
 
 ## Tests for Biff (standing rule, 9 Dec 2026)
 - Biff cannot always test (night, cold). **Everything that needs his phone goes into `TESTS.md` in the repository, on GitHub. NOT inside the app** (he said so explicitly: a tests page in the app was removed again).

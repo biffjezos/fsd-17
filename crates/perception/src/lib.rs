@@ -2,6 +2,7 @@
 //! or on WebGPU, chosen with a button. The page (`web/perception.html`) only holds static markup; everything else,
 //! including the download, the decompression, the network and the drawing, is Rust.
 
+use birdseye_core::bars::Bars;
 use burn::tensor::{Bytes, Device, Tensor, TensorData};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -133,7 +134,9 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
 }
 
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
-    let r: web_sys::Response = JsFuture::from(win().fetch_with_str(url)).await?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(win().fetch_with_str(url))
+        .await?
+        .dyn_into()?;
     if !r.ok() {
         return Err(format!("{url}: HTTP {}", r.status()).into());
     }
@@ -167,7 +170,10 @@ async fn load() -> Result<(), JsValue> {
     }
     drop(gz);
     let t3 = now();
-    out(&format!("Building the network from {:.0} MB of weights…", raw.len() as f64 / 1e6));
+    out(&format!(
+        "Building the network from {:.0} MB of weights…",
+        raw.len() as f64 / 1e6
+    ));
     // let the page repaint before the long, blocking step
     sleep(30).await;
     let model = net::Model::from_bytes(Bytes::from_bytes_vec(raw), &device);
@@ -197,14 +203,23 @@ async fn sleep(ms: i32) {
     let _ = JsFuture::from(p).await;
 }
 
-async fn once(target: &web_sys::EventTarget, event: &str, timeout_ms: i32, then: impl FnOnce()) -> Result<(), JsValue> {
+async fn once(
+    target: &web_sys::EventTarget,
+    event: &str,
+    timeout_ms: i32,
+    then: impl FnOnce(),
+) -> Result<(), JsValue> {
     let p = js_sys::Promise::new(&mut |res, _| {
         let c = Closure::once_into_js(move || {
             let _ = res.call0(&JsValue::NULL);
         });
         let opts = web_sys::AddEventListenerOptions::new();
         opts.set_once(true);
-        let _ = target.add_event_listener_with_callback_and_add_event_listener_options(event, c.unchecked_ref(), &opts);
+        let _ = target.add_event_listener_with_callback_and_add_event_listener_options(
+            event,
+            c.unchecked_ref(),
+            &opts,
+        );
     });
     then();
     let timeout = js_sys::Promise::new(&mut |res, _| {
@@ -214,7 +229,11 @@ async fn once(target: &web_sys::EventTarget, event: &str, timeout_ms: i32, then:
     Ok(())
 }
 
-fn canvas(id: &str, w: u32, h: u32) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
+fn canvas(
+    id: &str,
+    w: u32,
+    h: u32,
+) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
     let c: HtmlCanvasElement = el(id);
     c.set_width(w);
     c.set_height(h);
@@ -223,9 +242,12 @@ fn canvas(id: &str, w: u32, h: u32) -> Result<(HtmlCanvasElement, CanvasRenderin
 }
 
 /// The picture to analyse: an image file, or the middle frame of a video file, as RGBA at its own size.
-async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>), JsValue> {
+/// Black bars that are part of the file (letterbox / pillarbox) are cut off: they are not part of the scene, and a
+/// network that sees them reads the picture as nearer. Returns width, height, pixels and a note about the cut.
+async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>, String), JsValue> {
     let is_video = file.type_().starts_with("video");
     let url = web_sys::Url::create_object_url_with_blob(file)?;
+    let mut bars: Option<Bars> = None;
     let (src, w, h): (JsValue, u32, u32) = if is_video {
         let v: web_sys::HtmlVideoElement = el("pc-video");
         v.set_muted(true);
@@ -233,10 +255,23 @@ async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>), J
         once(&target, "loadeddata", 20000, || v.set_src(&url)).await?;
         let dur = v.duration();
         if !dur.is_finite() || v.video_width() == 0 {
-            return Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into());
+            return Err(
+                "the browser could not decode this video (H.264 works, H.265 usually does not)"
+                    .into(),
+            );
         }
-        once(&target, "seeked", 5000, || v.set_current_time(dur / 2.0)).await?;
         let (w, h) = (v.video_width(), v.video_height());
+        // bars are looked for in five frames spread over the clip (a dark scene alone must not look like a bar)
+        let (dw, dh) = shown_size(w, h);
+        let (_c, ctx) = canvas("pc-in", dw, dh)?;
+        let mut b = Bars::new(dw as usize, dh as usize);
+        for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            once(&target, "seeked", 5000, || v.set_current_time(dur * f)).await?;
+            draw(&ctx, v.as_ref(), dw, dh)?;
+            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+        }
+        bars = Some(b);
+        once(&target, "seeked", 5000, || v.set_current_time(dur / 2.0)).await?;
         (v.into(), w, h)
     } else {
         let img: web_sys::HtmlImageElement = doc().create_element("img")?.dyn_into()?;
@@ -248,38 +283,65 @@ async fn load_picture(file: &web_sys::File) -> Result<(usize, usize, Vec<u8>), J
         }
         (img.into(), w, h)
     };
-    // keep the picture on screen at a sensible size
-    let scale = (640.0 / w as f64).min(1.0);
-    let (dw, dh) = (((w as f64 * scale) as u32).max(1), ((h as f64 * scale) as u32).max(1));
+    let (dw, dh) = shown_size(w, h);
     let (_c, ctx) = canvas("pc-in", dw, dh)?;
+    draw(&ctx, &src, dw, dh)?;
+    web_sys::Url::revoke_object_url(&url).ok();
+    let bars = match bars {
+        Some(b) => b,
+        None => {
+            let mut b = Bars::new(dw as usize, dh as usize);
+            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+            b
+        }
+    };
+    let (l, t, pw, ph) = bars.picture();
+    let data = ctx
+        .get_image_data(l as f64, t as f64, pw as f64, ph as f64)?
+        .data()
+        .0;
+    let note = if (pw as u32, ph as u32) == (dw, dh) {
+        format!("picture {pw}x{ph}, no black bars found")
+    } else {
+        format!(
+            "picture {dw}x{dh} -> {pw}x{ph} (black bars cut: left {l}, right {}, top {t}, bottom {})",
+            dw as usize - l - pw,
+            dh as usize - t - ph
+        )
+    };
+    Ok((pw, ph, data, note))
+}
+
+/// The picture is kept on screen at a sensible size.
+fn shown_size(w: u32, h: u32) -> (u32, u32) {
+    let scale = (640.0 / w as f64).min(1.0);
+    (
+        ((w as f64 * scale) as u32).max(1),
+        ((h as f64 * scale) as u32).max(1),
+    )
+}
+
+fn draw(ctx: &CanvasRenderingContext2d, src: &JsValue, dw: u32, dh: u32) -> Result<(), JsValue> {
     call(
         ctx.as_ref(),
         "drawImage",
-        &[src, 0.0.into(), 0.0.into(), (dw as f64).into(), (dh as f64).into()],
+        &[
+            src.clone(),
+            0.0.into(),
+            0.0.into(),
+            (dw as f64).into(),
+            (dh as f64).into(),
+        ],
     )?;
-    web_sys::Url::revoke_object_url(&url).ok();
-    let data = ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0;
-    Ok((dw as usize, dh as usize, data))
+    Ok(())
 }
 
-/// RGBA at any size -> the network input: 196x196 (squashed), RGB, 0..1, ImageNet normalisation, planar.
+/// RGBA at any size -> the network input: 196x196 (squashed, area-averaged), RGB, 0..1, ImageNet normalisation, planar.
 fn preprocess(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
-    let mut out = vec![0f32; 3 * SIZE * SIZE];
-    for y in 0..SIZE {
-        let sy = ((y as f32 + 0.5) * h as f32 / SIZE as f32 - 0.5).clamp(0.0, h as f32 - 1.0);
-        let (y0, fy) = (sy.floor() as usize, sy - sy.floor());
-        let y1 = (y0 + 1).min(h - 1);
-        for x in 0..SIZE {
-            let sx = ((x as f32 + 0.5) * w as f32 / SIZE as f32 - 0.5).clamp(0.0, w as f32 - 1.0);
-            let (x0, fx) = (sx.floor() as usize, sx - sx.floor());
-            let x1 = (x0 + 1).min(w - 1);
-            for c in 0..3 {
-                let p = |xx: usize, yy: usize| rgba[(yy * w + xx) * 4 + c] as f32;
-                let top = p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx;
-                let bot = p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx;
-                let v = (top * (1.0 - fy) + bot * fy) / 255.0;
-                out[c * SIZE * SIZE + y * SIZE + x] = (v - MEAN[c]) / STD[c];
-            }
+    let mut out = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, SIZE, SIZE);
+    for c in 0..3 {
+        for v in &mut out[c * SIZE * SIZE..(c + 1) * SIZE * SIZE] {
+            *v = (*v - MEAN[c]) / STD[c];
         }
     }
     out
@@ -289,7 +351,13 @@ fn preprocess(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
 fn colour(t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
     // piecewise linear through red, yellow, green, cyan, blue
-    let stops: [[f32; 3]; 5] = [[220.0, 40.0, 30.0], [240.0, 200.0, 40.0], [60.0, 190.0, 80.0], [40.0, 190.0, 220.0], [50.0, 60.0, 190.0]];
+    let stops: [[f32; 3]; 5] = [
+        [220.0, 40.0, 30.0],
+        [240.0, 200.0, 40.0],
+        [60.0, 190.0, 80.0],
+        [40.0, 190.0, 220.0],
+        [50.0, 60.0, 190.0],
+    ];
     let f = t * 4.0;
     let i = (f.floor() as usize).min(3);
     let w = f - i as f32;
@@ -309,9 +377,9 @@ async fn run() -> Result<(), JsValue> {
         return Err("Press Load network first.".into());
     }
     out("Reading the picture…");
-    let (w, h, rgba) = load_picture(&file).await?;
+    let (w, h, rgba, cut_note) = load_picture(&file).await?;
+    let mut log = format!("{cut_note}\n");
     let input = preprocess(w, h, &rgba);
-    let mut log = String::new();
     let mut depth: Vec<f32> = vec![];
     let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
     for k in 0..4 {
@@ -319,16 +387,26 @@ async fn run() -> Result<(), JsValue> {
         let tensor = LOADED.with(|l| {
             let b = l.borrow();
             let l = b.as_ref().expect("loaded");
-            let x = Tensor::<4>::from_data(TensorData::new(input.clone(), [1, 3, SIZE, SIZE]), &l.device);
+            let x = Tensor::<4>::from_data(
+                TensorData::new(input.clone(), [1, 3, SIZE, SIZE]),
+                &l.device,
+            );
             l.model.forward(x)
         });
         let data = tensor
             .into_data_async()
             .await
             .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        depth = data.try_to_vec::<f32>().map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        depth = data
+            .try_to_vec::<f32>()
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
         let ms = now() - t0;
-        log += &format!("run {}{}: {:.0} ms\n", k + 1, if k == 0 { " (includes warm-up)" } else { "" }, ms);
+        log += &format!(
+            "run {}{}: {:.0} ms\n",
+            k + 1,
+            if k == 0 { " (includes warm-up)" } else { "" },
+            ms
+        );
         out(&format!("Running on {backend}…\n{log}"));
         sleep(10).await;
     }
@@ -347,7 +425,11 @@ async fn run() -> Result<(), JsValue> {
         px[i * 4 + 2] = c[2];
         px[i * 4 + 3] = 255;
     }
-    let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(wasm_bindgen::Clamped(&px), SIZE as u32, SIZE as u32)?;
+    let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+        wasm_bindgen::Clamped(&px),
+        SIZE as u32,
+        SIZE as u32,
+    )?;
     ctx.put_image_data(&img, 0.0, 0.0)?;
     out(&format!(
         "{backend}: picture {w}x{h} -> network {SIZE}x{SIZE}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",

@@ -154,40 +154,20 @@ async fn find_picture(v: &HtmlVideoElement, dur: f64) -> Result<(f64, f64, f64, 
     let scale = (640.0 / vw).min(1.0);
     let (w, h) = ((vw * scale) as u32, (vh * scale) as u32);
     let (_c, ctx) = canvas(w, h)?;
-    let mut col = vec![0f32; w as usize];
-    let mut row = vec![0f32; h as usize];
+    let mut bars = birdseye_core::bars::Bars::new(w as usize, h as usize);
     for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
         seek(v, dur * f).await?;
         ctx.draw_image_with_html_video_element_and_dw_and_dh(v, 0.0, 0.0, w as f64, h as f64)?;
         let data = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
-        for y in 0..h as usize {
-            for x in 0..w as usize {
-                let p = &data[(y * w as usize + x) * 4..];
-                let l = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
-                col[x] = col[x].max(l);
-                row[y] = row[y].max(l);
-            }
-        }
+        bars.add(&data);
     }
-    let bar = |v: &[f32]| v.iter().take_while(|m| **m < 24.0).count();
-    let (l, r) = (
-        bar(&col),
-        bar(&col.iter().rev().cloned().collect::<Vec<_>>()),
-    );
-    let (t, b) = (
-        bar(&row),
-        bar(&row.iter().rev().cloned().collect::<Vec<_>>()),
-    );
-    // never cut more than a third of an axis (a dark scene is not a bar)
-    let ok = |a: usize, b: usize, n: usize| a + b < n / 3;
-    let (l, r) = if ok(l, r, w as usize) { (l, r) } else { (0, 0) };
-    let (t, b) = if ok(t, b, h as usize) { (t, b) } else { (0, 0) };
+    let (l, t, pw, ph) = bars.picture();
     let inv = 1.0 / scale;
     Ok((
         l as f64 * inv,
         t as f64 * inv,
-        (w as usize - l - r) as f64 * inv,
-        (h as usize - t - b) as f64 * inv,
+        pw as f64 * inv,
+        ph as f64 * inv,
     ))
 }
 

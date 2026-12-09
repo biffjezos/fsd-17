@@ -10,6 +10,7 @@ build = "build.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+birdseye-core = { path = "../core" }
 burn = { version = "0.22", default-features = false, features = ["std", "flex", "wgpu", "webgpu"] }
 burn-store = "0.22"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

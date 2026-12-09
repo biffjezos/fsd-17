@@ -507,9 +507,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "birdseye-core"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "birdseye-perception"
 version = "0.2.0"
 dependencies = [
+ "birdseye-core",
  "burn",
  "burn-onnx",
  "burn-store",
