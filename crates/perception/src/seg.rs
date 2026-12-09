@@ -169,16 +169,27 @@ async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
     Ok(())
 }
 
-pub async fn run() -> Result<(), JsValue> {
-    let input: HtmlInputElement = el("pc-file");
-    let file = input
-        .files()
-        .and_then(|f| f.get(0))
-        .ok_or("Choose an image or a video first.")?;
-    let want_gpu = crate::WEBGPU.with(std::cell::Cell::get);
-    load_weights(want_gpu).await?;
-    segout("Reading the picture…");
-    let (w, h, rgba, cut_note) = load_picture(&file, 1024.0).await?;
+/// Makes sure the weights are loaded for the chosen backend.
+pub async fn ready() -> Result<(), JsValue> {
+    load_weights(crate::WEBGPU.with(std::cell::Cell::get)).await
+}
+
+/// One segmentation result: a class index per pixel at 1/4 of the network input.
+pub struct Seg {
+    pub label: Vec<u8>,
+    pub ow: usize,
+    pub oh: usize,
+    /// network input size, height then width
+    pub ih: usize,
+    pub iw: usize,
+    /// time spent building the network (0 when it was already built)
+    pub build_ms: f64,
+    /// time of the forward pass including readback
+    pub ms: f64,
+}
+
+/// Runs the chosen tier once on an RGBA picture. `ready()` must have been awaited.
+pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let tier = TIER.with(std::cell::Cell::get);
     let portrait = h > w;
     let (lh, lw) = (TIERS[tier].1, TIERS[tier].2);
@@ -187,63 +198,40 @@ pub async fn run() -> Result<(), JsValue> {
     let t_build = now();
     let built = SEG.with(|s| {
         let mut s = s.borrow_mut();
-        let st = s.as_mut().expect("loaded");
+        let st = s.as_mut().ok_or("segmentation weights are not loaded")?;
         if let std::collections::hash_map::Entry::Vacant(e) = st.nets.entry((tier, portrait)) {
             e.insert(Net::build(tier, portrait, &st.raw, &st.device));
-            true
+            Ok::<bool, JsValue>(true)
         } else {
-            false
+            Ok(false)
         }
-    });
-    let build_ms = now() - t_build;
-    let mut input_chw = birdseye_core::resize::rgba_to_planar_area(w, h, &rgba, iw, ih);
+    })?;
+    let build_ms = if built { now() - t_build } else { 0.0 };
+    let mut input_chw = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, iw, ih);
     for c in 0..3 {
         for v in &mut input_chw[c * iw * ih..(c + 1) * iw * ih] {
             *v = (*v - MEAN[c]) / STD[c];
         }
     }
-    let backend = backend_name();
-    let mut log = format!(
-        "{cut_note}\n{} · {} · network input {ih} high x {iw} wide\n",
-        TIERS[tier].0, backend
-    );
-    if built {
-        log += &format!("network built in {build_ms:.0} ms\n");
-    }
-    let mut logits: Vec<f32> = vec![];
-    let mut times = vec![];
-    for k in 0..3 {
-        let t0 = now();
-        let tensor = SEG.with(|s| {
-            let s = s.borrow();
-            let st = s.as_ref().expect("loaded");
-            let x = Tensor::<4>::from_data(
-                TensorData::new(input_chw.clone(), [1, 3, ih, iw]),
-                &st.device,
-            );
-            st.nets[&(tier, portrait)].forward(x)
-        });
-        let data = tensor
-            .into_data_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        logits = data
-            .try_to_vec::<f32>()
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        let ms = now() - t0;
-        times.push(ms);
-        segout(&format!(
-            "{log}run {}{}: {ms:.0} ms",
-            k + 1,
-            if k == 0 { " (includes warm-up)" } else { "" }
-        ));
-        sleep(10).await;
-    }
-    // argmax per pixel at 1/4 of the input, class shares, overlay
+    let t0 = now();
+    let tensor = SEG.with(|s| {
+        let s = s.borrow();
+        let st = s.as_ref().expect("loaded");
+        let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &st.device);
+        st.nets[&(tier, portrait)].forward(x)
+    });
+    let data = tensor
+        .into_data_async()
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+    let logits = data
+        .try_to_vec::<f32>()
+        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+    let ms = now() - t0;
+    // argmax per pixel at 1/4 of the input
     let (oh, ow) = (ih / 4, iw / 4);
     let n = oh * ow;
     let mut label = vec![0u8; n];
-    let mut count = [0usize; 19];
     for (i, l) in label.iter_mut().enumerate() {
         let mut best = (f32::MIN, 0usize);
         for c in 0..19 {
@@ -253,11 +241,28 @@ pub async fn run() -> Result<(), JsValue> {
             }
         }
         *l = best.1 as u8;
-        count[best.1] += 1;
+    }
+    Ok(Seg {
+        label,
+        ow,
+        oh,
+        ih,
+        iw,
+        build_ms,
+        ms,
+    })
+}
+
+/// "road 44 %, vegetation 18 %, ..." for the classes over 0.5 % of the picture.
+pub fn shares(label: &[u8]) -> String {
+    let n = label.len();
+    let mut count = [0usize; 19];
+    for l in label {
+        count[*l as usize] += 1;
     }
     let mut order: Vec<usize> = (0..19).filter(|c| count[*c] * 200 > n).collect();
     order.sort_by_key(|c| std::cmp::Reverse(count[*c]));
-    let shares: Vec<String> = order
+    order
         .iter()
         .map(|c| {
             format!(
@@ -266,21 +271,53 @@ pub async fn run() -> Result<(), JsValue> {
                 100.0 * count[*c] as f64 / n as f64
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub async fn run() -> Result<(), JsValue> {
+    let input: HtmlInputElement = el("pc-file");
+    let file = input
+        .files()
+        .and_then(|f| f.get(0))
+        .ok_or("Choose an image or a video first.")?;
+    ready().await?;
+    segout("Reading the picture…");
+    let (w, h, rgba, cut_note) = load_picture(&file, 1024.0).await?;
+    let tier = TIER.with(std::cell::Cell::get);
+    let mut log = format!("{cut_note}\n{} · {}\n", TIERS[tier].0, backend_name());
+    let mut times = vec![];
+    let mut last = None;
+    for k in 0..3 {
+        let r = infer(w, h, &rgba).await?;
+        if r.build_ms > 0.0 {
+            log += &format!("network built in {:.0} ms\n", r.build_ms);
+        }
+        times.push(r.ms);
+        segout(&format!(
+            "{log}run {}{}: {:.0} ms",
+            k + 1,
+            if k == 0 { " (includes warm-up)" } else { "" },
+            r.ms
+        ));
+        last = Some(r);
+        sleep(10).await;
+    }
+    let r = last.expect("three runs");
     let warm = times[1..].iter().cloned().fold(f64::MAX, f64::min);
     segout(&format!(
         "{log}runs: {}\nwarm run {warm:.0} ms (network input {} high x {} wide)\nclasses over 0.5 % of the picture: {}\n(colours: the usual Cityscapes ones; road purple, sidewalk pink, building grey, vegetation green, sky blue, person red, car dark blue)",
         times.iter().map(|t| format!("{t:.0} ms")).collect::<Vec<_>>().join(", "),
-        ih,
-        iw,
-        shares.join(", ")
+        r.ih,
+        r.iw,
+        shares(&r.label)
     ));
-    draw_overlay(&label, ow, oh, w, h, &rgba)?;
+    draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
     Ok(())
 }
 
 /// The picture with the class colours blended over it.
-fn draw_overlay(
+pub fn draw_overlay(
     label: &[u8],
     ow: usize,
     oh: usize,

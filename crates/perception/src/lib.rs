@@ -112,6 +112,26 @@ pub fn main() {
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-segsize", Box::new(seg::next_tier));
     on("pc-seg", Box::new(|| spawn(seg::run())));
+    on(
+        "pc-live",
+        Box::new(|| {
+            if LIVE.with(std::cell::Cell::get) {
+                LIVE.with(|l| l.set(false));
+            } else {
+                spawn(live());
+            }
+        }),
+    );
+    on(
+        "pc-livemode",
+        Box::new(|| {
+            if !LIVE.with(std::cell::Cell::get) {
+                LIVE_MODE.with(|m| m.set((m.get() + 1) % LIVE_MODES.len()));
+                show_live_mode();
+            }
+        }),
+    );
+    show_live_mode();
     seg::show_tier();
     show_backend();
     let gpu = get(&win().navigator().into(), "gpu");
@@ -380,50 +400,31 @@ fn colour(t: f32) -> [u8; 3] {
     o
 }
 
-async fn run() -> Result<(), JsValue> {
-    let file = el::<HtmlInputElement>("pc-file")
-        .files()
-        .and_then(|f| f.get(0))
-        .ok_or("Choose an image or a video first.")?;
-    if LOADED.with(|l| l.borrow().is_none()) {
-        return Err("Press Load network first.".into());
-    }
-    out("Reading the picture…");
-    let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
-    let mut log = format!("{cut_note}\n");
-    let input = preprocess(w, h, &rgba);
-    let mut depth: Vec<f32> = vec![];
-    let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
-    for k in 0..4 {
-        let t0 = now();
-        let tensor = LOADED.with(|l| {
-            let b = l.borrow();
-            let l = b.as_ref().expect("loaded");
-            let x = Tensor::<4>::from_data(
-                TensorData::new(input.clone(), [1, 3, SIZE, SIZE]),
-                &l.device,
-            );
-            l.model.forward(x)
-        });
-        let data = tensor
-            .into_data_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        depth = data
-            .try_to_vec::<f32>()
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        let ms = now() - t0;
-        log += &format!(
-            "run {}{}: {:.0} ms\n",
-            k + 1,
-            if k == 0 { " (includes warm-up)" } else { "" },
-            ms
+/// One depth pass on a prepared input (196x196 planar). Returns metres per pixel and the time in ms.
+async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
+    let t0 = now();
+    let tensor = LOADED.with(|l| {
+        let b = l.borrow();
+        let l = b.as_ref().ok_or("Press Load network first.")?;
+        let x = Tensor::<4>::from_data(
+            TensorData::new(input.to_vec(), [1, 3, SIZE, SIZE]),
+            &l.device,
         );
-        out(&format!("Running on {backend}…\n{log}"));
-        sleep(10).await;
-    }
-    // statistics and drawing
-    let mut s = depth.clone();
+        Ok::<_, JsValue>(l.model.forward(x))
+    })?;
+    let data = tensor
+        .into_data_async()
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+    let depth = data
+        .try_to_vec::<f32>()
+        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+    Ok((depth, now() - t0))
+}
+
+/// Draws the depth map and returns nearest, median, 98th percentile and farthest (metres).
+fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
+    let mut s = depth.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     let (lo, med, hi) = (s[0], s[s.len() / 2], s[s.len() - 1]);
     let p98 = s[(s.len() as f32 * 0.98) as usize];
@@ -443,9 +444,173 @@ async fn run() -> Result<(), JsValue> {
         SIZE as u32,
     )?;
     ctx.put_image_data(&img, 0.0, 0.0)?;
+    Ok((lo, med, p98, hi))
+}
+
+async fn run() -> Result<(), JsValue> {
+    let file = el::<HtmlInputElement>("pc-file")
+        .files()
+        .and_then(|f| f.get(0))
+        .ok_or("Choose an image or a video first.")?;
+    if LOADED.with(|l| l.borrow().is_none()) {
+        return Err("Press Load network first.".into());
+    }
+    out("Reading the picture…");
+    let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
+    let mut log = format!("{cut_note}\n");
+    let input = preprocess(w, h, &rgba);
+    let mut depth: Vec<f32> = vec![];
+    let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
+    for k in 0..4 {
+        let (d, ms) = depth_infer(&input).await?;
+        depth = d;
+        log += &format!(
+            "run {}{}: {:.0} ms\n",
+            k + 1,
+            if k == 0 { " (includes warm-up)" } else { "" },
+            ms
+        );
+        out(&format!("Running on {backend}…\n{log}"));
+        sleep(10).await;
+    }
+    let (lo, med, p98, hi) = draw_depth(&depth)?;
     out(&format!(
         "{backend}: picture {w}x{h} -> network {SIZE}x{SIZE}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
         if depth.iter().any(|d| !d.is_finite()) { "WARNING: the output contains NaN or infinity\n" } else { "" }
     ));
     Ok(())
+}
+
+// ---- live camera
+
+thread_local! {
+    static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIVE_MODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const LIVE_MODES: [&str; 3] = ["depth", "segmentation", "depth and segmentation"];
+
+fn show_live_mode() {
+    el::<web_sys::HtmlElement>("pc-livemode").set_text_content(Some(&format!(
+        "Live: {}",
+        LIVE_MODES[LIVE_MODE.with(std::cell::Cell::get)]
+    )));
+}
+
+/// Opens the back camera into the hidden video element.
+async fn start_camera() -> Result<JsValue, JsValue> {
+    let devices = get(&win().navigator().into(), "mediaDevices");
+    if devices.is_undefined() || devices.is_null() {
+        return Err("This browser has no camera access here (it needs https).".into());
+    }
+    let video = js_sys::Object::new();
+    js_sys::Reflect::set(&video, &"facingMode".into(), &"environment".into())?;
+    let ideal = |v: f64| {
+        let o = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&o, &"ideal".into(), &v.into());
+        o
+    };
+    js_sys::Reflect::set(&video, &"width".into(), &ideal(640.0))?;
+    js_sys::Reflect::set(&video, &"height".into(), &ideal(480.0))?;
+    let c = js_sys::Object::new();
+    js_sys::Reflect::set(&c, &"video".into(), &video)?;
+    js_sys::Reflect::set(&c, &"audio".into(), &false.into())?;
+    let p: js_sys::Promise = call(&devices, "getUserMedia", &[c.into()])?.dyn_into()?;
+    let stream = JsFuture::from(p).await?;
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    js_sys::Reflect::set(v.as_ref(), &"srcObject".into(), &stream)?;
+    let pl: js_sys::Promise = call(v.as_ref(), "play", &[])?.dyn_into()?;
+    JsFuture::from(pl).await?;
+    for _ in 0..100 {
+        if v.video_width() > 0 {
+            return Ok(stream);
+        }
+        sleep(50).await;
+    }
+    Err("the camera gave no picture".into())
+}
+
+fn stop_camera(stream: &JsValue) {
+    if let Ok(tracks) = call(stream, "getTracks", &[]) {
+        for t in js_sys::Array::from(&tracks).iter() {
+            let _ = call(&t, "stop", &[]);
+        }
+    }
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    let _ = js_sys::Reflect::set(v.as_ref(), &"srcObject".into(), &JsValue::NULL);
+}
+
+/// The current camera frame as RGBA at a display size no wider than `max_w`; also drawn into the input canvas.
+fn grab_camera(max_w: f64) -> Result<(usize, usize, Vec<u8>), JsValue> {
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    let (dw, dh) = shown_size(v.video_width(), v.video_height(), max_w);
+    let (_c, ctx) = canvas("pc-in", dw, dh)?;
+    draw(&ctx, v.as_ref(), dw, dh)?;
+    let data = ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0;
+    Ok((dw as usize, dh as usize, data))
+}
+
+/// Camera loop: grab a frame, run the chosen networks, draw, repeat until the button is pressed again.
+async fn live() -> Result<(), JsValue> {
+    let mode = LIVE_MODE.with(std::cell::Cell::get);
+    let (use_depth, use_seg) = (mode != 1, mode != 0);
+    if use_depth && LOADED.with(|l| l.borrow().is_none()) {
+        return Err("Press Load network first (the depth network).".into());
+    }
+    if use_seg {
+        seg::ready().await?;
+    }
+    out("Starting the camera…");
+    let stream = start_camera().await?;
+    LIVE.with(|l| l.set(true));
+    el::<web_sys::HtmlElement>("pc-live").set_text_content(Some("Stop live"));
+    let backend = backend_name();
+    let t_start = now();
+    let mut frames = 0u32;
+    let (mut ema_d, mut ema_s, mut ema_f) = (0.0f64, 0.0f64, 0.0f64);
+    let mut last_text = String::new();
+    let mut result: Result<(), JsValue> = Ok(());
+    while LIVE.with(std::cell::Cell::get) {
+        let t_frame = now();
+        let step: Result<(), JsValue> = async {
+            let (w, h, rgba) = grab_camera(640.0)?;
+            let mut line = format!("{backend} · camera {w}x{h}\n");
+            if use_depth {
+                let input = preprocess(w, h, &rgba);
+                let (depth, ms) = depth_infer(&input).await?;
+                let (lo, med, _p98, _hi) = draw_depth(&depth)?;
+                ema_d = if frames == 0 { ms } else { ema_d * 0.8 + ms * 0.2 };
+                line += &format!("depth {ms:.0} ms (average {ema_d:.0}) · nearest {lo:.1} m, median {med:.1} m\n");
+            }
+            if use_seg {
+                let r = seg::infer(w, h, &rgba).await?;
+                ema_s = if frames == 0 { r.ms } else { ema_s * 0.8 + r.ms * 0.2 };
+                seg::draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
+                line += &format!("segmentation {:.0} ms (average {ema_s:.0}) · {}\n", r.ms, seg::shares(&r.label));
+            }
+            let ft = now() - t_frame;
+            ema_f = if frames == 0 { ft } else { ema_f * 0.8 + ft * 0.2 };
+            frames += 1;
+            last_text = format!(
+                "{line}whole frame {ft:.0} ms (average {ema_f:.0}, {:.2} frames/s) · {frames} frames in {:.0} s",
+                1000.0 / ema_f,
+                (now() - t_start) / 1000.0
+            );
+            out(&last_text);
+            Ok(())
+        }
+        .await;
+        if let Err(e) = step {
+            result = Err(e);
+            break;
+        }
+        sleep(0).await;
+    }
+    stop_camera(&stream);
+    LIVE.with(|l| l.set(false));
+    el::<web_sys::HtmlElement>("pc-live").set_text_content(Some("Live camera"));
+    if result.is_ok() {
+        out(&format!("Live stopped.\n{last_text}"));
+    }
+    result
 }

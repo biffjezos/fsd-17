@@ -129,7 +129,7 @@ Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at bui
 - Network input is made by `birdseye_core::resize::rgba_to_planar_area` (area average). The first version (bilinear without averaging) made the depth depend on the working resolution: the same frame auto-cropped vs cropped by hand at full resolution differed 5 % in median depth (7.15 vs 7.52 m); with area averaging 0.6 % (6.73 vs 6.69 m). Held-out check: `f10.png` (with bars) vs `f10_hand.png` (hand crop), `tools/test_perception.mjs`.
 - The depth values are only good to a few percent against themselves; the absolute accuracy outdoors is not measured.
 - Deployed and checked 9 Dec 2026 (commit 29399a3): the live page serves the wasm (25 MB) and the weights (56.5 MB gz); `BASE=https://biffjezos.github.io/fsd-17/web/ node tools/test_perception.mjs <picture> cpu` gave the same depth numbers as the local run (nearest 6.31, median 7.67). A colon in a workflow step name once made `pages.yml` invalid YAML (no jobs, silent failure): check `yaml.safe_load` before pushing.
-- Not done yet: live camera input, multi-threaded CPU, `wasm-opt`.
+- Not done yet: multi-threaded CPU, `wasm-opt`, a phone-sized depth setting. Live camera input is done (below).
 
 ### Segmentation (9 Dec 2026, `crates/perception/src/seg.rs`, plan step 2)
 SegFormer-B0 fine-tuned on Cityscapes (19 street classes), Xenova's fp32 ONNX export (pinned revision 64e537c, sha256 checked in `tools/prepare_models.sh`), imported by `burn-onnx` (the legacy int8 `segformer_b0_ade_q.onnx` was not tried: float export imports cleanly). Fixed-shape copies by `tools/make_seg_models.py`.
@@ -150,6 +150,11 @@ outdoor 266: AbsRel 0.96, delta1 0.16, median-scaled 0.46, affine-aligned 0.43, 
 **Do not call the 196 px outdoor depth trustworthy**: near range is overshot and the ordering is only moderately right. 266 is better in structure, about 2x the cost. No smaller outdoor net exists.
 The 196 and 266 ONNX exports have the SAME weights (264 of 292 tensors identical, the other 28 are biases that differ by fp16 rounding, 1e-5); only the resolution-dependent graph constants and positional embedding differ.
 My attempt to rebuild other sizes by grafting weights onto another graph did NOT reproduce the real 266 net (max diff 4.5 m): the mechanism is unproven, so no grafted net is used. Open decision: second depth tier (266) costs another 97 MB download unless the burnpack data can be shared like the segmentation nets.
+
+### Live camera (9 Dec 2026, plan step 2)
+Buttons "Live: depth / segmentation / depth and segmentation" and "Live camera" on the Perception page: back camera (ideal 640x480, no bars to cut), per frame preprocess, the chosen networks, drawing, repeat until Stop; the camera is released on Stop.
+Verified in headless Chromium with a fake camera playing a picture (`tools/test_live.mjs <camera.y4m> depth|seg|both`): depth 1.8-2.1 s per frame, segmentation (Phone) 0.75 s, both 2.5 s per frame; the loop overhead is about 20 ms; depth numbers match the still-picture run (nearest 6.1 vs 6.29 m: 4:3 squash vs the still's own aspect), segmentation class shares identical to the earlier still run. The still-picture paths (`tools/test_perception.mjs`, `test_segmentation.mjs`) were rerun after the refactor with unchanged results (the latter needs the picture argument).
+NOT verified: any real camera, frame rate and heat on the phone (T8), memory over minutes. Each frame is processed after the last one finished (no frame queue, no frame dropping), so on a slow phone the picture lags by one network time.
 
 ## Build and environment quirks
 - `rustc 1.97`; CI uses stable clippy with `-D warnings`. wasm-bindgen CLI version must equal the one in `Cargo.lock` (the Pages workflow downloads it).

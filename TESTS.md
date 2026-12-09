@@ -68,3 +68,12 @@ Why: the depth network took about 2 s per picture in my sandbox; segmentation sh
 4. Press "Segmentation size" to switch to Standard, press Run segmentation again, note the warm run. Do the same with Backend set to WebGPU if the page says WebGPU is available.
 5. Do the same with a portrait picture or video (a portrait recording) and a landscape one.
 Send: the text under "Run segmentation" for each of those runs (or just the lines "warm run" and "classes over 0.5 %"), and whether the page ever stopped, reloaded or showed "Failed".
+
+## [ ] T8 · Live camera on your phone (outdoors if you can, 5 minutes)
+When: after the next deploy (the build id bottom-right must be newer than 889523a).
+Why: the networks now run on the live camera picture. I need the real frame rate on your phone and whether it keeps running without heat or memory trouble.
+1. Open the Perception page, press Load network (57 MB, Wi-Fi recommended), wait for "Network loaded".
+2. Press "Live: depth" once or twice to choose depth / segmentation / depth and segmentation, then press "Live camera" and allow the camera.
+3. Point the phone at a street or a path for about a minute, then press "Stop live".
+4. Do the same for "segmentation" only (needs no depth network) and for both.
+Send: the text after Stop for each mode (it shows milliseconds per network and frames per second), whether the phone got hot, and whether the page ever reloaded or showed "Failed".

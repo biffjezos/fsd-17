@@ -1,0 +1,53 @@
+// Live camera on the perception page in headless Chromium with a fake camera that plays a video file (y4m or mjpeg).
+//   node tools/test_live.mjs <camera.y4m> [depth|seg|both] [seconds]
+// Loads the depth network, starts Live camera for some seconds, presses Stop, prints the page text and a screenshot path.
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
+const [cam, mode = 'depth', secs = '25'] = process.argv.slice(2);
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
+const server = http.createServer((q, r) => {
+  const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
+  fs.readFile(f, (e, d) => {
+    if (e) { r.statusCode = 404; r.end(); return; }
+    r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream');
+    r.end(d);
+  });
+});
+await new Promise((ok) => server.listen(0, ok));
+const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
+const ctx = await browser.newContext({ viewport: { width: 700, height: 1400 }, permissions: ['camera'] });
+const page = await ctx.newPage();
+const logs = [];
+page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
+page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
+await page.goto('http://localhost:' + server.address().port + '/perception.html');
+await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+const text = (id) => page.textContent('#' + id);
+if (mode !== 'seg') {
+  await page.click('#pc-load');
+  await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
+  console.log(await text('pc-out'));
+}
+const want = { depth: 'depth', seg: 'segmentation', both: 'depth and segmentation' }[mode];
+for (let i = 0; i < 3 && !(await text('pc-livemode')).endsWith(want); i++) await page.click('#pc-livemode');
+console.log(await text('pc-livemode'));
+await page.click('#pc-live');
+await page.waitForFunction(() => /frames in|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
+await page.waitForTimeout(Number(secs) * 1000);
+console.log('--- while running');
+console.log(await text('pc-out'));
+await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'live-' + mode + '.png'), fullPage: true });
+await page.click('#pc-live');
+await page.waitForFunction(() => /Live stopped|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 120000 });
+console.log('--- after stop');
+console.log(await text('pc-out'), '\n', await text('pc-live'));
+await browser.close();
+server.close();
+if (logs.some((l) => l.includes('pageerror'))) console.log(logs.join('\n'));
