@@ -99,6 +99,13 @@ negative control gave r 0.21 "DO NOT AGREE". `tools/make_pan_videos.py` + `tools
 NOT verified: any real phone ride; the Grok clip (synthetic walk, 832x352 with 88 px black bars each side, 24 fps, 30 s) runs (299/299 steps, 63 % inliers, scale 1.003 per step = forward motion) but has no ground truth and generative video is not geometrically consistent, so it is a smoke test only.
 Limits: forward walking/riding makes near objects move too (the similarity fit takes the dominant motion; far field preferred), blur and plain walls lower the inlier share, the video clock vs log clock is aligned only by the lag search.
 
+### First Replay on a real phone video (9 Dec 2026, build 755f792, screenshot pasted by Biff, what he did while recording is unknown)
+720x1280, 18.6 s, no black bars (720x1279), 161 of 185 frame pairs gave an estimate, median inlier share 23 % (low), yaw from video net -168 deg / path 1474 deg / fastest 352 deg/s, pitch net +215 deg,
+roll median 1.75 deg per 100 ms step, scale median 1.0200 per step. Compass comparison over 160 steps: best lag +60 ms, r = 0.64, compass deg per video deg 0.34, "FOV that would make them equal" 27 deg (assumed 70): WEAK.
+Reading: the two curves have the same shape and the clocks line up within 60 ms (so the camera-IMU offset is small), but the video yaw is about 3x larger than the compass yaw, and 27 deg is not a possible field of view for this camera,
+so either the video number is inflated (translation and a rolled phone leaking into yaw, only 23 % inliers, 17 deg/s of steady roll looks too large) or the compass is compressed. NOT decidable from this recording: no ground truth.
+Decided tests (TESTS.md): T1 now also runs the table turn through Replay (truth 360 deg), new T2b is a straight walk with the phone held fixed (truth about 0 deg, measures the leak). Do not use video yaw magnitude in step 3 before those two.
+
 ## Perception page (9 Dec 2026, `web/perception.html`, `crates/perception`, plan step 2)
 Depth Anything V2 small, metric OUTDOOR, 196x196, imported by `burn-onnx` at build time and run in Rust (burn 0.22) on `flex` (CPU) or `wgpu` (WebGPU) chosen with a button; download, gunzip (`flate2`, pure Rust), network build and drawing are all Rust.
 - Standalone crate with its own `[workspace]` and `Cargo.lock` (burn is heavy; root CI does not build it; the Pages workflow does). Build chain: `tools/prepare_models.sh` (python `onnx` + `numpy`: fp32 copy of `web/models/metric_outdoor_196.onnx` into `crates/perception/model/`, not committed) then `tools/build_perception.sh` (cargo build, wasm-bindgen, gzip of the burnpack weights into `web/pkg-perception/`, not committed). wasm-bindgen versions of both lock files must match (the workflow checks).

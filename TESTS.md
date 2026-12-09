@@ -9,8 +9,8 @@ Why: the compass orientation shows spikes of hundreds of degrees per second. A t
 1. Open the recorder, set Camera to 720p, hold the phone upright (portrait is fine) against a book or mug on a table so the camera looks along the table.
 2. Start. Leave it completely still for 10 seconds.
 3. Press Mark, turn the phone 90 degrees to the right on the spot (without lifting it), wait 5 seconds. Repeat that 4 times (a full circle), pressing Mark before each turn.
-4. Stop and paste the report.
-Send: the whole report (I look at "orientation movement between marks": it should say about 90 degrees per turn and almost nothing while still).
+4. Stop and paste the report. Save both files and open them in Replay as well (field of view 70 degrees): the video yaw should come out as about 360 degrees in total (the true turn), and the compass slope should say how far the compass and the video differ.
+Send: the whole report (I look at "orientation movement between marks": it should say about 90 degrees per turn and almost nothing while still) and the Replay result text.
 
 ## [ ] T2 · Daylight ride walk, with Replay (outdoors, 10 minutes)
 When: daylight, dry.
@@ -20,6 +20,13 @@ Why: the key question: does the rotation measured from the video agree with the 
 3. Stop. Save both files (video and sensor log).
 4. Open the Replay page, pick both files, leave Field of view at 70 degrees, press Analyse. Note how many seconds it took on the phone.
 Send: the Replay result text, the recorder report, and the seconds Replay took.
+
+## [ ] T2b · Straight walk, phone held fixed (outdoors, 5 minutes)
+When: daylight, dry. Do this before T2.
+Why: the first real Replay (9 Dec, 18.6 s walk) said net yaw -168 deg and net pitch +215 deg with only 23 % of tracked points agreeing. If the phone was not really turned that much, walking forward leaks into the "rotation" and I must correct for it. This is the control: no turning at all.
+1. Portrait or landscape (say which), Camera 720p. Start, walk straight for 20 seconds, holding the phone steady and pointing straight ahead. Do not pan or tilt on purpose. Stop. Save both files.
+2. Replay: pick both files, field of view 70 degrees, Analyse.
+Send: the Replay result text. The true turn is about 0 degrees; whatever it says instead is the leak.
 
 ## [ ] T3 · Can the camera reach 30 fps (outdoors, 5 minutes)
 When: daylight.
