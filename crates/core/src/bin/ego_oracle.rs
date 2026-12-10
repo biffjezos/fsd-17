@@ -216,7 +216,9 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let mut steps = 0usize;
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
-    let mut series: Vec<(usize, (f64, f64), [f64; 3], f64)> = vec![];
+    /// frame, (yaw, pitch), position, roll
+    type SeriesRow = (usize, (f64, f64), [f64; 3], f64);
+    let mut series: Vec<SeriesRow> = vec![];
     let mut rtrue_all: Vec<M3> = vec![pose_rot(&poses[0])];
     let mut rest_all: Vec<M3> = vec![r_est];
     for i in (0..m.n).step_by(stride) {
