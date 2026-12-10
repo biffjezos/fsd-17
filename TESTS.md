@@ -113,3 +113,5 @@ T14 (field of view): put the phone in portrait on a table, a 1 m ruler or sheet 
 The ride clips of 10 Dec (6 walks, 4 trains) are scored in CLAUDE.md. No more walking or train clips are needed. Still useful: T14 (field of view with a ruler at 2 m) and the table turn with 4 x 90 deg (truth for rotation), because the walks have no exact reference.
 
 T14 answered (10 Dec 2026, A4 sheet on a table, landscape 1280x720): horizontal field of view of the main camera about 68.8 deg along the long side, so about 42-43 deg along the short side (portrait). The estimator already assumed 43. Method and limits are in CLAUDE.md. No ruler needed any more.
+
+T1 answered (10 Dec 2026, four clips, details in CLAUDE.md): 4 x 90 deg pans measured 346 / 299 / 328 deg (limit 335-385), roll and pitch drift 6-26 deg while gravity says the phone stayed level within 2 deg. IMPORTANT for every recording: switch the phone's screen auto-rotate OFF (lock the orientation) before pressing Record. In one clip Android rotated the camera picture three times mid-recording and made it unusable as an exact test.
