@@ -22,9 +22,9 @@ const server = http.createServer((q, r) => {
 });
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
-const ctx = await browser.newContext({ viewport: { width: Number(process.env.W || 390), height: Number(process.env.H || 844) }, deviceScaleFactor: 2, permissions: ['camera'] });
+const ctx = await browser.newContext({ serviceWorkers: process.env.BUILD === 'single' ? 'block' : 'allow', viewport: { width: Number(process.env.W || 390), height: Number(process.env.H || 844) }, deviceScaleFactor: 2, permissions: ['camera'] });
 const page = await ctx.newPage();
-if (process.env.BUILD === 'single') await page.addInitScript(() => localStorage.setItem('fsd-compute', 'gpu')); // the single thread build (WebGPU capable), runs the network on the page thread
+if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV); // calibration of the motion field of view (long side, degrees)
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
@@ -38,6 +38,7 @@ if (mode !== 'seg' && mode !== 'camera') {
   await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
   console.log(await text('pc-out'));
 }
+if (process.env.MOTION) await tap('[data-group=motion][data-value=on]'); // MOTION=1: the experimental motion tracker
 if (mode === 'both') await tap('[data-group=livenets][data-value=both]');
 else await tap('[data-group=view][data-value=' + (mode === 'seg' ? 'seg' : mode === 'camera' ? 'camera' : 'depth') + ']');
 console.log('view:', await page.textContent('[data-group=view].active'), '| networks:', await page.textContent('[data-group=livenets].active'));
@@ -55,6 +56,8 @@ if (process.env.GAPS) {
 console.log('--- while running');
 console.log(await text('pc-out'));
 await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'live-' + mode + (process.env.W ? '-' + process.env.W : '') + '.png') });
+if (process.env.MOTION) { await page.click('#menu-btn'); await page.click('.fsd-nav[data-pane=about]'); await page.waitForTimeout(2500); }
+if (process.env.MOTION) console.log('--- motion\n' + await page.evaluate(() => document.getElementById('stats').innerText));
 await tap('#pc-live');
 await page.waitForFunction(() => /Live stopped|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 120000 });
 console.log('--- after stop');

@@ -15,6 +15,15 @@ const KEY: &str = "fsd-motion";
 const SHORT_SIDE: f64 = 360.0;
 /// Horizontal field of view of the long side of the camera picture, degrees (A4 measurement, see CLAUDE.md T14).
 const LONG_SIDE_FOV: f64 = 68.8;
+/// Calibration hook (localStorage, degrees): replaces the field of view above, for measurements with a camera of another shape.
+const FOV_KEY: &str = "fsd-fov-long";
+
+fn long_side_fov() -> f64 {
+    crate::storage()
+        .and_then(|s| s.get_item(FOV_KEY).ok().flatten())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LONG_SIDE_FOV)
+}
 
 struct State {
     est: Estimator,
@@ -146,7 +155,7 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         // field of view of the picture width from the long side's
         let long = w.max(h) as f64;
         st.est.hfov_deg = (2.0
-            * ((LONG_SIDE_FOV / 2.0).to_radians().tan() * w as f64 / long).atan())
+            * ((long_side_fov() / 2.0).to_radians().tan() * w as f64 / long).atan())
         .to_degrees() as f32;
         let depth = if st.fresh { st.depth.clone() } else { None };
         st.fresh = false;
