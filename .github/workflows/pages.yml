@@ -18,6 +18,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install binaryen for wasm-opt
+        run: |
+          curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz | tar xz
+          echo "WASM_OPT=$PWD/binaryen-version_123/bin/wasm-opt" >> "$GITHUB_ENV"
       - name: Install the wasm-bindgen CLI that matches Cargo.lock
         run: |
           V=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)

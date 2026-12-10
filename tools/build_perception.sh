@@ -10,6 +10,13 @@ cargo build --release --target wasm32-unknown-unknown
 OUT=../../web/pkg-perception
 mkdir -p "$OUT"
 "${WASM_BINDGEN:-wasm-bindgen}" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/birdseye_perception.wasm" --target web --out-dir "$OUT" --no-typescript
+# wasm-opt (binaryen) -O3 when available: measured 26 MB -> 12.8 MB, identical depth and segmentation output, depth about 6 % faster
+if [ -n "${WASM_OPT:-}" ] || command -v wasm-opt >/dev/null; then
+  "${WASM_OPT:-wasm-opt}" -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-simd --enable-reference-types --enable-multivalue \
+    "$OUT/birdseye_perception_bg.wasm" -o "$OUT/birdseye_perception_bg.wasm.opt" && mv "$OUT/birdseye_perception_bg.wasm.opt" "$OUT/birdseye_perception_bg.wasm"
+else
+  echo "wasm-opt not found: the wasm stays unoptimised (set WASM_OPT or install binaryen)"
+fi
 REL="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release"
 BPK=$(find "$REL" -name metric_outdoor_196.bpk | head -1)
 if [ -z "$BPK" ]; then echo "weights file metric_outdoor_196.bpk not found; files named metric_outdoor_196.* :"; find . "$REL" -name 'metric_outdoor_196*' -ls; exit 2; fi
