@@ -11,6 +11,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod map;
+mod quiet;
+mod render;
 mod seg;
 mod stats;
 
@@ -158,7 +160,7 @@ fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
 
 fn group_value(g: &str) -> String {
     match g {
-        "view" => ["camera", "seg", "depth", "map"][VIEW.with(Cell::get)].into(),
+        "view" => ["camera", "seg", "depth", "map", "render", "quiet"][VIEW.with(Cell::get)].into(),
         "source" => if SOURCE.with(Cell::get) == 1 {
             "file"
         } else {
@@ -202,9 +204,9 @@ fn set_view(v: usize) {
     show_speed();
 }
 
-/// Tap on the selector: the next view in a fixed order (Render is skipped until it exists).
+/// Tap on the selector: the next view in a fixed order.
 fn cycle_view() {
-    const ORDER: [usize; 4] = [0, 2, 1, 3];
+    const ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
     let cur = VIEW.with(Cell::get);
     let i = ORDER.iter().position(|v| *v == cur).unwrap_or(0);
     set_view(ORDER[(i + 1) % ORDER.len()]);
@@ -288,10 +290,6 @@ fn choose(group: &str, value: &str) {
         );
         return;
     }
-    if group == "view" && value == "render" {
-        status("Render is plan step 5 and is not built yet", false);
-        return;
-    }
     if group == "source" && LIVE.with(Cell::get) {
         status(
             "Turn the camera or the video off before changing the source",
@@ -305,6 +303,8 @@ fn choose(group: &str, value: &str) {
                 "seg" => 1,
                 "depth" => 2,
                 "map" => 3,
+                "render" => 4,
+                "quiet" => 5,
                 _ => 0,
             });
             return;
@@ -443,9 +443,11 @@ fn set_live_button(on: bool) {
 
 /// Draws the chosen view into the full-screen canvas, at the size of the camera picture.
 fn show_view() {
-    let map_view = VIEW.with(Cell::get) == 3;
-    map::show(map_view);
-    if map_view || !HAVE_FRAME.with(Cell::get) {
+    let v = VIEW.with(Cell::get);
+    map::show(v == 3);
+    render::show(v == 4);
+    quiet::show(v == 5);
+    if v >= 3 || !HAVE_FRAME.with(Cell::get) {
         return;
     }
     let base: HtmlCanvasElement = el("pc-in");
@@ -472,6 +474,70 @@ fn after_file(view: usize, line: &str) {
     show_view();
     close_settings();
     status(line, false);
+}
+
+// ---- full screen (hides the address bar and the other browser chrome)
+
+fn fs_supported() -> bool {
+    get(&doc().into(), "fullscreenEnabled")
+        .as_bool()
+        .unwrap_or(false)
+}
+
+fn fs_active() -> bool {
+    let e = get(&doc().into(), "fullscreenElement");
+    !(e.is_null() || e.is_undefined())
+}
+
+fn sync_fullscreen() {
+    let on = fs_active();
+    let btn: web_sys::HtmlElement = el("fs-btn");
+    btn.set_inner_html(if on {
+        "<i class=\"bi bi-fullscreen-exit\"></i>"
+    } else {
+        "<i class=\"bi bi-fullscreen\"></i>"
+    });
+    let label = if on { "Leave full screen" } else { "Full screen" };
+    let _ = btn.set_attribute("aria-label", label);
+    btn.set_title(label);
+}
+
+fn toggle_fullscreen() {
+    if fs_active() {
+        let _ = call(&doc().into(), "exitFullscreen", &[]);
+        return;
+    }
+    let Some(root) = doc().document_element() else {
+        return;
+    };
+    match call(&root.into(), "requestFullscreen", &[]) {
+        Ok(p) => {
+            if let Ok(p) = p.dyn_into::<js_sys::Promise>() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(e) = JsFuture::from(p).await {
+                        status(&format!("Full screen was refused: {}", err_text(&e)), true);
+                    }
+                });
+            }
+        }
+        Err(e) => status(&format!("Full screen is not available: {}", err_text(&e)), true),
+    }
+}
+
+/// The toggle exists only where the browser offers full screen (Android Chrome does, iPhone Safari does not for pages).
+fn init_fullscreen() {
+    let supported = fs_supported();
+    set_class("fs-btn", "d-none", !supported);
+    if !supported {
+        return;
+    }
+    let c = Closure::<dyn FnMut()>::new(toggle_fullscreen);
+    el::<web_sys::HtmlElement>("fs-btn").set_onclick(Some(c.as_ref().unchecked_ref()));
+    c.forget();
+    let ch = Closure::<dyn FnMut()>::new(sync_fullscreen);
+    let _ = doc().add_event_listener_with_callback("fullscreenchange", ch.as_ref().unchecked_ref());
+    ch.forget();
+    sync_fullscreen();
 }
 
 // ---- speed from the GPS
@@ -709,6 +775,9 @@ pub fn main() {
     on("viewcatch", Box::new(|| bar_set_open(false)));
     init_viewbar();
     map::init();
+    render::init();
+    quiet::init();
+    init_fullscreen();
     let pick = Closure::<dyn FnMut()>::new(|| {
         let is_video = el::<HtmlInputElement>("pc-file")
             .files()
@@ -1334,8 +1403,8 @@ async fn live() -> Result<(), JsValue> {
                 status("Loading the segmentation network (14 MB the first time)…", false);
                 seg::ready().await?;
             }
-            if view == 3 {
-                // the map needs no picture: keep the camera or video running, do not compute
+            if view >= 3 {
+                // the map, the render grid and the quiet view need no picture: keep the camera or video running, do not compute
                 stats::refresh();
                 sleep(250).await;
                 return Ok(());

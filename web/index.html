@@ -19,6 +19,28 @@
   #fsd-map { position: absolute; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; cursor: grab; }
   #stage.map-on #fsd-map { display: block; }
   #stage.map-on #fsd-view, #stage.map-on #hint { display: none !important; }
+  #fsd-render { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+  #stage.render-on #fsd-render { display: block; }
+  #stage.render-on #fsd-view, #stage.render-on #hint, #stage.quiet-on #fsd-view, #stage.quiet-on #hint { display: none !important; }
+
+  /* quiet view: a dark clock with a small media player */
+  #quiet { position: absolute; inset: 0; z-index: 3; display: none; flex-direction: column; align-items: center; justify-content: center; gap: clamp(.4rem, 2.4vmin, 1.4rem); text-align: center; padding: 0 1rem; overflow: hidden;
+    background: radial-gradient(90% 75% at 50% 32%, #0f1a2e 0%, #070a11 58%, #030406 100%); }
+  #stage.quiet-on #quiet { display: flex; }
+  #quiet::before { content: ""; position: absolute; width: 70vmax; height: 70vmax; left: 50%; top: 30%; margin: -35vmax 0 0 -35vmax; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(62, 106, 225, .16), transparent); animation: q-drift 38s ease-in-out infinite alternate; }
+  @keyframes q-drift { from { transform: translate(-9vmax, -3vmax) scale(.9); } to { transform: translate(9vmax, 4vmax) scale(1.1); } }
+  #q-time { position: relative; font-size: clamp(4rem, 24vmin, 13rem); font-weight: 200; letter-spacing: -.04em; line-height: 1; color: #f2f5fb; font-variant-numeric: tabular-nums; text-shadow: 0 0 60px rgba(62, 106, 225, .35); }
+  #q-date { position: relative; font-size: clamp(.8rem, 3vmin, 1.4rem); letter-spacing: .2em; text-transform: uppercase; color: #8896ad; }
+  #q-player { position: relative; display: flex; align-items: center; gap: clamp(.5rem, 2vmin, 1rem); padding: .55rem .9rem; border-radius: 99px; margin-top: clamp(.4rem, 3vmin, 1.6rem); }
+  #q-player button { border: 0; background: transparent; color: #c3ccdb; width: clamp(2.8rem, 9vmin, 3.6rem); height: clamp(2.8rem, 9vmin, 3.6rem); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: clamp(1.3rem, 4.6vmin, 1.8rem); padding: 0; transition: background .15s, transform .12s; }
+  #q-player button:active { transform: scale(.92); background: rgba(255, 255, 255, .14); }
+  #q-player button#q-play { background: var(--fsd-accent); color: #fff; width: clamp(3.4rem, 11vmin, 4.4rem); height: clamp(3.4rem, 11vmin, 4.4rem); font-size: clamp(1.7rem, 6vmin, 2.2rem); box-shadow: 0 6px 26px rgba(62, 106, 225, .45); }
+  #q-title { position: relative; max-width: min(80vw, 34rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(.78rem, 2.6vmin, 1rem); color: #aab6ca; min-height: 1.3em; }
+  /* the YouTube player: kept out of sight unless the setting shows it (YouTube asks for a visible player of at least 200 x 200 px) */
+  #yt-box { position: fixed; z-index: 4; left: -400px; top: 0; width: 200px; height: 200px; border-radius: .8rem; overflow: hidden; background: #000; }
+  #yt-box.show { left: auto; right: max(14px, env(safe-area-inset-right)); top: auto; bottom: max(26px, env(safe-area-inset-bottom)); }
+  #yt-box iframe { width: 100%; height: 100%; border: 0; }
   #stage.has-frame #hint { display: none; }
   #stage::before, #stage::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; z-index: 2; }
   #stage::before { top: 0; height: 40%; background: linear-gradient(rgba(0, 0, 0, .62), transparent); }
@@ -41,6 +63,7 @@
 
   .round { position: fixed; z-index: 6; border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; transition: transform .15s, background .2s; }
   .round:active { transform: scale(.92); }
+  #fs-btn { top: max(14px, env(safe-area-inset-top)); right: calc(max(14px, env(safe-area-inset-right)) + 52px + 12px); width: 52px; height: 52px; font-size: 1.4rem; }
   #menu-btn { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); width: 52px; height: 52px; font-size: 1.7rem; }
   /* the camera switch: the label under the speed */
   #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
@@ -125,6 +148,18 @@
 <div id="stage">
   <canvas id="fsd-view"></canvas>
   <canvas id="fsd-map"></canvas>
+  <canvas id="fsd-render"></canvas>
+  <div id="quiet">
+    <div id="q-time">--:--</div>
+    <div id="q-date"></div>
+    <div id="q-player" class="glass" role="group" aria-label="Music player">
+      <button id="q-prev" aria-label="Previous"><i class="bi bi-skip-start-fill"></i></button>
+      <button id="q-play" aria-label="Play or pause"><i class="bi bi-play-fill"></i></button>
+      <button id="q-stop" aria-label="Stop"><i class="bi bi-stop-fill"></i></button>
+      <button id="q-next" aria-label="Next"><i class="bi bi-skip-end-fill"></i></button>
+    </div>
+    <div id="q-title"></div>
+  </div>
   <div id="hint">
     <i class="bi bi-camera-video"></i>
     <div class="big">Tap <b>Camera off</b> at the top left to start</div>
@@ -139,6 +174,7 @@
 </div>
 
 <button id="menu-btn" class="round glass" aria-label="Menu"><i class="bi bi-list"></i></button>
+<button id="fs-btn" class="round glass d-none" aria-label="Full screen" title="Full screen"><i class="bi bi-fullscreen"></i></button>
 <div id="viewcatch"></div>
 <div id="viewcol">
   <button id="centerbtn" class="glass" disabled aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
@@ -147,13 +183,15 @@
     <button data-group="view" data-value="depth" title="Depth"><i class="bi bi-rulers"></i><span>Depth</span></button>
     <button data-group="view" data-value="seg" title="Segmentation"><i class="bi bi-palette"></i><span>Segm.</span></button>
     <button data-group="view" data-value="map" title="Map"><i class="bi bi-map"></i><span>Map</span></button>
-    <button data-group="view" data-value="render" class="soon" title="Render (plan step 5, not built yet)"><i class="bi bi-box"></i><span>Render</span></button>
+    <button data-group="view" data-value="render" title="Render: the empty ground grid the scene will be drawn on"><i class="bi bi-box"></i><span>Render</span></button>
+    <button data-group="view" data-value="quiet" title="Quiet: clock and music"><i class="bi bi-moon-stars"></i><span>Quiet</span></button>
   </div>
 </div>
 <a id="map-attr" class="d-none glass" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
 <div id="fsd-status" class="glass"><span id="fsd-status-t"></span></div>
 <div id="legend" class="d-none"><div class="bar"></div><div class="d-flex justify-content-between"><span>near</span><span>→</span><span>far</span></div></div>
 <div id="build"></div>
+<div id="yt-box"></div>
 
 <div class="sources">
   <canvas id="pc-in" width="16" height="9"></canvas>
@@ -173,6 +211,7 @@
       <div class="d-flex flex-grow-1" style="min-height:0">
         <nav class="menu nav flex-column" id="menu">
           <button class="nav-link fsd-nav active" data-pane="view" title="Display"><i class="bi bi-layers"></i><span class="lbl">Display</span></button>
+          <button class="nav-link fsd-nav" data-pane="quiet" title="Quiet"><i class="bi bi-moon-stars"></i><span class="lbl">Quiet</span></button>
           <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
           <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
           <button class="nav-link fsd-nav" data-pane="diag" title="Diagnostics"><i class="bi bi-activity"></i><span class="lbl">Diagnostics</span></button>
@@ -187,6 +226,14 @@
               <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>
               <button class="btn btn-outline-primary" data-group="units" data-value="mph">mph</button>
             </div></div>
+</section>
+
+          <section class="pane" id="pane-quiet">
+            <div class="setting"><h2>YouTube playlist</h2>
+            <input class="form-control mb-2" type="text" id="q-list" placeholder="Playlist ID or link" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button id="q-save" class="btn btn-primary w-100"><i class="bi bi-check2 me-1"></i>Save playlist</button></div>
+<div class="setting"><h2>Player</h2>
+            <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="q-show"><label class="form-check-label" for="q-show">Show the YouTube player</label></div></div>
 </section>
 
           <section class="pane" id="pane-model">
