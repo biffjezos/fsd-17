@@ -45,7 +45,9 @@
   /* the camera switch: the label under the speed */
   #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
   #pc-live:active { transform: scale(.96); }
-  #pc-live.on { background: rgba(214, 48, 48, .55); border-color: rgba(255, 255, 255, .4); }
+  #pc-live, #pc-live #spd-sub { color: #aab6ca; }
+  #pc-live.on .dot { background: #ff4d4d; animation: blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   /* what the screen shows: shows the active view only; tap switches, hold expands (bottom left) */
   #viewcol { position: fixed; z-index: 7; left: max(14px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: .6rem; }
   #viewcatch { position: fixed; inset: 0; z-index: 6; display: none; }
