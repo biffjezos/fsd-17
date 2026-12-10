@@ -98,7 +98,8 @@ impl Grid {
         (j.rem_euclid(n) as usize) * self.n + i.rem_euclid(n) as usize
     }
 
-    /// Adds one picture. `labels` has `lw` x `lh` classes (`DYNAMIC` or `SKY` pixels are skipped); `hfov_deg` is the field of view of the picture width.
+    /// Adds one picture. `labels` has `lw` x `lh` classes (`DYNAMIC` or `SKY` pixels are skipped); `hfov_deg` is the field of view of the
+    /// picture width and `pic` the picture's width and height in any unit (the depth map may be squashed to another shape).
     #[allow(clippy::too_many_arguments)]
     pub fn integrate(
         &mut self,
@@ -106,6 +107,7 @@ impl Grid {
         labels: &[u8],
         (lw, lh): (usize, usize),
         hfov_deg: f64,
+        pic: (f64, f64),
         r: &M3,
         p: &V3,
         t: f32,
@@ -114,8 +116,7 @@ impl Grid {
         if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
             return;
         }
-        let f = (depth.w as f64 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
-        let (cx, cy) = (depth.w as f64 / 2.0, depth.h as f64 / 2.0);
+        let f = (pic.0 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
         let mut ground_ys: Vec<f32> = Vec::new();
         let step = self.stride.max(1);
         let (cols, rows) = (depth.w.div_ceil(step), depth.h.div_ceil(step));
@@ -133,8 +134,8 @@ impl Grid {
                 }
                 let zd = z as f64;
                 let c = [
-                    (u as f64 + 0.5 - cx) / f * zd,
-                    -(v as f64 + 0.5 - cy) / f * zd,
+                    ((u as f64 + 0.5) / depth.w as f64 - 0.5) * pic.0 / f * zd,
+                    -((v as f64 + 0.5) / depth.h as f64 - 0.5) * pic.1 / f * zd,
                     zd,
                 ];
                 let w = [
@@ -331,7 +332,16 @@ mod tests {
     fn flat_ground_is_remembered_as_road_at_height_zero() {
         let (d, lab) = flat_depth(160, 90, 70.0, 1.5);
         let mut g = Grid::new(128, 0.25, 1.5);
-        g.integrate(&d, &lab, (160, 90), 70.0, &I, &[0.0, 0.0, 0.0], 1.0);
+        g.integrate(
+            &d,
+            &lab,
+            (160, 90),
+            70.0,
+            (160.0, 90.0),
+            &I,
+            &[0.0, 0.0, 0.0],
+            1.0,
+        );
         let v = g.at(0.0, 8.0).expect("seen");
         assert_eq!(v.class, ROAD);
         assert!(v.height < 0.2, "ground height {}", v.height);
@@ -346,13 +356,31 @@ mod tests {
     fn old_cells_fade_and_scrolled_out_cells_are_forgotten() {
         let (d, lab) = flat_depth(160, 90, 70.0, 1.5);
         let mut g = Grid::new(64, 0.25, 1.5); // 16 m window
-        g.integrate(&d, &lab, (160, 90), 70.0, &I, &[0.0, 0.0, 0.0], 0.0);
+        g.integrate(
+            &d,
+            &lab,
+            (160, 90),
+            70.0,
+            (160.0, 90.0),
+            &I,
+            &[0.0, 0.0, 0.0],
+            0.0,
+        );
         let fresh = g.at(0.0, 6.0).unwrap().conf;
         g.now = 20.0; // one half-life
         let old = g.at(0.0, 6.0).unwrap().conf;
         assert!((old / fresh - 0.5).abs() < 0.01, "{old} vs {fresh}");
         // the camera moves 40 m on: the lattice cell of z = 6 is reused by z = 22
-        g.integrate(&d, &lab, (160, 90), 70.0, &I, &[0.0, 0.0, 16.0], 21.0);
+        g.integrate(
+            &d,
+            &lab,
+            (160, 90),
+            70.0,
+            (160.0, 90.0),
+            &I,
+            &[0.0, 0.0, 16.0],
+            21.0,
+        );
         assert!(g.at(0.0, 6.0).is_none() || g.at(0.0, 6.0).unwrap().conf < 0.5);
     }
 
@@ -361,7 +389,16 @@ mod tests {
         let (d, mut lab) = flat_depth(160, 90, 70.0, 1.5);
         lab.iter_mut().for_each(|l| *l = DYNAMIC);
         let mut g = Grid::new(128, 0.25, 1.5);
-        g.integrate(&d, &lab, (160, 90), 70.0, &I, &[0.0, 0.0, 0.0], 1.0);
+        g.integrate(
+            &d,
+            &lab,
+            (160, 90),
+            70.0,
+            (160.0, 90.0),
+            &I,
+            &[0.0, 0.0, 0.0],
+            1.0,
+        );
         assert!(g.at(0.0, 8.0).is_none());
     }
 
@@ -369,7 +406,16 @@ mod tests {
     fn rendered_picture_has_the_arrow_and_the_road_ahead() {
         let (d, lab) = flat_depth(160, 90, 70.0, 1.5);
         let mut g = Grid::new(128, 0.25, 1.5);
-        g.integrate(&d, &lab, (160, 90), 70.0, &I, &[0.0, 0.0, 0.0], 1.0);
+        g.integrate(
+            &d,
+            &lab,
+            (160, 90),
+            70.0,
+            (160.0, 90.0),
+            &I,
+            &[0.0, 0.0, 0.0],
+            1.0,
+        );
         let img = g.render_rgba(64, 16.0, &[0.0, 0.0, 0.0], 0.0);
         let px = |x: usize, y: usize| &img[(y * 64 + x) * 4..(y * 64 + x) * 4 + 3];
         assert_eq!(px(32, 32), &[255, 255, 255]); // the arrow

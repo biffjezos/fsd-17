@@ -39,12 +39,18 @@ struct State {
     grab_ms: f64,
     /// pictures that got no answer because no depth had arrived yet (the rest of the misses: too few tracked points or the fit failed)
     no_depth: u32,
+    last_step_t: f64,
 }
 
 thread_local! {
     static S: RefCell<Option<State>> = const { RefCell::new(None) };
     static CANVAS: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> = const { RefCell::new(None) };
     static LAST_T: Cell<f64> = const { Cell::new(-1.0) };
+}
+
+/// Whether the tracker should run: the Settings button, or the Render view (which needs the pose to place what it sees).
+pub fn wanted() -> bool {
+    enabled() || crate::render_view()
 }
 
 /// The Settings button: motion on or off (off by default).
@@ -99,6 +105,7 @@ impl State {
             started: now(),
             grab_ms: 0.0,
             no_depth: 0,
+            last_step_t: 0.0,
         }
     }
 }
@@ -180,7 +187,18 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         let depth = if st.fresh { st.depth.clone() } else { None };
         st.fresh = false;
         let out = st.est.push(gray, depth);
-        st.track.add(out.as_ref(), None);
+        // gravity (the phone's accelerometer) bounds pitch and roll; the time constant is 1.7 s whatever the picture rate
+        let up = crate::gravity::up();
+        if st.n == 0 {
+            if let Some(u) = up {
+                st.track = Track::with_up(&u);
+            }
+        }
+        let t_now = now();
+        let dt = ((t_now - st.last_step_t) / 1000.0).clamp(0.0, 1.0);
+        st.last_step_t = t_now;
+        let gain = 1.0 - (-dt / 1.7).exp();
+        st.track.add(out.as_ref(), up.as_ref().map(|u| (u, gain)));
         if let Some(o) = &out {
             let share = o.inliers as f64 / o.tracked.max(1) as f64;
             st.inl_ema = if st.inl_ema == 0.0 {
@@ -202,9 +220,21 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
     Ok(true)
 }
 
+/// The camera pose now (camera-to-world rotation with y up when gravity is known, position in the depth network's units) and the horizontal
+/// field of view of a picture of `w` x `h`.
+pub fn pose() -> Option<(birdseye_core::ego::M3, birdseye_core::ego::V3)> {
+    S.with(|s| s.borrow().as_ref().map(|st| (st.track.r, st.track.p)))
+}
+
+/// Field of view of the picture width from the long side's.
+pub fn hfov_deg(w: f64, h: f64) -> f64 {
+    let long = w.max(h);
+    (2.0 * ((long_side_fov() / 2.0).to_radians().tan() * w / long).atan()).to_degrees()
+}
+
 /// For the statistics.
 pub fn text() -> String {
-    if !enabled() {
+    if !wanted() {
         return "off (Settings, Motion)".into();
     }
     S.with(|s| match s.borrow().as_ref() {

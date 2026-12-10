@@ -1,14 +1,105 @@
-//! Render view: for now only the empty stage, a perspective ground grid seen from a virtual camera behind and above the rider,
-//! with the rider's own marker. The learned overhead renderer (plan step 5) will draw the scene on this ground.
+//! Render view. While the camera is live it shows the rolling top-down memory (`birdseye_core::grid`, plan step 4) built from the depth
+//! network, the segmentation network and the camera pose of the Motion tracker: rider-up, the ground and what stands on it coloured by class,
+//! unseen places dark, old places faded. Without data it shows the empty stage, a perspective ground grid with the rider's marker.
+//! The learned overhead renderer (plan step 5) will replace this plain drawing.
 
 use crate::{doc, el, set_class, win};
-use std::cell::Cell;
+use birdseye_core::ego::{Depth, M3, V3};
+use birdseye_core::grid::{Grid, DYNAMIC};
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
+/// Memory: 160 x 160 cells of 0.25 m, a 40 m window around the rider.
+const CELLS: usize = 160;
+const CELL_M: f32 = 0.25;
+/// Metres shown to each side of the rider.
+const RANGE_M: f32 = 14.0;
+
+struct Memory {
+    grid: Grid,
+    pos: V3,
+    yaw_deg: f64,
+    integrations: u32,
+}
+
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    static MEM: RefCell<Option<Memory>> = const { RefCell::new(None) };
+    static IMG: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> = const { RefCell::new(None) };
+}
+
+/// A new, empty memory (Live starts).
+pub fn reset() {
+    MEM.with(|m| *m.borrow_mut() = None);
+}
+
+/// How many pictures the memory holds, for the status line.
+pub fn integrations() -> u32 {
+    MEM.with(|m| m.borrow().as_ref().map_or(0, |m| m.integrations))
+}
+
+/// Cityscapes classes that move (people, riders, vehicles, bicycles) are never baked into the static memory.
+fn static_labels(label: &[u8]) -> Vec<u8> {
+    label
+        .iter()
+        .map(|&c| if (11..=18).contains(&c) { DYNAMIC } else { c })
+        .collect()
+}
+
+/// Adds one picture: the depth (`dsize` x `dsize` metres, squashed from a picture of `pic`), the classes (`lw` x `lh`), the camera pose.
+#[allow(clippy::too_many_arguments)]
+pub fn integrate(
+    depth: &[f32],
+    dsize: usize,
+    label: &[u8],
+    (lw, lh): (usize, usize),
+    pic: (f64, f64),
+    hfov_deg: f64,
+    pose: (M3, V3),
+    t_s: f32,
+) {
+    let (r, p) = pose;
+    MEM.with(|m| {
+        let mut m = m.borrow_mut();
+        let mem = m.get_or_insert_with(|| Memory {
+            grid: Grid::new(CELLS, CELL_M, 1.4),
+            pos: p,
+            yaw_deg: 0.0,
+            integrations: 0,
+        });
+        let d = Depth {
+            w: dsize,
+            h: dsize,
+            z: depth.to_vec(),
+        };
+        mem.grid.integrate(
+            &d,
+            &static_labels(label),
+            (lw, lh),
+            hfov_deg,
+            pic,
+            &r,
+            &p,
+            t_s,
+        );
+        mem.pos = p;
+        // where the camera looks, in the ground plane (right positive)
+        mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
+        mem.integrations += 1;
+    });
+}
+
+/// The camera now (the pose moves between pictures): keeps the arrow and the fading current.
+pub fn update_pose(pose: (M3, V3), t_s: f32) {
+    MEM.with(|m| {
+        if let Some(mem) = m.borrow_mut().as_mut() {
+            mem.pos = pose.1;
+            mem.yaw_deg = pose.0[0][2].atan2(pose.0[2][2]).to_degrees();
+            mem.grid.now = t_s;
+        }
+    });
 }
 
 /// Virtual camera: height above the ground (m), distance behind the rider (m), tilt down from the horizon (degrees).
@@ -90,6 +181,9 @@ pub fn redraw() {
     let _ = bg.add_color_stop(1.0, "#04060a");
     ctx.set_fill_style_canvas_gradient(&bg);
     ctx.fill_rect(0.0, 0.0, w, h);
+    if draw_memory(&ctx, w, h) {
+        return;
+    }
     // focal length in pixels: the grid fills the width of a portrait screen and the height of a landscape one
     let f = 0.9 * w.min(h * 1.3);
     let (cx, cy) = (w / 2.0, h * 0.4);
@@ -129,4 +223,46 @@ pub fn redraw() {
         ctx.fill();
         ctx.set_shadow_blur(0.0);
     }
+}
+
+/// Draws the memory rider-up when there is one; false when there is nothing to show yet.
+fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
+    const PX: usize = 224;
+    let rgba = MEM.with(|m| {
+        m.borrow().as_ref().and_then(|mem| {
+            (mem.integrations > 0).then(|| mem.grid.render_rgba(PX, RANGE_M, &mem.pos, mem.yaw_deg))
+        })
+    });
+    let Some(rgba) = rgba else {
+        return false;
+    };
+    let ok = IMG.with(|i| -> Result<(), JsValue> {
+        let mut i = i.borrow_mut();
+        if i.is_none() {
+            let cv: HtmlCanvasElement = doc().create_element("canvas")?.dyn_into()?;
+            cv.set_width(PX as u32);
+            cv.set_height(PX as u32);
+            let c: CanvasRenderingContext2d =
+                cv.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
+            *i = Some((cv, c));
+        }
+        let (cv, c) = i.as_ref().ok_or("no canvas")?;
+        let data = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+            wasm_bindgen::Clamped(&rgba),
+            PX as u32,
+            PX as u32,
+        )?;
+        c.put_image_data(&data, 0.0, 0.0)?;
+        // the rider sits in the lower part of the screen so that more of the road ahead shows
+        let side = w.max(h);
+        ctx.set_image_smoothing_enabled(true);
+        ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
+            cv,
+            w / 2.0 - side / 2.0,
+            h * 0.62 - side / 2.0,
+            side,
+            side,
+        )
+    });
+    ok.is_ok()
 }

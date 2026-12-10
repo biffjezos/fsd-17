@@ -138,6 +138,7 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             &lab,
             (m.dw, m.dh),
             m.hfov,
+            (m.w as f64, m.h as f64),
             &rb,
             &pb,
             t as f32,

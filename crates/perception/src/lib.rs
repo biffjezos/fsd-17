@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+mod gravity;
 mod map;
 mod motion;
 mod quiet;
@@ -161,6 +162,11 @@ thread_local! {
 }
 
 // ---- the interface (static markup in web/index.html; behaviour here)
+
+/// Whether the Render view is the one on screen.
+pub(crate) fn render_view() -> bool {
+    VIEW.with(Cell::get) == 4
+}
 
 fn set_class(id: &str, class: &str, on: bool) {
     let _ = el::<web_sys::Element>(id)
@@ -1505,7 +1511,20 @@ fn grab_camera(max_w: f64, need_pixels: bool) -> Result<(usize, usize, Vec<u8>),
 /// Motion: track every new camera picture (about camera rate) while Live runs; the networks run in their own loop.
 async fn motion_loop() {
     let v: web_sys::HtmlVideoElement = el("pc-video");
-    while LIVE.with(Cell::get) && motion::enabled() {
+    let mut last_draw = 0.0f64;
+    while LIVE.with(Cell::get) {
+        if !motion::wanted() {
+            sleep(200).await;
+            continue;
+        }
+        // the Render view follows the pose between the (slow) network results: arrow, heading and fading
+        if render_view() && now() - last_draw > 200.0 {
+            if let Some(pose) = motion::pose() {
+                render::update_pose(pose, (now() / 1000.0) as f32);
+                render::redraw();
+                last_draw = now();
+            }
+        }
         match motion::step(&v) {
             Ok(true) => sleep(1).await,
             Ok(false) => sleep(5).await,
@@ -1533,9 +1552,9 @@ async fn live() -> Result<(), JsValue> {
     };
     LIVE.with(|l| l.set(true));
     motion::reset();
-    if motion::enabled() {
-        wasm_bindgen_futures::spawn_local(motion_loop());
-    }
+    render::reset();
+    gravity::start();
+    wasm_bindgen_futures::spawn_local(motion_loop());
     update_gps();
     stats::with(|s| s.live_since = Some(now()));
     set_live_button(true);
@@ -1554,7 +1573,11 @@ async fn live() -> Result<(), JsValue> {
         let step: Result<(), JsValue> = async {
             let both = LIVE_BOTH.with(Cell::get);
             let view = VIEW.with(Cell::get);
-            let (use_depth, use_seg) = (both || view == 2 || (motion::enabled() && view < 3), both || view == 1);
+            let render = view == 4; // the memory needs depth, classes and the pose
+            let (use_depth, use_seg) = (
+                both || view == 2 || render || (motion::enabled() && view < 3),
+                both || view == 1 || render,
+            );
             if use_depth && LOADED.with(|l| l.borrow().is_none()) {
                 status("Loading the depth network (57 MB the first time)…", false);
                 load().await?;
@@ -1563,18 +1586,22 @@ async fn live() -> Result<(), JsValue> {
                 status("Loading the segmentation network (14 MB the first time)…", false);
                 seg::ready().await?;
             }
-            if view >= 3 {
+            if view == 3 || view == 5 {
                 // the map, the render grid and the quiet view need no picture: keep the camera or video running, do not compute
                 stats::refresh();
                 sleep(250).await;
                 return Ok(());
             }
             let (w, h, rgba) = grab_camera(640.0, use_depth || use_seg)?;
+            // the pose when this picture was taken: the tracker keeps running while the networks compute
+            let snap = motion::pose();
             let mut line = format!(
                 "{backend} · {} {w}x{h}\n",
                 if from_file { "video" } else { "camera" }
             );
             let mut compact: Vec<String> = vec![];
+            let mut depth_keep: Option<Vec<f32>> = None;
+            let mut label_keep: Option<(Vec<u8>, usize, usize)> = None;
             if use_depth {
                 let input = preprocess(w, h, &rgba, depth_size());
                 let (depth, ms) = depth_infer(&input).await?;
@@ -1583,15 +1610,38 @@ async fn live() -> Result<(), JsValue> {
                 ema_d = if ema_d == 0.0 { ms } else { ema_d * 0.8 + ms * 0.2 };
                 line += &format!("depth {ms:.0} ms (average {ema_d:.0}) · nearest {lo:.1} m, median {med:.1} m\n");
                 compact.push(format!("depth {ms:.0} ms · nearest {lo:.1} m · median {med:.1} m"));
+                if render {
+                    depth_keep = Some(depth);
+                }
             }
             if use_seg {
                 let r = seg::infer(w, h, &rgba).await?;
                 ema_s = if ema_s == 0.0 { r.ms } else { ema_s * 0.8 + r.ms * 0.2 };
                 seg::draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
+                if render {
+                    label_keep = Some((r.label.clone(), r.ow, r.oh));
+                }
                 let shares = seg::shares(&r.label);
                 line += &format!("segmentation {:.0} ms (average {ema_s:.0}) · {shares}\n", r.ms);
                 let top: Vec<&str> = shares.split(", ").take(3).collect();
                 compact.push(format!("segmentation {:.0} ms · {}", r.ms, top.join(", ")));
+            }
+            if render {
+                if let (Some(pose), Some(depth), Some((label, lw, lh))) =
+                    (snap, depth_keep, label_keep)
+                {
+                    render::integrate(
+                        &depth,
+                        depth_size(),
+                        &label,
+                        (lw, lh),
+                        (w as f64, h as f64),
+                        motion::hfov_deg(w as f64, h as f64),
+                        pose,
+                        (now() / 1000.0) as f32,
+                    );
+                }
+                compact.push(format!("{} pictures in the memory", render::integrations()));
             }
             show_view();
             let ft = now() - t_frame;
