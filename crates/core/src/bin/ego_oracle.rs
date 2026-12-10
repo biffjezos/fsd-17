@@ -84,6 +84,11 @@ fn aim(r: &M3) -> (f64, f64) {
     let f = ap(r, &[0.0, 0.0, 1.0]);
     (f[0].atan2(f[2]).to_degrees(), f[1].asin().to_degrees())
 }
+/// Roll of camera-to-world `r` about its optical axis, degrees: the angle of the camera's up axis against world up, seen from behind (0 = upright).
+fn roll_of(r: &M3) -> f64 {
+    // world up = y; camera x axis vertical part vs camera y axis vertical part
+    r[1][0].atan2(r[1][1]).to_degrees()
+}
 fn wrap(a: f64) -> f64 {
     (a + 180.0).rem_euclid(360.0) - 180.0
 }
@@ -211,7 +216,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let mut steps = 0usize;
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
-    let mut series: Vec<(usize, (f64, f64), [f64; 3])> = vec![];
+    let mut series: Vec<(usize, (f64, f64), [f64; 3], f64)> = vec![];
     let mut rtrue_all: Vec<M3> = vec![pose_rot(&poses[0])];
     let mut rest_all: Vec<M3> = vec![r_est];
     for i in (0..m.n).step_by(stride) {
@@ -282,7 +287,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 ests.push(([0.0; 3], r_est));
             }
         }
-        series.push((i, aim(&r_est), p_est));
+        series.push((i, aim(&r_est), p_est, roll_of(&r_est)));
         rtrue_all.push(rb);
         rest_all.push(r_est);
         disp_est = [
@@ -292,17 +297,18 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         ];
     }
     if let Ok(prefix) = std::env::var("SERIES") {
-        let mut out = String::from("frame t_s yaw_deg pitch_deg x y z\n");
-        for (i, (y, p), pos) in &series {
+        let mut out = String::from("frame t_s yaw_deg pitch_deg x y z roll_deg\n");
+        for (i, (y, p), pos, roll) in &series {
             out += &format!(
-                "{} {:.3} {:.3} {:.3} {:.4} {:.4} {:.4}\n",
+                "{} {:.3} {:.3} {:.3} {:.4} {:.4} {:.4} {:.3}\n",
                 i,
                 *i as f64 / m.fps,
                 y,
                 p,
                 pos[0],
                 pos[1],
-                pos[2]
+                pos[2],
+                roll
             );
         }
         let _ = fs::write(
