@@ -239,6 +239,26 @@ impl Grid {
 
     /// A rider-up top-down picture, `px` x `px` RGBA pixels covering `range` metres to every side of the rider at `p`, who looks along `yaw_deg`
     /// (right positive, 0 = the world z axis). Unseen places are dark, faded places dim.
+    /// Every seen cell whose centre lies within `radius` metres of (x, z): world position of the centre and what the memory says there.
+    /// Used to draw the memory from any viewpoint.
+    pub fn seen_cells(&self, x: f32, z: f32, radius: f32) -> Vec<(f32, f32, CellView)> {
+        let (i0, j0) = self.lattice(x - radius, z - radius);
+        let (i1, j1) = self.lattice(x + radius, z + radius);
+        let r2 = radius * radius;
+        let mut out = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let (cx, cz) = ((i as f32 + 0.5) * self.cell, (j as f32 + 0.5) * self.cell);
+                if (cx - x).powi(2) + (cz - z).powi(2) > r2 {
+                    continue;
+                }
+                if let Some(v) = self.at(cx, cz) {
+                    out.push((cx, cz, v));
+                }
+            }
+        }
+        out
+    }
     pub fn render_rgba(&self, px: usize, range: f32, p: &V3, yaw_deg: f64) -> Vec<u8> {
         let mut out = vec![0u8; px * px * 4];
         let (s, c) = (
@@ -469,5 +489,46 @@ mod tests {
         assert_eq!(px(32, 32), &[255, 255, 255]); // the arrow
         assert_ne!(px(32, 20), &[10, 12, 18]); // road ahead is drawn
         assert_eq!(px(32, 50), &[10, 12, 18]); // behind: unseen
+    }
+
+    #[test]
+    fn seen_cells_lists_only_what_was_seen_within_the_radius() {
+        let mut g = Grid::new(40, 0.5, 1.4);
+        // a flat floor of road, 8 x 8 m ahead, from a camera at the origin looking along +z
+        let (w, h) = (32usize, 32usize);
+        let mut z = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let _ = x;
+                // rows below the horizon see the floor: z = f * height / (row - horizon)
+                let row = y as f32 + 0.5 - h as f32 / 2.0;
+                z[y * w + x] = if row > 0.5 {
+                    (0.9 * w as f32 * 1.4 / row).min(60.0)
+                } else {
+                    300.0
+                };
+            }
+        }
+        let d = Depth { w, h, z };
+        let labels = vec![ROAD; w * h];
+        let r: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        g.integrate(
+            &d,
+            &labels,
+            (w, h),
+            70.0,
+            (w as f64, h as f64),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+        );
+        let all = g.seen_cells(0.0, 6.0, 30.0);
+        let near = g.seen_cells(0.0, 6.0, 3.0);
+        assert!(!all.is_empty(), "nothing seen");
+        assert!(near.len() < all.len(), "radius does not cut");
+        assert!(near
+            .iter()
+            .all(|(x, z, _)| (x * x + (z - 6.0) * (z - 6.0)).sqrt() <= 3.0 + 1e-3));
+        assert!(all.iter().all(|c| c.2.class == ROAD));
     }
 }

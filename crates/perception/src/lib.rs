@@ -1649,8 +1649,11 @@ async fn live() -> Result<(), JsValue> {
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
+                    render::draw_stats().0,
+                    render::draw_stats().1,
+                    render::draw_stats().2,
                     if snap.is_some() { "yes" } else { "no" },
                     if depth_ok { "yes" } else { "no" },
                     if label_ok { "yes" } else { "no" }

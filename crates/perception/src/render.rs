@@ -5,7 +5,7 @@
 
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
-use birdseye_core::grid::{Grid, DYNAMIC};
+use birdseye_core::grid::{class_color, CellView, Grid, DYNAMIC};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -14,8 +14,6 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// Memory: 160 x 160 cells of 0.25 m, a 40 m window around the rider.
 const CELLS: usize = 160;
 const CELL_M: f32 = 0.25;
-/// Metres shown to each side of the rider.
-const RANGE_M: f32 = 14.0;
 
 struct Memory {
     grid: Grid,
@@ -27,7 +25,43 @@ struct Memory {
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static MEM: RefCell<Option<Memory>> = const { RefCell::new(None) };
-    static IMG: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> = const { RefCell::new(None) };
+    static VIEW: RefCell<View> = RefCell::new(View::default());
+    static DRAW_MS: Cell<f64> = const { Cell::new(0.0) };
+    static DRAW_CELLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static SCHEDULED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The virtual camera the user moves with the fingers: it orbits the rider. `yaw_off` is relative to the rider's heading (0 = rider-up,
+/// 180 = looking back), `tilt` is the angle below the horizon (90 = straight down), `dist` the distance to the rider in metres.
+struct View {
+    yaw_off: f64,
+    tilt: f64,
+    dist: f64,
+    pointers: Vec<(i32, f64, f64)>,
+    last_tap: f64,
+}
+
+const DEF_TILT: f64 = 52.0;
+const DEF_DIST: f64 = 11.0;
+const MIN_DIST: f64 = 3.0;
+const MAX_DIST: f64 = 45.0;
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            yaw_off: 0.0,
+            tilt: DEF_TILT,
+            dist: DEF_DIST,
+            pointers: vec![],
+            last_tap: -1e9,
+        }
+    }
+}
+
+/// Milliseconds the last drawing of the memory took and how many cells it drew (ground, standing).
+pub fn draw_stats() -> (f64, usize, usize) {
+    let (g, b) = DRAW_CELLS.with(Cell::get);
+    (DRAW_MS.with(Cell::get), g, b)
 }
 
 /// A new, empty memory (Live starts).
@@ -110,7 +144,7 @@ pub fn update_pose(pose: (M3, V3), t_s: f32) {
     });
 }
 
-/// Virtual camera: height above the ground (m), distance behind the rider (m), tilt down from the horizon (degrees).
+/// The empty-stage camera: height above the ground (m), distance behind the rider (m), tilt down from the horizon (degrees).
 const HEIGHT: f64 = 9.0;
 const BEHIND: f64 = 5.0;
 const TILT_DEG: f64 = 52.0;
@@ -123,6 +157,109 @@ pub fn init() {
     });
     let _ = win().add_event_listener_with_callback("resize", c.as_ref().unchecked_ref());
     c.forget();
+    let cv: HtmlCanvasElement = el("fsd-render");
+    let on = |name: &str, f: Box<dyn FnMut(web_sys::PointerEvent)>| {
+        let cl = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(f);
+        let _ = cv.add_event_listener_with_callback(name, cl.as_ref().unchecked_ref());
+        cl.forget();
+    };
+    on("pointerdown", Box::new(|e| pointer_down(&e)));
+    on("pointermove", Box::new(|e| pointer_move(&e)));
+    on("pointerup", Box::new(|e| pointer_up(&e)));
+    on("pointercancel", Box::new(|e| pointer_up(&e)));
+    let wheel = Closure::<dyn FnMut(web_sys::WheelEvent)>::new(|e: web_sys::WheelEvent| {
+        e.prevent_default();
+        VIEW.with(|v| {
+            let mut v = v.borrow_mut();
+            v.dist = (v.dist * (e.delta_y() * 0.0015).exp()).clamp(MIN_DIST, MAX_DIST);
+        });
+        schedule();
+    });
+    let _ = cv.add_event_listener_with_callback("wheel", wheel.as_ref().unchecked_ref());
+    wheel.forget();
+}
+
+/// Draws on the next animation frame (several finger moves in one frame cost one drawing).
+fn schedule() {
+    if SCHEDULED.with(|s| s.replace(true)) {
+        return;
+    }
+    let c = Closure::once_into_js(|| {
+        SCHEDULED.with(|s| s.set(false));
+        if ON.with(Cell::get) {
+            redraw();
+        }
+    });
+    let _ = win().request_animation_frame(c.unchecked_ref());
+}
+
+fn pointer_down(e: &web_sys::PointerEvent) {
+    let cv: HtmlCanvasElement = el("fsd-render");
+    let _ = cv.set_pointer_capture(e.pointer_id());
+    let reset = VIEW.with(|v| {
+        let mut v = v.borrow_mut();
+        v.pointers.retain(|p| p.0 != e.pointer_id());
+        v.pointers
+            .push((e.pointer_id(), e.client_x() as f64, e.client_y() as f64));
+        // a second tap within 320 ms with one finger: back to the rider-up view
+        let t = e.time_stamp();
+        let double = v.pointers.len() == 1 && t - v.last_tap < 320.0;
+        v.last_tap = if double { -1e9 } else { t };
+        double
+    });
+    if reset {
+        VIEW.with(|v| {
+            let mut v = v.borrow_mut();
+            v.yaw_off = 0.0;
+            v.tilt = DEF_TILT;
+            v.dist = DEF_DIST;
+        });
+        schedule();
+    }
+}
+
+fn pointer_up(e: &web_sys::PointerEvent) {
+    VIEW.with(|v| v.borrow_mut().pointers.retain(|p| p.0 != e.pointer_id()));
+}
+
+/// One finger: sideways turns the view around the rider, up and down tilts it. Two fingers: spreading zooms, twisting turns.
+fn pointer_move(e: &web_sys::PointerEvent) {
+    let (x, y) = (e.client_x() as f64, e.client_y() as f64);
+    let moved = VIEW.with(|v| {
+        let mut v = v.borrow_mut();
+        let i = v.pointers.iter().position(|p| p.0 == e.pointer_id())?;
+        let old = v.pointers.clone();
+        v.pointers[i].1 = x;
+        v.pointers[i].2 = y;
+        let now = v.pointers.clone();
+        match (old.len(), now.len()) {
+            (1, 1) => {
+                v.yaw_off -= (x - old[0].1) * 0.4;
+                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(15.0, 89.0);
+            }
+            (n, k) if n >= 2 && k >= 2 => {
+                let (a0, b0, a1, b1) = (old[0], old[1], now[0], now[1]);
+                let d0 = (a0.1 - b0.1).hypot(a0.2 - b0.2).max(1.0);
+                let d1 = (a1.1 - b1.1).hypot(a1.2 - b1.2).max(1.0);
+                v.dist = (v.dist * d0 / d1).clamp(MIN_DIST, MAX_DIST);
+                let ang0 = (b0.2 - a0.2).atan2(b0.1 - a0.1);
+                let ang1 = (b1.2 - a1.2).atan2(b1.1 - a1.1);
+                let mut d = (ang1 - ang0).to_degrees();
+                if d > 180.0 {
+                    d -= 360.0;
+                } else if d < -180.0 {
+                    d += 360.0;
+                }
+                v.yaw_off -= d;
+            }
+            _ => {}
+        }
+        v.yaw_off = v.yaw_off.rem_euclid(360.0);
+        Some(())
+    });
+    if moved.is_some() {
+        schedule();
+    }
 }
 
 pub fn show(on: bool) {
@@ -228,40 +365,210 @@ pub fn redraw() {
     }
 }
 
-/// Draws the memory rider-up when there is one; false when there is nothing to show yet.
+/// Flat cells grouped by colour: one canvas path per colour.
+type Flat = std::collections::HashMap<[u8; 3], Vec<[(f64, f64, f64); 4]>>;
+
+/// The orbiting camera of the user's view.
+struct Cam {
+    /// camera position (x, y up, z) in the world, ground at y = 0
+    c: [f64; 3],
+    /// horizontal forward (x, z), horizontal right (x, z)
+    fh: [f64; 2],
+    rh: [f64; 2],
+    sin_t: f64,
+    cos_t: f64,
+    f: f64,
+    cx: f64,
+    cy: f64,
+}
+
+impl Cam {
+    fn new(target: [f64; 2], yaw_deg: f64, tilt_deg: f64, dist: f64, w: f64, h: f64) -> Self {
+        let (s, c) = yaw_deg.to_radians().sin_cos();
+        let fh = [s, c];
+        let (st, ct) = tilt_deg.to_radians().sin_cos();
+        Self {
+            c: [
+                target[0] - ct * dist * fh[0],
+                st * dist,
+                target[1] - ct * dist * fh[1],
+            ],
+            fh,
+            rh: [c, -s],
+            sin_t: st,
+            cos_t: ct,
+            f: 0.9 * w.min(h * 1.3),
+            cx: w / 2.0,
+            cy: h * 0.58,
+        }
+    }
+    /// World point (x, y up, z) to screen (x, y, depth); None when it is in front of the camera plane by less than half a metre.
+    fn project(&self, x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
+        let (dx, dy, dz) = (x - self.c[0], y - self.c[1], z - self.c[2]);
+        let along = dx * self.fh[0] + dz * self.fh[1];
+        let right = dx * self.rh[0] + dz * self.rh[1];
+        let fwd = along * self.cos_t - dy * self.sin_t;
+        let up = along * self.sin_t + dy * self.cos_t;
+        (fwd > 0.5).then(|| (self.cx + self.f * right / fwd, self.cy - self.f * up / fwd, fwd))
+    }
+}
+
+/// Colour of a cell: its class, lighter when it stands up, darker when old or thinly observed; `mul` darkens side faces.
+fn shade(v: &CellView, mul: f32) -> [u8; 3] {
+    let base = class_color(v.class);
+    let lift = (v.height / 3.0).clamp(0.0, 1.0) * 0.35;
+    let k = (0.3 + 0.7 * v.conf.clamp(0.0, 1.0)) * mul;
+    [0, 1, 2].map(|i| {
+        let b = base[i] as f32;
+        ((b + (255.0 - b) * lift) * k + 10.0 * (1.0 - k)).clamp(0.0, 255.0) as u8
+    })
+}
+
+fn rgb(c: [u8; 3]) -> String {
+    format!("rgb({},{},{})", c[0], c[1], c[2])
+}
+
+fn quad(ctx: &CanvasRenderingContext2d, p: &[(f64, f64, f64); 4]) {
+    ctx.move_to(p[0].0, p[0].1);
+    for q in &p[1..] {
+        ctx.line_to(q.0, q.1);
+    }
+    ctx.close_path();
+}
+
+/// Ground and what stands on it, seen from the user's camera, drawn far to near. Flat cells (road, sidewalk, terrain, and anything lower
+/// than 0.6 m) are batched per colour; standing cells become boxes as high as the highest point seen there. False when the memory is empty.
 fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
-    const PX: usize = 224;
-    let rgba = MEM.with(|m| {
+    let t0 = crate::now();
+    let snap = MEM.with(|m| {
         m.borrow().as_ref().and_then(|mem| {
-            (mem.integrations > 0).then(|| mem.grid.render_rgba(PX, RANGE_M, &mem.pos, mem.yaw_deg))
+            (mem.integrations > 0).then(|| (mem.pos, mem.yaw_deg, mem.grid.cell as f64, mem.grid.seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, VIEW.with(|v| (v.borrow().dist * 2.4).clamp(12.0, 30.0)) as f32)))
         })
     });
-    let Some(rgba) = rgba else {
+    let Some((pos, rider_yaw, cell, cells)) = snap else {
         return false;
     };
-    let ok = IMG.with(|i| -> Result<(), JsValue> {
-        let mut i = i.borrow_mut();
-        if i.is_none() {
-            let cv: HtmlCanvasElement = doc().create_element("canvas")?.dyn_into()?;
-            cv.set_width(PX as u32);
-            cv.set_height(PX as u32);
-            let c: CanvasRenderingContext2d =
-                cv.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
-            *i = Some((cv, c));
-        }
-        let (cv, c) = i.as_ref().ok_or("no canvas")?;
-        let data = crate::image_data(&rgba, PX as u32, PX as u32)?;
-        c.put_image_data(&data, 0.0, 0.0)?;
-        // the rider sits in the lower part of the screen so that more of the road ahead shows
-        let side = w.max(h);
-        ctx.set_image_smoothing_enabled(true);
-        ctx.draw_image_with_html_canvas_element_and_dw_and_dh(
-            cv,
-            w / 2.0 - side / 2.0,
-            h * 0.62 - side / 2.0,
-            side,
-            side,
-        )
+    let (yaw_off, tilt, dist) = VIEW.with(|v| {
+        let v = v.borrow();
+        (v.yaw_off, v.tilt, v.dist)
     });
-    ok.is_ok()
+    let target = [pos[0], pos[2]];
+    let cam = Cam::new(target, rider_yaw + yaw_off, tilt, dist, w, h);
+    let half = cell / 2.0;
+
+    // flat cells, batched by colour
+    let mut flat: Flat = std::collections::HashMap::new();
+    let mut tall: Vec<(f64, f64, f64, CellView)> = Vec::new();
+    for &(x, z, v) in &cells {
+        let (x, z) = (x as f64, z as f64);
+        let ground = matches!(v.class, 0 | 1 | 9);
+        if ground || v.height < 0.6 {
+            let q = [
+                cam.project(x - half, 0.0, z - half),
+                cam.project(x + half, 0.0, z - half),
+                cam.project(x + half, 0.0, z + half),
+                cam.project(x - half, 0.0, z + half),
+            ];
+            if let [Some(a), Some(b), Some(c), Some(d)] = q {
+                // colours are quantised so that one path can hold many cells
+                let mut col = shade(&v, 1.0);
+                for c in col.iter_mut() {
+                    *c = (*c / 12) * 12;
+                }
+                flat.entry(col).or_default().push([a, b, c, d]);
+            }
+        } else {
+            let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
+            tall.push((d, x, z, v));
+        }
+    }
+    let n_flat: usize = flat.values().map(Vec::len).sum();
+    for (col, quads) in &flat {
+        ctx.set_fill_style_str(&rgb(*col));
+        ctx.begin_path();
+        for q in quads {
+            quad(ctx, q);
+        }
+        ctx.fill();
+    }
+
+    // distance rings around the rider (in the depth network's metres)
+    ctx.set_line_width(1.0);
+    for r in [5.0f64, 10.0, 20.0] {
+        ctx.set_stroke_style_str("rgba(150,175,215,.16)");
+        ctx.begin_path();
+        let mut pen = false;
+        for k in 0..=64 {
+            let a = k as f64 / 64.0 * std::f64::consts::TAU;
+            match cam.project(pos[0] + r * a.sin(), 0.0, pos[2] + r * a.cos()) {
+                Some(p) if !pen => {
+                    ctx.move_to(p.0, p.1);
+                    pen = true;
+                }
+                Some(p) => ctx.line_to(p.0, p.1),
+                None => pen = false,
+            }
+        }
+        ctx.stroke();
+    }
+
+    // standing cells as boxes, far to near
+    tall.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for &(_, x, z, v) in &tall {
+        // a vehicle is not higher than a lorry; everything else is capped at 10 m
+        let top = (v.height as f64).min(if matches!(v.class, 13..=16) { 3.5 } else { 10.0 });
+        let corners = [(x - half, z - half), (x + half, z - half), (x + half, z + half), (x - half, z + half)];
+        // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
+        let normals = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let n = normals[k];
+            // the side is seen when the camera is on its outer side
+            if (cam.c[0] - x) * n.0 + (cam.c[2] - z) * n.1 <= half {
+                continue;
+            }
+            let q = [
+                cam.project(a.0, 0.0, a.1),
+                cam.project(b.0, 0.0, b.1),
+                cam.project(b.0, top, b.1),
+                cam.project(a.0, top, a.1),
+            ];
+            if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
+                // sides facing the view direction are darker than those facing sideways
+                let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
+                ctx.set_fill_style_str(&rgb(shade(&v, lit)));
+                ctx.begin_path();
+                quad(ctx, &[p0, p1, p2, p3]);
+                ctx.fill();
+            }
+        }
+        let t = [
+            cam.project(corners[0].0, top, corners[0].1),
+            cam.project(corners[1].0, top, corners[1].1),
+            cam.project(corners[2].0, top, corners[2].1),
+            cam.project(corners[3].0, top, corners[3].1),
+        ];
+        if let [Some(a), Some(b), Some(c), Some(d)] = t {
+            ctx.set_fill_style_str(&rgb(shade(&v, 1.1)));
+            ctx.begin_path();
+            quad(ctx, &[a, b, c, d]);
+            ctx.fill();
+        }
+    }
+
+    // the rider: an arrowhead on the ground pointing the way it travels
+    let (s, c) = rider_yaw.to_radians().sin_cos();
+    let at = |right: f64, fwd: f64| cam.project(pos[0] + right * c + fwd * s, 0.0, pos[2] - right * s + fwd * c);
+    if let [Some(a), Some(b), Some(m), Some(d)] = [at(0.0, 1.6), at(0.55, -0.7), at(0.0, -0.2), at(-0.55, -0.7)] {
+        ctx.set_fill_style_str("rgba(90,140,255,.95)");
+        ctx.set_shadow_color("rgba(90,140,255,.8)");
+        ctx.set_shadow_blur(14.0);
+        ctx.begin_path();
+        quad(ctx, &[a, b, m, d]);
+        ctx.fill();
+        ctx.set_shadow_blur(0.0);
+    }
+    DRAW_MS.with(|m| m.set(crate::now() - t0));
+    DRAW_CELLS.with(|m| m.set((n_flat, tall.len())));
+    true
 }

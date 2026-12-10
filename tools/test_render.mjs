@@ -56,6 +56,37 @@ while ((Date.now() - t0) / 1000 < Number(secs)) {
   console.log(Math.round((Date.now() - t0) / 1000) + ' s | status: ' + r.status + ' | non-dark pixels ' + r.lit + ' % of ' + r.size);
 }
 await page.screenshot({ path: path.join(outDir, 'render.png') });
+// The user's camera: drag sideways turns the view around the rider, drag up/down tilts, wheel zooms, a double tap resets.
+const fingerprint = () => page.evaluate(() => {
+  const cv = document.getElementById('fsd-render');
+  const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+  let h = 0;
+  for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i] + 3 * d[i + 1] + 7 * d[i + 2]) >>> 0;
+  return h;
+});
+const stats = () => page.evaluate(() => document.getElementById('pc-out').textContent.split('\n').find((l) => l.startsWith('memory')) || '');
+const f0 = await fingerprint();
+console.log('draw stats before gestures: ' + (await stats()));
+const [vw, vh] = [390, 844];
+const mouse = page.mouse;
+await mouse.move(vw / 2, vh / 2); await mouse.down(); await mouse.move(vw / 2 + 150, vh / 2, { steps: 8 }); await mouse.up();
+await page.waitForTimeout(700);
+const f1 = await fingerprint();
+await page.screenshot({ path: path.join(outDir, 'render_rotated.png') });
+await mouse.move(vw / 2, vh / 2); await mouse.down(); await mouse.move(vw / 2, vh / 2 + 120, { steps: 8 }); await mouse.up();
+await page.waitForTimeout(700);
+const f2 = await fingerprint();
+await page.screenshot({ path: path.join(outDir, 'render_tilted.png') });
+await mouse.wheel(0, -500);
+await page.waitForTimeout(700);
+const f3 = await fingerprint();
+await page.screenshot({ path: path.join(outDir, 'render_zoomed.png') });
+await mouse.click(vw / 2, vh / 2); await mouse.click(vw / 2, vh / 2, { delay: 20 });
+await page.waitForTimeout(700);
+const f4 = await fingerprint();
+await page.screenshot({ path: path.join(outDir, 'render_reset.png') });
+console.log('picture changes: rotate ' + (f1 !== f0) + ', tilt ' + (f2 !== f1) + ', zoom ' + (f3 !== f2) + ', double tap ' + (f4 !== f3));
+console.log('draw stats after gestures: ' + (await stats()));
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
 if (process.env.LOGS) console.log(logs.slice(-15).join('\n'));
 console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
