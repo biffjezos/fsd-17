@@ -857,6 +857,11 @@ pub fn main() {
     {
         WEBGPU.with(|c| c.set(true));
     }
+    // safety: a browser that never answers the service worker registration (blocked, private mode) must not keep the loading screen up
+    wasm_bindgen_futures::spawn_local(async {
+        sleep(6000).await;
+        let _ = doc().body().map(|b| b.class_list().add_1("ready"));
+    });
     wasm_bindgen_futures::spawn_local(async {
         #[cfg(feature = "gpu")]
         if start_isolation().await {

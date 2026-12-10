@@ -46,7 +46,13 @@ pub fn integrations() -> u32 {
 fn static_labels(label: &[u8]) -> Vec<u8> {
     label
         .iter()
-        .map(|&c| if matches!(c, 11 | 12 | 17 | 18) { DYNAMIC } else { c })
+        .map(|&c| {
+            if matches!(c, 11 | 12 | 17 | 18) {
+                DYNAMIC
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
