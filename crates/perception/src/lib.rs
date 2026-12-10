@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod map;
+mod motion;
 mod quiet;
 mod render;
 mod seg;
@@ -108,7 +109,7 @@ fn el<T: JsCast>(id: &str) -> T {
 fn get(o: &JsValue, key: &str) -> JsValue {
     js_sys::Reflect::get(o, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
-fn call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
+pub(crate) fn call(o: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
     let f: js_sys::Function = get(o, method)
         .dyn_into()
         .map_err(|_| JsValue::from_str(&format!("{method} is not available")))?;
@@ -197,6 +198,7 @@ fn group_value(g: &str) -> String {
         "threads" => if half_threads() { "half" } else { "all" }.into(),
         "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
         "scene" => if indoor() { "indoor" } else { "outdoor" }.into(),
+        "motion" => if motion::enabled() { "on" } else { "off" }.into(),
         "segsize" => seg::tier().to_string(),
         "livenets" => if LIVE_BOTH.with(Cell::get) {
             "both"
@@ -371,6 +373,17 @@ fn choose(group: &str, value: &str) {
             LOADED.with(|l| *l.borrow_mut() = None);
             status(
                 "Depth size changed: the network loads again when it is needed",
+                false,
+            );
+        }
+        "motion" => {
+            motion::set_enabled(value == "on");
+            status(
+                if value == "on" {
+                    "Motion on: it starts with the next Live (it needs the depth network)"
+                } else {
+                    "Motion off"
+                },
                 false,
             );
         }
@@ -1289,7 +1302,8 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
 pub(crate) async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    let slot: Arc<(AtomicBool, Mutex<Option<T>>)> = Arc::new((AtomicBool::new(false), Mutex::new(None)));
+    let slot: Arc<(AtomicBool, Mutex<Option<T>>)> =
+        Arc::new((AtomicBool::new(false), Mutex::new(None)));
     let s2 = slot.clone();
     rayon::spawn(move || {
         let v = f();
@@ -1483,6 +1497,18 @@ fn grab_camera(max_w: f64, need_pixels: bool) -> Result<(usize, usize, Vec<u8>),
     Ok((dw as usize, dh as usize, data))
 }
 
+/// Motion: track every new camera picture (about camera rate) while Live runs; the networks run in their own loop.
+async fn motion_loop() {
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    while LIVE.with(Cell::get) && motion::enabled() {
+        match motion::step(&v) {
+            Ok(true) => sleep(1).await,
+            Ok(false) => sleep(5).await,
+            Err(_) => sleep(100).await,
+        }
+    }
+}
+
 /// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
     close_settings();
@@ -1501,6 +1527,10 @@ async fn live() -> Result<(), JsValue> {
         start_camera().await?
     };
     LIVE.with(|l| l.set(true));
+    motion::reset();
+    if motion::enabled() {
+        wasm_bindgen_futures::spawn_local(motion_loop());
+    }
     update_gps();
     stats::with(|s| s.live_since = Some(now()));
     set_live_button(true);
@@ -1519,7 +1549,7 @@ async fn live() -> Result<(), JsValue> {
         let step: Result<(), JsValue> = async {
             let both = LIVE_BOTH.with(Cell::get);
             let view = VIEW.with(Cell::get);
-            let (use_depth, use_seg) = (both || view == 2, both || view == 1);
+            let (use_depth, use_seg) = (both || view == 2 || (motion::enabled() && view < 3), both || view == 1);
             if use_depth && LOADED.with(|l| l.borrow().is_none()) {
                 status("Loading the depth network (57 MB the first time)…", false);
                 load().await?;
@@ -1543,6 +1573,7 @@ async fn live() -> Result<(), JsValue> {
             if use_depth {
                 let input = preprocess(w, h, &rgba, depth_size());
                 let (depth, ms) = depth_infer(&input).await?;
+                motion::set_depth(&depth, depth_size());
                 let (lo, med, _p98, _hi) = draw_depth(&depth)?;
                 ema_d = if ema_d == 0.0 { ms } else { ema_d * 0.8 + ms * 0.2 };
                 line += &format!("depth {ms:.0} ms (average {ema_d:.0}) · nearest {lo:.1} m, median {med:.1} m\n");

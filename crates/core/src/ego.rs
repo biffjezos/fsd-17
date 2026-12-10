@@ -556,6 +556,68 @@ impl Estimator {
     }
 }
 
+/// The camera pose chained from the steps (what the oracle does by hand): rotation camera-to-world, position, path length.
+/// Axes: x right, y up, z forward; position in the units of the depth (metres only when the depth is).
+#[derive(Debug, Clone)]
+pub struct Track {
+    pub r: M3,
+    pub p: V3,
+    pub path: f64,
+    pub steps: usize,
+    pub missed: usize,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track::new()
+    }
+}
+
+impl Track {
+    pub fn new() -> Track {
+        Track {
+            r: I3,
+            p: [0.0; 3],
+            path: 0.0,
+            steps: 0,
+            missed: 0,
+        }
+    }
+    /// Start with the camera's up direction taken from the accelerometer (camera axes).
+    pub fn with_up(up: &V3) -> Track {
+        Track {
+            r: rot_with_up(up),
+            ..Track::new()
+        }
+    }
+    /// Adds one step (`None` = the estimator had no answer: the pose stays) and pulls the up direction toward `up` (camera axes, gain per step).
+    pub fn add(&mut self, step: Option<&Step>, up: Option<(&V3, f64)>) {
+        match step {
+            Some(s) => {
+                let c = s.camera_translation();
+                let w = apply(&self.r, &c);
+                self.p = [self.p[0] + w[0], self.p[1] + w[1], self.p[2] + w[2]];
+                self.path += (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                self.r = mul(&self.r, &transpose(&s.rot));
+                if let Some((u, gain)) = up {
+                    self.r = fuse_up(&self.r, u, gain);
+                }
+                self.steps += 1;
+            }
+            None => self.missed += 1,
+        }
+    }
+    /// Where the camera looks: yaw (right positive) and pitch (up positive), and the roll about the optical axis, degrees.
+    pub fn yaw_pitch_roll(&self) -> (f64, f64, f64) {
+        let f = apply(&self.r, &[0.0, 0.0, 1.0]);
+        (
+            f[0].atan2(f[2]).to_degrees(),
+            f[1].asin().to_degrees(),
+            self.r[1][0].atan2(self.r[1][1]).to_degrees(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,6 +729,27 @@ mod tests {
             z: vec![0.0; 4],
         };
         assert!(d.at(0.5, 0.5).is_none());
+    }
+
+    #[test]
+    fn track_chains_steps_and_counts_misses() {
+        let mut t = Track::new();
+        let step = Step {
+            rot: exp_so3(&[0.0, 0.1, 0.0]),
+            t: [0.0, 0.0, 0.5],
+            inliers: 10,
+            tracked: 10,
+            rms_px: 0.1,
+        };
+        for _ in 0..3 {
+            t.add(Some(&step), None);
+        }
+        t.add(None, None);
+        assert_eq!((t.steps, t.missed), (3, 1));
+        assert!((t.path - 1.5).abs() < 0.05, "path {}", t.path);
+        let (yaw, pitch, roll) = t.yaw_pitch_roll();
+        assert!((yaw.abs() - 3.0 * 0.1_f64.to_degrees()).abs() < 0.01, "yaw {yaw}");
+        assert!(pitch.abs() < 1e-6 && roll.abs() < 1e-6);
     }
 
     #[test]

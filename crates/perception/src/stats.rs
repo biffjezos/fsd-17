@@ -173,6 +173,7 @@ fn rows() -> Vec<(&'static str, String)> {
             }
         ),
     ));
+    r.push(("Motion (experimental)", crate::motion::text()));
     r.push((
         "GPS",
         if fixes == 0 {

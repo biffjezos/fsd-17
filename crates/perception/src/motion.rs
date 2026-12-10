@@ -1,0 +1,192 @@
+//! Camera motion from the picture (plan step 3, experimental, Settings, Motion): the tracker and solver of `birdseye_core::ego`
+//! run at camera rate on a small grey copy of the picture, with the depth of the last finished depth network pass
+//! (stale by up to the network time: measured to cost nothing up to about 1 s, see CLAUDE.md). The result is the camera's
+//! turning (yaw, pitch, roll) and path since Live was pressed; it is shown in About, Statistics.
+//! Not validated on a ride: the numbers are for measuring speed and sanity on the phone, nothing is drawn from them yet.
+use crate::{call, now};
+use birdseye_core::ego::{Depth, Estimator, Track};
+use birdseye_core::vo::Gray;
+use std::cell::{Cell, RefCell};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+
+const KEY: &str = "fsd-motion";
+/// The short side of the picture the tracker works on (the oracle clips were 360).
+const SHORT_SIDE: f64 = 360.0;
+/// Horizontal field of view of the long side of the camera picture, degrees (A4 measurement, see CLAUDE.md T14).
+const LONG_SIDE_FOV: f64 = 68.8;
+
+struct State {
+    est: Estimator,
+    track: Track,
+    depth: Option<Depth>,
+    fresh: bool,
+    size: (usize, usize),
+    n: u32,
+    ms_sum: f64,
+    ms_last: f64,
+    inl_ema: f64,
+    started: f64,
+}
+
+thread_local! {
+    static S: RefCell<Option<State>> = const { RefCell::new(None) };
+    static CANVAS: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> = const { RefCell::new(None) };
+    static LAST_T: Cell<f64> = const { Cell::new(-1.0) };
+}
+
+/// The Settings button: motion on or off (off by default).
+pub fn enabled() -> bool {
+    crate::storage()
+        .and_then(|s| s.get_item(KEY).ok().flatten())
+        .as_deref()
+        == Some("on")
+}
+
+pub fn set_enabled(on: bool) {
+    if let Some(s) = crate::storage() {
+        let _ = s.set_item(KEY, if on { "on" } else { "off" });
+    }
+}
+
+/// Forget the pose (Live starts or stops).
+pub fn reset() {
+    S.with(|s| *s.borrow_mut() = None);
+    LAST_T.with(|t| t.set(-1.0));
+}
+
+/// A finished depth pass (`size` x `size` metres, the network's square grid): used from the next picture on.
+pub fn set_depth(z: &[f32], size: usize) {
+    S.with(|s| {
+        let mut s = s.borrow_mut();
+        // the first depth can arrive before the first picture was tracked: keep it for then
+        let st = s.get_or_insert_with(|| State::new((0, 0)));
+        st.depth = Some(Depth {
+            w: size,
+            h: size,
+            z: z.to_vec(),
+        });
+        st.fresh = true;
+    });
+}
+
+impl State {
+    fn new(size: (usize, usize)) -> State {
+        let mut est = Estimator::new(60.0);
+        est.rel_err = 0.3;
+        State {
+            est,
+            track: Track::new(),
+            depth: None,
+            fresh: false,
+            size,
+            n: 0,
+            ms_sum: 0.0,
+            ms_last: 0.0,
+            inl_ema: 0.0,
+            started: now(),
+        }
+    }
+}
+
+fn motion_canvas(w: u32, h: u32) -> Result<CanvasRenderingContext2d, JsValue> {
+    CANVAS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_none() {
+            let cv: HtmlCanvasElement = crate::doc().create_element("canvas")?.dyn_into()?;
+            let ctx: CanvasRenderingContext2d =
+                cv.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
+            *c = Some((cv, ctx));
+        }
+        let (cv, ctx) = c.as_ref().expect("just made");
+        if cv.width() != w || cv.height() != h {
+            cv.set_width(w);
+            cv.set_height(h);
+        }
+        Ok(ctx.clone())
+    })
+}
+
+/// Tracks the current picture of the video element if it is a new one. Returns whether a step was made.
+pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
+    let t = video.current_time();
+    if t == LAST_T.with(Cell::get) || video.video_width() == 0 {
+        return Ok(false);
+    }
+    LAST_T.with(|l| l.set(t));
+    let (vw, vh) = (video.video_width() as f64, video.video_height() as f64);
+    let scale = (SHORT_SIDE / vw.min(vh)).min(1.0);
+    let (w, h) = (((vw * scale) as u32).max(16), ((vh * scale) as u32).max(16));
+    let ctx = motion_canvas(w, h)?;
+    call(
+        ctx.as_ref(),
+        "drawImage",
+        &[
+            video.as_ref(),
+            &0.0.into(),
+            &0.0.into(),
+            &(w as f64).into(),
+            &(h as f64).into(),
+        ],
+    )?;
+    let rgba = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
+    let t0 = now();
+    let gray = Gray::from_rgba(w as usize, h as usize, &rgba);
+    S.with(|s| {
+        let mut s = s.borrow_mut();
+        let st = s.get_or_insert_with(|| State::new((w as usize, h as usize)));
+        if st.size != (w as usize, h as usize) {
+            // the picture changed shape (screen turned): start again, keeping the depth
+            let depth = st.depth.take();
+            *st = State::new((w as usize, h as usize));
+            st.depth = depth;
+            st.fresh = st.depth.is_some();
+        }
+        // field of view of the picture width from the long side's
+        let long = w.max(h) as f64;
+        st.est.hfov_deg = (2.0
+            * ((LONG_SIDE_FOV / 2.0).to_radians().tan() * w as f64 / long).atan())
+        .to_degrees() as f32;
+        let depth = if st.fresh { st.depth.clone() } else { None };
+        st.fresh = false;
+        let out = st.est.push(gray, depth);
+        st.track.add(out.as_ref(), None);
+        if let Some(o) = &out {
+            let share = o.inliers as f64 / o.tracked.max(1) as f64;
+            st.inl_ema = if st.inl_ema == 0.0 {
+                share
+            } else {
+                st.inl_ema * 0.9 + share * 0.1
+            };
+        }
+        let ms = now() - t0;
+        st.n += 1;
+        st.ms_sum += ms;
+        st.ms_last = ms;
+    });
+    Ok(true)
+}
+
+/// For the statistics.
+pub fn text() -> String {
+    if !enabled() {
+        return "off (Settings, Motion)".into();
+    }
+    S.with(|s| match s.borrow().as_ref() {
+        Some(st) if st.n > 0 => {
+            let (yaw, pitch, roll) = st.track.yaw_pitch_roll();
+            let secs = (now() - st.started) / 1000.0;
+            format!(
+                "{} steps ({:.1}/s), {} without answer · {:.0} ms each (last {:.0}) · inliers {:.0} %\nturned yaw {yaw:+.0}°, pitch {pitch:+.0}°, roll {roll:+.0}° · path {:.1} (depth units)\nno gravity or GPS correction yet, depth only as fresh as the network",
+                st.track.steps,
+                st.n as f64 / secs.max(0.001),
+                st.track.missed,
+                st.ms_sum / st.n as f64,
+                st.ms_last,
+                st.inl_ema * 100.0,
+                st.track.path,
+            )
+        }
+        _ => "waiting for the first pictures".into(),
+    })
+}

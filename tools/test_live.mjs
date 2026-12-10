@@ -24,6 +24,7 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
 const ctx = await browser.newContext({ viewport: { width: Number(process.env.W || 390), height: Number(process.env.H || 844) }, deviceScaleFactor: 2, permissions: ['camera'] });
 const page = await ctx.newPage();
+if (process.env.BUILD === 'single') await page.addInitScript(() => localStorage.setItem('fsd-compute', 'gpu')); // the single thread build (WebGPU capable), runs the network on the page thread
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
@@ -40,9 +41,17 @@ if (mode !== 'seg' && mode !== 'camera') {
 if (mode === 'both') await tap('[data-group=livenets][data-value=both]');
 else await tap('[data-group=view][data-value=' + (mode === 'seg' ? 'seg' : mode === 'camera' ? 'camera' : 'depth') + ']');
 console.log('view:', await page.textContent('[data-group=view].active'), '| networks:', await page.textContent('[data-group=livenets].active'));
+if (process.env.GAPS) {
+  // main-thread responsiveness: a 10 ms timer; its largest and 95th percentile gaps show how long the page was blocked
+  await page.evaluate(() => { window.__gaps = []; let last = performance.now(); setInterval(() => { const n = performance.now(); window.__gaps.push(n - last); last = n; }, 10); });
+}
 await tap('#pc-live');
 await page.waitForFunction(() => /frames in|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
 await page.waitForTimeout(Number(secs) * 1000);
+if (process.env.GAPS) {
+  const g = await page.evaluate(() => { const a = window.__gaps.slice().sort((x, y) => x - y); return { n: a.length, p50: a[Math.floor(a.length / 2)], p95: a[Math.floor(a.length * 0.95)], max: a[a.length - 1], threaded: self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' }; });
+  console.log('timer gaps (ms) with a 10 ms timer:', JSON.stringify(g));
+}
 console.log('--- while running');
 console.log(await text('pc-out'));
 await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'live-' + mode + (process.env.W ? '-' + process.env.W : '') + '.png') });
