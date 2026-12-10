@@ -4,14 +4,14 @@ A phone on a bike (or in a hand, walking) → a live top-down 3D view of the sur
 "Reality View". Rust everywhere except the HTML for the UI. Compute runs on WebGPU when there is a GPU and on the CPU
 otherwise, from the same Rust code, and gets faster when you give it a better GPU.
 
-**Status: steps 1 and 2 of 5 are done, step 3 (ego-motion) is next.** `CLAUDE.md` has the plan, the decisions and every measurement.
+**Status: steps 1 and 2 of 5 are done, step 3 (ego-motion) is started (estimator and oracle exist, accuracy with the real depth network is not good enough yet).** `CLAUDE.md` has the plan, the decisions and every measurement.
 The previous photogrammetry app is kept in git under the tag `legacy-v1`.
 
 | Plan step | State |
 |---|---|
 | 1. Recorder and Replay (video + IMU + GPS on one clock; rotation from the video) | done |
-| 2. Perception in Rust (burn): depth and segmentation on CPU or WebGPU, live camera, phone and standard sizes | done, except multi-threaded CPU and `wasm-opt` |
-| 3. Ego-motion (rotation and travel without a gyro, using depth) | next |
+| 2. Perception in Rust (burn): depth and segmentation on CPU or WebGPU, live camera, phone and standard sizes | done (SIMD, threads and `wasm-opt` included) |
+| 3. Ego-motion (rotation and travel without a gyro, using depth) | started: `crates/core/src/ego.rs` + rendered-clip oracle (`tools/check_ego_oracle.sh`); meets its limits with exact depth only roughly, misses the 3 deg / 10 s rotation limit with the real network's depth; not in the app |
 | 4. Rolling top-down memory | not started |
 | 5. Renderer (plain top-down first, then a learned overhead renderer) | not started |
 

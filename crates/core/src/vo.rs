@@ -23,6 +23,14 @@ impl Gray {
             .collect();
         Gray { w, h, d }
     }
+    /// From 8 bit luma bytes.
+    pub fn from_luma(w: usize, h: usize, luma: &[u8]) -> Gray {
+        Gray {
+            w,
+            h,
+            d: luma.iter().take(w * h).map(|v| *v as f32).collect(),
+        }
+    }
     #[inline]
     fn px(&self, x: isize, y: isize) -> f32 {
         let x = x.clamp(0, self.w as isize - 1) as usize;

@@ -1109,6 +1109,14 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     Ok((depth, ms))
 }
 
+/// For measurements (tools/dump_net_depth.mjs): the depth network's metres for one RGBA picture, `depth_size()` squared values.
+/// The network must be loaded (Model -> Load the depth network now).
+#[wasm_bindgen]
+pub async fn depth_dump(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<f32>, JsValue> {
+    let input = preprocess(w as usize, h as usize, &rgba, depth_size());
+    Ok(depth_infer(&input).await?.0)
+}
+
 /// Draws the depth map and returns nearest, median, 98th percentile and farthest (metres).
 fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
     let size = depth_size();

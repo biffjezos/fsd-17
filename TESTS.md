@@ -100,3 +100,8 @@ In the menu, Input: choose a video from the phone (for example a Recorder ride),
 The page now uses SIMD CPU kernels (sandbox: 3.2x faster than before) and, when the browser allows it, several CPU threads (sandbox: another 1.5x). Open the app once, wait for it to reload by itself (the service worker takes over, first visit only), then menu → About → Device must say more than 1 "compute thread(s)".
 Run the camera with Depth, then Segmentation (Model → Segmentation size Phone), and note the ms per frame under About. Then Model → CPU threads → Half, and All, and note the difference. Before this change the phone needed 2.9 s (segmentation Phone) and about 7 s (depth 196, estimated).
 If Device says 1 thread: tell me (the service worker or isolation failed on that phone). If the page shows no map tiles in the Map view while the threaded build runs, tell me too (OSM tile headers).
+
+## T13: ego-motion on a real ride (10 Dec 2026, needs T1/T2b first)
+Why: the ego-motion estimator (`crates/core/src/ego.rs`) is only checked on rendered clips; with the real depth network it drifts 4-15 deg in 10 s there. I need real footage with a known answer.
+Record with the Recorder: (a) phone held still on a table, 20 s (truth: no motion), (b) walk straight 30 m with the phone held fixed, pointing ahead (truth: heading constant, 30 m; count steps or use a tape), (c) ride a straight path with a measured length (for example 50 m between two marks, press Mark at each).
+Send the three recordings (video + log). No app change is needed to test.
