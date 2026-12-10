@@ -66,6 +66,8 @@ depth network, and a robust Gauss-Newton fit gives the camera's rotation and tra
 roll; GPS speed can set the metric scale. Measured on rendered clips with exact depth it works; with the real network's depth and real phone
 footage the drift is still too large, which is why it stays an experimental setting.
 
+**Cutter** (`web/cutter.html`): pick a video, set a start and an end, cut and save the piece (for trimming long rides into test clips). The browser cannot cut without re-encoding, so the piece is played and recorded again: a 30 s cut takes 30 s and has no sound.
+
 **Recorder and Replay** (`web/recorder.html`, `web/replay.html`, separate pages). The recorder saves video, accelerometer, orientation and GPS on one
 clock; replay measures image motion from a video and compares it with the logged sensors. They produce the test material for ego-motion.
 

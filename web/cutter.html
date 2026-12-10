@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>Full Space Drama 17 (FSD 17) · video cutter</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; display: flex; flex-direction: column; min-height: 100dvh; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; width: 100%; box-sizing: border-box; }
+  .row { display: flex; gap: 10px; align-items: end; }
+  .row > * { flex: 1; min-width: 0; }
+  button { padding: 14px 8px; font-size: 17px; border: 0; border-radius: 10px; background: #2b6cff; color: #fff; }
+  button.plain { background: #3a4252; }
+  button:disabled { opacity: .35; }
+  label.pick { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
+  label.pick input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  label.num { display: block; color: #98a2b3; font-size: 13px; }
+  label.num input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; font-size: 18px; border-radius: 8px; border: 1px solid #3a4252; background: #151a22; color: #e6e9ef; }
+  video { width: 100%; background: #000; border-radius: 10px; max-height: 50dvh; }
+  pre#ct-out { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 0; min-height: 3em; }
+  #ct-links { display: flex; flex-direction: column; gap: 8px; }
+  #ct-links a { color: #8fb4ff; padding: 12px; background: #1d2430; border-radius: 10px; word-break: break-all; }
+  a.nav { color: #8fb4ff; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Full Space Drama 17 (FSD 17) · video cutter</h1>
+  <a class="nav" href="recorder.html">Recorder</a> · <a class="nav" href="replay.html">Replay</a> · <a class="nav" href="./">App</a>
+  <label class="pick">Video (.mp4 / .webm)
+    <input id="ct-file" type="file" accept="video/*">
+  </label>
+  <video id="ct-video" controls playsinline muted preload="metadata"></video>
+  <div class="row">
+    <label class="num">Start (s)<input id="ct-start" type="text" inputmode="decimal" value="0"></label>
+    <label class="num">End (s)<input id="ct-end" type="text" inputmode="decimal" value="0"></label>
+  </div>
+  <div class="row">
+    <button class="plain" id="ct-set-start">Set start = here</button>
+    <button class="plain" id="ct-set-end">Set end = here</button>
+  </div>
+  <div class="row">
+    <button class="plain" id="ct-goto-start">Show start</button>
+    <button class="plain" id="ct-goto-end">Show end</button>
+  </div>
+  <div class="row">
+    <button id="ct-cut">Cut</button>
+    <button class="plain" id="ct-stop" disabled>Stop</button>
+  </div>
+  <pre id="ct-out"></pre>
+  <div id="ct-links"></div>
+</main>
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which wires up everything above.
+  import init from './pkg/birdseye_recorder.js';
+  init();
+</script>
+</body>
+</html>

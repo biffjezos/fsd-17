@@ -2,6 +2,7 @@
 //! (`birdseye_core::log`). All behaviour is Rust; the page only holds static markup (see `web/index.html`).
 
 mod app;
+mod cut;
 mod replay;
 mod util;
 
@@ -15,5 +16,7 @@ pub fn main() {
         app::mount();
     } else if util::doc().get_element_by_id("rv-go").is_some() {
         replay::mount();
+    } else if util::doc().get_element_by_id("ct-cut").is_some() {
+        cut::mount();
     }
 }
