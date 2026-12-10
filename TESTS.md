@@ -51,6 +51,9 @@ Why: video is held in memory until Stop. I need to know if a 5 minute recording 
 2. Check that both save links appear and the video plays.
 Send: whether it worked, the "video X MB" figure shown just before Stop, and the report.
 
+> **Interface changed on 10 Dec 2026 (build newer than 14ba0e7).** The Perception page is now one full-screen picture. Everything named in T6 to T9 is in the menu (the three-line button, top right): **Model** has Compute (CPU / WebGPU), Depth size, Segmentation size and "Load the depth network now"; **Input** has the file picker and "Depth on this file" / "Segmentation on this file"; **View** chooses camera / segmentation / depth; the round button at the bottom is the camera. Timings appear in the pill above the round button and in full under **Diagnostics**.
+> "Live: depth / segmentation / both" is now: View = Depth or Segmentation (runs only that network), or Model > While the camera runs > "Depth and segmentation".
+
 ## [ ] T6 · Depth network on your phone (any time, indoors is fine, 5 minutes)
 When: any time; Wi-Fi recommended (the network is a 57 MB download).
 Why: the depth network is the first learned part of the pipeline. I need to know if it loads and how fast it runs on your phone, on the CPU and on its GPU (WebGPU).

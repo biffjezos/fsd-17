@@ -4,8 +4,29 @@ A phone on a bike (or in a hand, walking) → a live top-down 3D view of the sur
 "Reality View". Rust everywhere except the HTML for the UI. Compute runs on WebGPU when there is a GPU and on the CPU
 otherwise, from the same Rust code, and gets faster when you give it a better GPU.
 
-**Status: step 1 of 5.** Only the ride recorder exists. See `CLAUDE.md` for the plan, the decisions and what has been measured.
+**Status: steps 1 and 2 of 5 are done, step 3 (ego-motion) is next.** `CLAUDE.md` has the plan, the decisions and every measurement.
 The previous photogrammetry app is kept in git under the tag `legacy-v1`.
+
+| Plan step | State |
+|---|---|
+| 1. Recorder and Replay (video + IMU + GPS on one clock; rotation from the video) | done |
+| 2. Perception in Rust (burn): depth and segmentation on CPU or WebGPU, live camera, phone and standard sizes | done, except multi-threaded CPU and `wasm-opt` |
+| 3. Ego-motion (rotation and travel without a gyro, using depth) | next |
+| 4. Rolling top-down memory | not started |
+| 5. Renderer (plain top-down first, then a learned overhead renderer) | not started |
+
+## The app
+
+`web/perception.html` is the main screen: one picture fills the screen (camera, segmentation or depth), the speed from the GPS is at the top left,
+the round button at the bottom starts and stops the camera, and everything else is under the menu button at the top right.
+The menu is a split dialog: **View** (camera, segmentation, depth; Render is greyed out until step 5; speed on or off, km/h or mph),
+**Model** (CPU or WebGPU, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
+**Input** (a picture or a video from the phone), **Tools** (Recorder, Replay), **Diagnostics** (timings and raw text) and **About** (build id).
+There are no URL parameters; every setting is a button. The look uses Bootstrap 5.3 styles and Bootstrap Icons only (copied unchanged into `web/vendor/bootstrap`, no Bootstrap JavaScript).
+
+Measured so far (details in `CLAUDE.md`): on a budget Android phone the segmentation network takes 2.9 s per frame at the Phone size and 13.5 s at the Standard size,
+the Standard size finds people and cars the Phone size misses; the outdoor depth network at 196 px is weak against laser ground truth and 266 px is better but about 2.6 times slower.
+Tests that need a phone are listed in `TESTS.md`.
 
 ## Record a ride
 
@@ -28,7 +49,19 @@ cargo run -p birdseye-core --bin logcheck -- ride-YYYYMMDD-HHMMSS.jsonl
 prints, per stream (IMU, orientation, video frames, GPS): count, rate, gaps, backwards timestamps, delivery latency, frames
 the browser skipped, whether GPS carries speed, and your marks and warnings.
 
-## Build and test
+## Build the perception page
+
+```sh
+pip install onnx numpy && ./tools/prepare_models.sh      # fp32 ONNX copies and the segmentation model (not committed)
+./tools/build_perception.sh                              # wasm + weights into web/pkg-perception (not committed)
+node tools/test_perception.mjs picture.png cpu           # depth on a picture; add 1 for the 266 px network
+node tools/test_segmentation.mjs picture.png cpu         # segmentation; add 1 for the Standard size
+node tools/test_live.mjs camera.y4m depth 15             # live camera with a fake camera (depth, seg, both, camera)
+```
+
+GitHub Pages builds all of this from `dev` (`.github/workflows/pages.yml`); the site is https://biffjezos.github.io/fsd-17/web/perception.html.
+
+## Build and test (recorder and core)
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -45,7 +78,9 @@ node tools/test_recorder.mjs fake.y4m out 8 && python3 tools/check_recording.py 
 | Path | What |
 |---|---|
 | `crates/core` | Browser-free shared code: the ride log format (`log.rs`, unit-tested) and the `logcheck` tool |
-| `crates/recorder` | The recorder, Rust compiled to wasm; `web/index.html` is static markup only |
-| `tools/` | Build script, the browser test, the recording checker, and the model export scripts |
+| `crates/recorder` | The recorder and the replay page, Rust compiled to wasm; `web/index.html` and `web/replay.html` are static markup only |
+| `crates/perception` | The main screen: depth and segmentation networks (burn), live camera, GPS speed, the settings dialog. Its own workspace; `web/perception.html` is static markup only |
+| `web/vendor/bootstrap` | Bootstrap 5.3 CSS and Bootstrap Icons, unchanged |
+| `tools/` | Build scripts, the headless-browser tests, the recording checker, the model export scripts |
 | `spikes/burn-depth` | Feasibility spike: Depth Anything in pure Rust on CPU and WebGPU (results in its README) |
-| `web/models` | ONNX models from the previous app (depth, segmentation); not used yet |
+| `web/models` | ONNX models from the previous app; the 196 and 266 px outdoor depth models are the source of the depth networks (not published by the site) |

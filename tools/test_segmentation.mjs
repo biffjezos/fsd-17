@@ -1,4 +1,4 @@
-// Segmentation on the Perception page in headless Chromium.   node tools/test_segmentation.mjs <image-or-video> [cpu|webgpu] [size clicks: 0 = Phone, 1 = Standard]
+// Segmentation on the Perception page in headless Chromium.   node tools/test_segmentation.mjs <image-or-video> [cpu|webgpu] [size: 0 = Phone, 1 = Standard]
 // Loads the network on the chosen backend, runs it on the picture, prints the page's text and writes perception.png next to the picture.
 // WebGPU in the sandbox is SwiftShader (software): it shows that the GPU path works, not how fast a real GPU is.
 import { createRequire } from 'node:module';
@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const [file, backend = 'cpu', tierClicks = '0'] = process.argv.slice(2);
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.gz': 'application/octet-stream' };
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
@@ -32,11 +32,13 @@ page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 const base = process.env.BASE || 'http://localhost:' + server.address().port + '/';  // BASE=https://biffjezos.github.io/fsd-17/web/ tests the deployed site
 await page.goto(base + 'perception.html');
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
-if (backend === 'webgpu') await page.click('#pc-backend');
-for (let i = 0; i < Number(tierClicks); i++) await page.click('#pc-segsize');
-console.log(await page.textContent('#pc-segsize'));
+// the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
+const tap = (sel) => page.dispatchEvent(sel, 'click');
+if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
+await tap('[data-group=segsize][data-value="' + (Number(tierClicks) ? 1 : 0) + '"]');
+console.log(await page.textContent('[data-group=segsize].active'));
 await page.setInputFiles('#pc-file', file);
-await page.click('#pc-seg');
+await tap('#pc-seg');
 await page.waitForFunction(() => /warm run|Failed/.test(document.getElementById('pc-segout').textContent), null, { timeout: 900000 });
 const text = await page.textContent('#pc-segout');
 await page.screenshot({ path: path.join(path.dirname(path.resolve(file)), 'segmentation-' + backend + '-' + tierClicks + '.png'), fullPage: true });

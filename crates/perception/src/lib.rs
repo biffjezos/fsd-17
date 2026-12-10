@@ -4,7 +4,7 @@
 
 use birdseye_core::bars::Bars;
 use burn::tensor::{Bytes, Device, Tensor, TensorData};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -99,6 +99,9 @@ fn err_text(e: &JsValue) -> String {
 }
 fn out(text: &str) {
     el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(text));
+    if !LIVE.with(Cell::get) {
+        status(text.lines().next().unwrap_or(""), false);
+    }
 }
 fn backend_name() -> &'static str {
     if WEBGPU.with(std::cell::Cell::get) {
@@ -106,6 +109,285 @@ fn backend_name() -> &'static str {
     } else {
         "CPU"
     }
+}
+
+thread_local! {
+    /// What the screen shows: 0 camera, 1 segmentation, 2 depth.
+    static VIEW: Cell<usize> = const { Cell::new(0) };
+    static LIVE_BOTH: Cell<bool> = const { Cell::new(false) };
+    static MPH: Cell<bool> = const { Cell::new(false) };
+    static SHOW_SPEED: Cell<bool> = const { Cell::new(true) };
+    static HAVE_FRAME: Cell<bool> = const { Cell::new(false) };
+    static DEPTH_DRAWN: Cell<bool> = const { Cell::new(false) };
+    /// Last GPS speed in m/s and the time it arrived (ms on the page clock).
+    static SPEED: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
+    static GPS_ID: Cell<Option<f64>> = const { Cell::new(None) };
+    static GPS_NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+// ---- the interface (static markup in web/perception.html; behaviour here)
+
+fn set_class(id: &str, class: &str, on: bool) {
+    let _ = el::<web_sys::Element>(id)
+        .class_list()
+        .toggle_with_force(class, on);
+}
+
+/// The small pill at the bottom left.
+fn status(text: &str, bad: bool) {
+    el::<web_sys::HtmlElement>("fsd-status").set_text_content(Some(text));
+    set_class("fsd-status", "bad", bad);
+}
+
+fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
+    if let Ok(list) = doc().query_selector_all(selector) {
+        for i in 0..list.length() {
+            if let Some(Ok(e)) = list.item(i).map(|n| n.dyn_into::<web_sys::Element>()) {
+                f(e);
+            }
+        }
+    }
+}
+
+fn group_value(g: &str) -> String {
+    match g {
+        "view" => ["camera", "seg", "depth"][VIEW.with(Cell::get)].into(),
+        "units" => if MPH.with(Cell::get) { "mph" } else { "kmh" }.into(),
+        "backend" => if WEBGPU.with(Cell::get) { "gpu" } else { "cpu" }.into(),
+        "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
+        "segsize" => seg::tier().to_string(),
+        "livenets" => if LIVE_BOTH.with(Cell::get) {
+            "both"
+        } else {
+            "view"
+        }
+        .into(),
+        _ => String::new(),
+    }
+}
+
+/// Marks the active button of every button group.
+fn sync_groups() {
+    each("[data-group]", |e| {
+        let g = e.get_attribute("data-group").unwrap_or_default();
+        let v = e.get_attribute("data-value").unwrap_or_default();
+        let _ = e
+            .class_list()
+            .toggle_with_force("active", group_value(&g) == v);
+    });
+    set_class("legend", "d-none", VIEW.with(Cell::get) != 2);
+}
+
+/// A button of a group was pressed.
+fn choose(group: &str, value: &str) {
+    let model_change = matches!(group, "backend" | "depthsize" | "segsize");
+    if model_change && BUSY.with(Cell::get) {
+        status(
+            "Stop the camera or wait for the run to end before changing the model",
+            true,
+        );
+        return;
+    }
+    match group {
+        "view" => VIEW.with(|v| {
+            v.set(match value {
+                "seg" => 1,
+                "depth" => 2,
+                _ => 0,
+            })
+        }),
+        "units" => MPH.with(|m| m.set(value == "mph")),
+        "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
+        "backend" => {
+            WEBGPU.with(|c| c.set(value == "gpu"));
+            // networks loaded for the other backend are dropped
+            LOADED.with(|l| *l.borrow_mut() = None);
+            seg::reset();
+            status(
+                "Compute changed: the networks load again when they are needed",
+                false,
+            );
+        }
+        "depthsize" => {
+            DEPTH_TIER.with(|t| t.set(value.parse().unwrap_or(0)));
+            LOADED.with(|l| *l.borrow_mut() = None);
+            status(
+                "Depth size changed: the network loads again when it is needed",
+                false,
+            );
+        }
+        "segsize" => {
+            seg::set_tier(value.parse().unwrap_or(0));
+            status("", false);
+        }
+        _ => {}
+    }
+    sync_groups();
+    show_view();
+    show_speed();
+}
+
+fn show_pane(name: &str) {
+    each(".fsd-nav", |e| {
+        let _ = e.class_list().toggle_with_force(
+            "active",
+            e.get_attribute("data-pane").as_deref() == Some(name),
+        );
+    });
+    each(".pane", |e| {
+        let _ = e
+            .class_list()
+            .toggle_with_force("active", e.id() == format!("pane-{name}"));
+    });
+}
+
+fn open_settings() {
+    let gpu = !get(&win().navigator().into(), "gpu").is_undefined();
+    let t = |id: &str, text: &str| el::<web_sys::HtmlElement>(id).set_text_content(Some(text));
+    t(
+        "about-build",
+        option_env!("FSD_COMMIT").unwrap_or("unstamped"),
+    );
+    t("about-gpu", if gpu { "available" } else { "not available" });
+    t("about-backend", backend_name());
+    for id in ["backdrop", "settings"] {
+        let _ = el::<web_sys::HtmlElement>(id)
+            .style()
+            .set_property("display", "block");
+    }
+    set_class("settings", "show", true);
+}
+
+fn close_settings() {
+    set_class("settings", "show", false);
+    for id in ["backdrop", "settings"] {
+        let _ = el::<web_sys::HtmlElement>(id)
+            .style()
+            .set_property("display", "none");
+    }
+}
+
+fn set_live_button(on: bool) {
+    set_class("pc-live", "on", on);
+    set_class("speed", "live", on);
+    el::<web_sys::HtmlElement>("pc-live-icon").set_class_name(if on {
+        "bi bi-stop-fill"
+    } else {
+        "bi bi-camera-video-fill"
+    });
+}
+
+/// Draws the chosen view into the full-screen canvas, at the size of the camera picture.
+fn show_view() {
+    if !HAVE_FRAME.with(Cell::get) {
+        return;
+    }
+    let base: HtmlCanvasElement = el("pc-in");
+    let (w, h) = (base.width(), base.height());
+    let seg_ready = el::<HtmlCanvasElement>("pc-segview").width() > 16;
+    let id = match VIEW.with(Cell::get) {
+        1 if seg_ready => "pc-segview",
+        2 if DEPTH_DRAWN.with(Cell::get) => "pc-depth",
+        _ => "pc-in",
+    };
+    let src: HtmlCanvasElement = el(id);
+    if let Ok((_c, ctx)) = canvas("fsd-view", w, h) {
+        let _ = ctx
+            .draw_image_with_html_canvas_element_and_dw_and_dh(&src, 0.0, 0.0, w as f64, h as f64);
+        set_class("stage", "has-frame", true);
+    }
+}
+
+/// A run on a picked file ended: show its result full screen and close the settings.
+fn after_file(view: usize, line: &str) {
+    HAVE_FRAME.with(|f| f.set(true));
+    VIEW.with(|v| v.set(view));
+    sync_groups();
+    show_view();
+    close_settings();
+    status(line, false);
+}
+
+// ---- speed from the GPS
+
+fn show_speed() {
+    set_class("speed", "d-none", !SHOW_SPEED.with(Cell::get));
+    let mph = MPH.with(Cell::get);
+    let num = match SPEED.with(Cell::get) {
+        Some((ms, t)) if now() - t < 8000.0 => {
+            format!("{:.0}", ms * if mph { 2.236_94 } else { 3.6 })
+        }
+        _ => "–".to_string(),
+    };
+    let t = |id: &str, text: &str| el::<web_sys::HtmlElement>(id).set_text_content(Some(text));
+    t("spd-num", &num);
+    t("spd-unit", if mph { "MPH" } else { "KM/H" });
+    let note = GPS_NOTE.with(|n| n.borrow().clone());
+    let live = LIVE.with(Cell::get);
+    t(
+        "spd-sub",
+        &match (live, note.is_empty()) {
+            (false, _) => "camera off".to_string(),
+            (true, true) => "live".to_string(),
+            (true, false) => format!("live · {note}"),
+        },
+    );
+}
+
+fn start_gps() {
+    if !SHOW_SPEED.with(Cell::get) || GPS_ID.with(Cell::get).is_some() {
+        return;
+    }
+    let geo = get(&win().navigator().into(), "geolocation");
+    if geo.is_undefined() || geo.is_null() {
+        GPS_NOTE.with(|n| *n.borrow_mut() = "no GPS here".into());
+        return;
+    }
+    let ok = Closure::<dyn FnMut(JsValue)>::new(move |pos: JsValue| {
+        let c = get(&pos, "coords");
+        let speed = get(&c, "speed").as_f64().filter(|v| v.is_finite());
+        let acc = get(&c, "accuracy").as_f64().unwrap_or(f64::NAN);
+        SPEED.with(|s| s.set(speed.map(|v| (v, now()))));
+        GPS_NOTE.with(|n| {
+            *n.borrow_mut() = match speed {
+                Some(_) => format!("GPS ±{acc:.0} m"),
+                None => "GPS fix without speed".into(),
+            }
+        });
+        show_speed();
+    });
+    let err = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
+        GPS_NOTE.with(|n| {
+            *n.borrow_mut() = format!(
+                "GPS: {}",
+                get(&e, "message").as_string().unwrap_or_default()
+            )
+        });
+        show_speed();
+    });
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &"enableHighAccuracy".into(), &true.into());
+    let _ = js_sys::Reflect::set(&opts, &"maximumAge".into(), &1000.into());
+    let _ = js_sys::Reflect::set(&opts, &"timeout".into(), &30000.into());
+    if let Ok(id) = call(
+        &geo,
+        "watchPosition",
+        &[ok.as_ref().clone(), err.as_ref().clone(), opts.into()],
+    ) {
+        GPS_ID.with(|g| g.set(id.as_f64()));
+        GPS_NOTE.with(|n| *n.borrow_mut() = "waiting for GPS".into());
+    }
+    ok.forget();
+    err.forget();
+}
+
+fn stop_gps() {
+    if let Some(id) = GPS_ID.with(Cell::take) {
+        let geo = get(&win().navigator().into(), "geolocation");
+        let _ = call(&geo, "clearWatch", &[id.into()]);
+    }
+    SPEED.with(|s| s.set(None));
+    GPS_NOTE.with(|n| n.borrow_mut().clear());
 }
 
 #[wasm_bindgen(start)]
@@ -116,90 +398,75 @@ pub fn main() {
         el::<web_sys::HtmlElement>(id).set_onclick(Some(c.as_ref().unchecked_ref()));
         c.forget();
     };
-    el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!(
-        "build {}",
-        option_env!("FSD_COMMIT").unwrap_or("unstamped")
-    )));
-    on(
-        "pc-backend",
-        Box::new(|| {
-            if BUSY.with(std::cell::Cell::get) {
-                return;
-            }
-            WEBGPU.with(|c| c.set(!c.get()));
-            // a model loaded for the other backend is dropped
-            LOADED.with(|l| *l.borrow_mut() = None);
-            seg::reset();
-            show_backend();
-            out("Backend changed. Press Load network (the weights are downloaded again only if the browser did not keep them).");
-        }),
-    );
-    on(
-        "pc-depthsize",
-        Box::new(|| {
-            if BUSY.with(std::cell::Cell::get) {
-                return;
-            }
-            DEPTH_TIER.with(|t| t.set((t.get() + 1) % DEPTH_TIERS.len()));
-            LOADED.with(|l| *l.borrow_mut() = None);
-            show_depth_tier();
-            out("Depth size changed. Press Load network (the 266 network is a separate download).");
-        }),
-    );
-    show_depth_tier();
+    let build = option_env!("FSD_COMMIT").unwrap_or("unstamped");
+    el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!("build {build}")));
+    on("menu-btn", Box::new(open_settings));
+    on("settings-close", Box::new(close_settings));
+    on("backdrop", Box::new(close_settings));
+    each("[data-group]", |e| {
+        let (g, v) = (
+            e.get_attribute("data-group").unwrap_or_default(),
+            e.get_attribute("data-value").unwrap_or_default(),
+        );
+        let c = Closure::<dyn FnMut()>::new(move || choose(&g, &v));
+        if let Ok(h) = e.dyn_into::<web_sys::HtmlElement>() {
+            h.set_onclick(Some(c.as_ref().unchecked_ref()));
+        }
+        c.forget();
+    });
+    each(".fsd-nav", |e| {
+        let name = e.get_attribute("data-pane").unwrap_or_default();
+        let c = Closure::<dyn FnMut()>::new(move || show_pane(&name));
+        if let Ok(h) = e.dyn_into::<web_sys::HtmlElement>() {
+            h.set_onclick(Some(c.as_ref().unchecked_ref()));
+        }
+        c.forget();
+    });
+    let sw = Closure::<dyn FnMut()>::new(|| {
+        SHOW_SPEED.with(|s| s.set(el::<HtmlInputElement>("sw-speed").checked()));
+        show_speed();
+    });
+    el::<HtmlInputElement>("sw-speed").set_onchange(Some(sw.as_ref().unchecked_ref()));
+    sw.forget();
     on("pc-load", Box::new(|| spawn(load())));
     on("pc-run", Box::new(|| spawn(run())));
-    on("pc-segsize", Box::new(seg::next_tier));
     on("pc-seg", Box::new(|| spawn(seg::run())));
     on(
         "pc-live",
         Box::new(|| {
-            if LIVE.with(std::cell::Cell::get) {
+            if LIVE.with(Cell::get) {
                 LIVE.with(|l| l.set(false));
             } else {
                 spawn(live());
             }
         }),
     );
-    on(
-        "pc-livemode",
-        Box::new(|| {
-            if !LIVE.with(std::cell::Cell::get) {
-                LIVE_MODE.with(|m| m.set((m.get() + 1) % LIVE_MODES.len()));
-                show_live_mode();
-            }
-        }),
-    );
-    show_live_mode();
-    seg::show_tier();
-    show_backend();
-    let gpu = get(&win().navigator().into(), "gpu");
-    out(&format!(
-        "WebGPU in this browser: {}.\nPress Load network, then pick an image or a video and press Run.",
-        if gpu.is_undefined() { "not available" } else { "available" }
-    ));
-}
-
-fn show_depth_tier() {
-    el::<web_sys::HtmlElement>("pc-depthsize").set_text_content(Some(&format!(
-        "Depth size: {}",
-        DEPTH_TIERS[DEPTH_TIER.with(std::cell::Cell::get)].0
+    let gpu = !get(&win().navigator().into(), "gpu").is_undefined();
+    if !gpu {
+        el::<web_sys::HtmlButtonElement>("btn-gpu").set_disabled(true);
+        el::<web_sys::HtmlElement>("gpu-note").set_text_content(Some(
+            "WebGPU is not available in this browser, so the CPU is used.",
+        ));
+    }
+    sync_groups();
+    show_speed();
+    el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&format!(
+        "WebGPU in this browser: {}.",
+        if gpu { "available" } else { "not available" }
     )));
 }
 
-fn show_backend() {
-    el::<web_sys::HtmlElement>("pc-backend")
-        .set_text_content(Some(&format!("Backend: {}", backend_name())));
-}
-
 fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
-    if BUSY.with(std::cell::Cell::get) {
+    if BUSY.with(Cell::get) {
+        status("Busy: wait for the current run, or stop the camera", true);
         return;
     }
     BUSY.with(|b| b.set(true));
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = f.await {
-            out(&format!("Failed: {}", err_text(&e)));
+            let msg = format!("Failed: {}", err_text(&e));
+            el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&msg));
+            status(&msg, true);
         }
         BUSY.with(|b| b.set(false));
     });
@@ -505,6 +772,7 @@ fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
         size as u32,
     )?;
     ctx.put_image_data(&img, 0.0, 0.0)?;
+    DEPTH_DRAWN.with(|d| d.set(true));
     Ok((lo, med, p98, hi))
 }
 
@@ -513,8 +781,9 @@ async fn run() -> Result<(), JsValue> {
         .files()
         .and_then(|f| f.get(0))
         .ok_or("Choose an image or a video first.")?;
+    close_settings();
     if LOADED.with(|l| l.borrow().is_none()) {
-        return Err("Press Load network first.".into());
+        load().await?;
     }
     out("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
@@ -522,9 +791,11 @@ async fn run() -> Result<(), JsValue> {
     let input = preprocess(w, h, &rgba, depth_size());
     let mut depth: Vec<f32> = vec![];
     let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
+    let mut last_ms = 0.0;
     for k in 0..4 {
         let (d, ms) = depth_infer(&input).await?;
         depth = d;
+        last_ms = ms;
         log += &format!(
             "run {}{}: {:.0} ms\n",
             k + 1,
@@ -540,23 +811,20 @@ async fn run() -> Result<(), JsValue> {
         "{backend}: picture {w}x{h} -> network {size}x{size}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
         if depth.iter().any(|d| !d.is_finite()) { "WARNING: the output contains NaN or infinity\n" } else { "" }
     ));
+    after_file(
+        2,
+        &format!(
+            "depth {:.0} ms · nearest {lo:.1} m · median {med:.1} m",
+            last_ms
+        ),
+    );
     Ok(())
 }
 
 // ---- live camera
 
 thread_local! {
-    static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static LIVE_MODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-const LIVE_MODES: [&str; 3] = ["depth", "segmentation", "depth and segmentation"];
-
-fn show_live_mode() {
-    el::<web_sys::HtmlElement>("pc-livemode").set_text_content(Some(&format!(
-        "Live: {}",
-        LIVE_MODES[LIVE_MODE.with(std::cell::Cell::get)]
-    )));
+    static LIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Opens the back camera into the hidden video element.
@@ -603,62 +871,85 @@ fn stop_camera(stream: &JsValue) {
 }
 
 /// The current camera frame as RGBA at a display size no wider than `max_w`; also drawn into the input canvas.
-fn grab_camera(max_w: f64) -> Result<(usize, usize, Vec<u8>), JsValue> {
+/// The pixels are only read back when a network needs them.
+fn grab_camera(max_w: f64, need_pixels: bool) -> Result<(usize, usize, Vec<u8>), JsValue> {
     let v: web_sys::HtmlVideoElement = el("pc-video");
     let (dw, dh) = shown_size(v.video_width(), v.video_height(), max_w);
     let (_c, ctx) = canvas("pc-in", dw, dh)?;
     draw(&ctx, v.as_ref(), dw, dh)?;
-    let data = ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0;
+    HAVE_FRAME.with(|f| f.set(true));
+    let data = if need_pixels {
+        ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0
+    } else {
+        vec![]
+    };
     Ok((dw as usize, dh as usize, data))
 }
 
-/// Camera loop: grab a frame, run the chosen networks, draw, repeat until the button is pressed again.
+/// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
-    let mode = LIVE_MODE.with(std::cell::Cell::get);
-    let (use_depth, use_seg) = (mode != 1, mode != 0);
-    if use_depth && LOADED.with(|l| l.borrow().is_none()) {
-        return Err("Press Load network first (the depth network).".into());
-    }
-    if use_seg {
-        seg::ready().await?;
-    }
-    out("Starting the camera…");
+    close_settings();
+    status("Starting the camera…", false);
     let stream = start_camera().await?;
+    start_gps();
     LIVE.with(|l| l.set(true));
-    el::<web_sys::HtmlElement>("pc-live").set_text_content(Some("Stop live"));
+    set_live_button(true);
+    show_speed();
     let backend = backend_name();
     let t_start = now();
     let mut frames = 0u32;
     let (mut ema_d, mut ema_s, mut ema_f) = (0.0f64, 0.0f64, 0.0f64);
     let mut last_text = String::new();
     let mut result: Result<(), JsValue> = Ok(());
-    while LIVE.with(std::cell::Cell::get) {
+    while LIVE.with(Cell::get) {
         let t_frame = now();
         let step: Result<(), JsValue> = async {
-            let (w, h, rgba) = grab_camera(640.0)?;
+            let both = LIVE_BOTH.with(Cell::get);
+            let view = VIEW.with(Cell::get);
+            let (use_depth, use_seg) = (both || view == 2, both || view == 1);
+            if use_depth && LOADED.with(|l| l.borrow().is_none()) {
+                status("Loading the depth network (57 MB the first time)…", false);
+                load().await?;
+            }
+            if use_seg {
+                status("Loading the segmentation network (14 MB the first time)…", false);
+                seg::ready().await?;
+            }
+            let (w, h, rgba) = grab_camera(640.0, use_depth || use_seg)?;
             let mut line = format!("{backend} · camera {w}x{h}\n");
+            let mut compact: Vec<String> = vec![];
             if use_depth {
                 let input = preprocess(w, h, &rgba, depth_size());
                 let (depth, ms) = depth_infer(&input).await?;
                 let (lo, med, _p98, _hi) = draw_depth(&depth)?;
-                ema_d = if frames == 0 { ms } else { ema_d * 0.8 + ms * 0.2 };
+                ema_d = if ema_d == 0.0 { ms } else { ema_d * 0.8 + ms * 0.2 };
                 line += &format!("depth {ms:.0} ms (average {ema_d:.0}) · nearest {lo:.1} m, median {med:.1} m\n");
+                compact.push(format!("depth {ms:.0} ms · nearest {lo:.1} m · median {med:.1} m"));
             }
             if use_seg {
                 let r = seg::infer(w, h, &rgba).await?;
-                ema_s = if frames == 0 { r.ms } else { ema_s * 0.8 + r.ms * 0.2 };
+                ema_s = if ema_s == 0.0 { r.ms } else { ema_s * 0.8 + r.ms * 0.2 };
                 seg::draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
-                line += &format!("segmentation {:.0} ms (average {ema_s:.0}) · {}\n", r.ms, seg::shares(&r.label));
+                let shares = seg::shares(&r.label);
+                line += &format!("segmentation {:.0} ms (average {ema_s:.0}) · {shares}\n", r.ms);
+                let top: Vec<&str> = shares.split(", ").take(3).collect();
+                compact.push(format!("segmentation {:.0} ms · {}", r.ms, top.join(", ")));
             }
+            show_view();
             let ft = now() - t_frame;
             ema_f = if frames == 0 { ft } else { ema_f * 0.8 + ft * 0.2 };
             frames += 1;
+            if compact.is_empty() {
+                compact.push("camera only".into());
+            }
             last_text = format!(
                 "{line}whole frame {ft:.0} ms (average {ema_f:.0}, {:.2} frames/s) · {frames} frames in {:.0} s",
                 1000.0 / ema_f,
                 (now() - t_start) / 1000.0
             );
-            out(&last_text);
+            el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&last_text));
+            status(&format!("{} · {:.1} fps", compact.join(" · "), 1000.0 / ema_f), false);
+            show_speed();
             Ok(())
         }
         .await;
@@ -669,9 +960,12 @@ async fn live() -> Result<(), JsValue> {
         sleep(0).await;
     }
     stop_camera(&stream);
+    stop_gps();
     LIVE.with(|l| l.set(false));
-    el::<web_sys::HtmlElement>("pc-live").set_text_content(Some("Live camera"));
+    set_live_button(false);
+    show_speed();
     if result.is_ok() {
+        status("", false);
         out(&format!("Live stopped.\n{last_text}"));
     }
     result

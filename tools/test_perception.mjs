@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const [file, backend = 'cpu', sizeClicks = '0'] = process.argv.slice(2);  // sizeClicks: 0 = Phone 196, 1 = Standard 266
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.gz': 'application/octet-stream' };
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
@@ -32,16 +32,17 @@ page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 const base = process.env.BASE || 'http://localhost:' + server.address().port + '/';  // BASE=https://biffjezos.github.io/fsd-17/web/ tests the deployed site
 await page.goto(base + 'perception.html');
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
-if (backend === 'webgpu') await page.click('#pc-backend');
-console.log(await page.textContent('#pc-backend'));
-for (let i = 0; i < Number(sizeClicks); i++) await page.click('#pc-depthsize');
-console.log(await page.textContent('#pc-depthsize'));
-await page.click('#pc-load');
+// the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
+const tap = (sel) => page.dispatchEvent(sel, 'click');
+if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
+await tap('[data-group=depthsize][data-value="' + (Number(sizeClicks) ? 1 : 0) + '"]');
+console.log(await page.textContent('[data-group=backend].active'), '/', await page.textContent('[data-group=depthsize].active'));
+await tap('#pc-load');
 await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
 console.log(await page.textContent('#pc-out'));
 if ((await page.textContent('#pc-out')).startsWith('Failed')) { console.log(logs.join('\n')); process.exit(1); }
 await page.setInputFiles('#pc-file', file);
-await page.click('#pc-run');
+await tap('#pc-run');
 await page.waitForFunction(() => /nearest|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 900000 });
 const text = await page.textContent('#pc-out');
 await page.screenshot({ path: path.join(path.dirname(path.resolve(file)), 'perception-' + backend + sizeClicks + '.png'), fullPage: true });

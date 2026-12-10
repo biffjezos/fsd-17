@@ -114,20 +114,19 @@ pub fn reset() {
     SEG.with(|s| *s.borrow_mut() = None);
 }
 
-pub fn show_tier() {
-    el::<web_sys::HtmlElement>("pc-segsize").set_text_content(Some(&format!(
-        "Segmentation size: {}",
-        TIERS[TIER.with(std::cell::Cell::get)].0
-    )));
+pub fn tier() -> usize {
+    TIER.with(Cell::get)
 }
 
-pub fn next_tier() {
-    TIER.with(|t| t.set((t.get() + 1) % TIERS.len()));
-    show_tier();
+pub fn set_tier(i: usize) {
+    TIER.with(|t| t.set(i.min(TIERS.len() - 1)));
 }
 
 fn segout(text: &str) {
     el::<web_sys::HtmlElement>("pc-segout").set_text_content(Some(text));
+    if !LIVE.with(Cell::get) {
+        status(text.lines().next().unwrap_or(""), false);
+    }
 }
 
 async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
@@ -281,6 +280,7 @@ pub async fn run() -> Result<(), JsValue> {
         .files()
         .and_then(|f| f.get(0))
         .ok_or("Choose an image or a video first.")?;
+    close_settings();
     ready().await?;
     segout("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 1024.0).await?;
@@ -313,6 +313,12 @@ pub async fn run() -> Result<(), JsValue> {
         shares(&r.label)
     ));
     draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
+    let shares = shares(&r.label);
+    let top: Vec<&str> = shares.split(", ").take(3).collect();
+    after_file(
+        1,
+        &format!("segmentation {warm:.0} ms · {}", top.join(", ")),
+    );
     Ok(())
 }
 
@@ -346,7 +352,7 @@ pub fn draw_overlay(
     )?;
     sctx.put_image_data(&img, 0.0, 0.0)?;
     ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&small, 0.0, 0.0, dw as f64, dh as f64)?;
-    // the labels, drawn small and stretched without smoothing so that colours stay pure
+    // the labels, drawn small and stretched with smoothing (edges blend; the label values themselves are not changed)
     let lab = doc()
         .create_element("canvas")?
         .dyn_into::<HtmlCanvasElement>()?;
@@ -366,7 +372,7 @@ pub fn draw_overlay(
     )?;
     lctx.put_image_data(&limg, 0.0, 0.0)?;
     ctx.set_global_alpha(0.55);
-    ctx.set_image_smoothing_enabled(false);
+    ctx.set_image_smoothing_enabled(true);
     ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&lab, 0.0, 0.0, dw as f64, dh as f64)?;
     ctx.set_global_alpha(1.0);
     Ok(())
