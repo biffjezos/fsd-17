@@ -1,5 +1,6 @@
 // Runs the page's depth network (Rust, burn) on the frames of the ego-motion oracle clips and writes depthnet.f32 next to each clip.
 //   node tools/dump_net_depth.mjs <dir made by DUMP=1 tools/make_walk_videos.py> [clip ...]
+// SCENE=indoor uses the indoor networks (default outdoor).
 // DSIZE=266 uses the Standard network (writes depthnet266.f32, 266 x 266 per frame).
 // Output per clip: depthnet.f32 = n frames x 196 x 196 float32 metres (the network's own square input grid), for crates/core ego_oracle (NET=1).
 import { createRequire } from 'node:module';
@@ -26,6 +27,7 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const page = await (await browser.newContext()).newPage();
 page.on('pageerror', (e) => console.log('[pageerror]', e.message));
+if (process.env.SCENE) await page.addInitScript((v) => localStorage.setItem('fsd-scene', v), process.env.SCENE); // indoor | outdoor
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
