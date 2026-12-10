@@ -36,6 +36,7 @@ struct State {
     ms_last: f64,
     inl_ema: f64,
     started: f64,
+    grab_ms: f64,
 }
 
 thread_local! {
@@ -94,6 +95,7 @@ impl State {
             ms_last: 0.0,
             inl_ema: 0.0,
             started: now(),
+            grab_ms: 0.0,
         }
     }
 }
@@ -103,8 +105,13 @@ fn motion_canvas(w: u32, h: u32) -> Result<CanvasRenderingContext2d, JsValue> {
         let mut c = c.borrow_mut();
         if c.is_none() {
             let cv: HtmlCanvasElement = crate::doc().create_element("canvas")?.dyn_into()?;
-            let ctx: CanvasRenderingContext2d =
-                cv.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
+            // read back every picture: tell the browser, so it keeps the canvas in memory and not on the graphics card
+            let opts = js_sys::Object::new();
+            js_sys::Reflect::set(&opts, &"willReadFrequently".into(), &true.into())?;
+            let ctx: CanvasRenderingContext2d = cv
+                .get_context_with_context_options("2d", &opts)?
+                .ok_or("no 2d canvas")?
+                .dyn_into()?;
             *c = Some((cv, ctx));
         }
         let (cv, ctx) = c.as_ref().expect("just made");
@@ -118,7 +125,12 @@ fn motion_canvas(w: u32, h: u32) -> Result<CanvasRenderingContext2d, JsValue> {
 
 /// Tracks the current picture of the video element if it is a new one. Returns whether a step was made.
 pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
-    let t = video.current_time();
+    // a new picture: the browser counts the frames it presented (currentTime also moves between frames)
+    let t = call(video.as_ref(), "getVideoPlaybackQuality", &[])
+        .ok()
+        .and_then(|q| js_sys::Reflect::get(&q, &"totalVideoFrames".into()).ok())
+        .and_then(|n| n.as_f64())
+        .unwrap_or_else(|| video.current_time());
     if t == LAST_T.with(Cell::get) || video.video_width() == 0 {
         return Ok(false);
     }
@@ -126,6 +138,7 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
     let (vw, vh) = (video.video_width() as f64, video.video_height() as f64);
     let scale = (SHORT_SIDE / vw.min(vh)).min(1.0);
     let (w, h) = (((vw * scale) as u32).max(16), ((vh * scale) as u32).max(16));
+    let t_grab = now();
     let ctx = motion_canvas(w, h)?;
     let source: JsValue = video.clone().into();
     call(
@@ -140,6 +153,7 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         ],
     )?;
     let rgba = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
+    let grab_ms = now() - t_grab;
     let t0 = now();
     let gray = Gray::from_rgba(w as usize, h as usize, &rgba);
     S.with(|s| {
@@ -173,6 +187,11 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         st.n += 1;
         st.ms_sum += ms;
         st.ms_last = ms;
+        st.grab_ms = if st.n == 1 {
+            grab_ms
+        } else {
+            st.grab_ms * 0.9 + grab_ms * 0.1
+        };
     });
     Ok(true)
 }
@@ -187,12 +206,13 @@ pub fn text() -> String {
             let (yaw, pitch, roll) = st.track.yaw_pitch_roll();
             let secs = (now() - st.started) / 1000.0;
             format!(
-                "{} steps ({:.1}/s), {} without answer · {:.0} ms each (last {:.0}) · inliers {:.0} %\nturned yaw {yaw:+.0}°, pitch {pitch:+.0}°, roll {roll:+.0}° · path {:.1} (depth units)\nno gravity or GPS correction yet, depth only as fresh as the network",
+                "{} steps ({:.1}/s), {} without answer · {:.0} ms each (last {:.0}), picture grab {:.0} ms · inliers {:.0} %\nturned yaw {yaw:+.0}°, pitch {pitch:+.0}°, roll {roll:+.0}° · path {:.1} (depth units)\nno gravity or GPS correction yet, depth only as fresh as the network",
                 st.track.steps,
                 st.n as f64 / secs.max(0.001),
                 st.track.missed,
                 st.ms_sum / st.n as f64,
                 st.ms_last,
+                st.grab_ms,
                 st.inl_ema * 100.0,
                 st.track.path,
             )

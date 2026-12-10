@@ -779,14 +779,15 @@ fn switch_build(want_gpu: bool) -> bool {
 /// A page that is not cross-origin isolated cannot use threads. The service worker (sw.js, written in Rust, crates/sw) adds the two
 /// headers that GitHub Pages cannot send; registered once, the page reloads and the loader then picks the threaded build.
 #[cfg(feature = "gpu")]
-async fn start_isolation() {
+/// Returns true when the page is about to reload itself (first visit: the service worker has to take over for cross-origin isolation).
+async fn start_isolation() -> bool {
     if is_isolated() {
-        return;
+        return false;
     }
     let nav: JsValue = win().navigator().into();
     let sw = get(&nav, "serviceWorker");
     if sw.is_undefined() || sw.is_null() {
-        return;
+        return false;
     }
     let session = win().session_storage().ok().flatten();
     let done = session
@@ -794,24 +795,24 @@ async fn start_isolation() {
         .and_then(|s| s.get_item("fsd-coi-tried").ok().flatten())
         .is_some();
     if done {
-        return; // already reloaded once without effect: stay single threaded, no loop
+        return false; // already reloaded once without effect: stay single threaded, no loop
     }
     let Ok(p) = call(&sw, "register", &["sw.js".into()]) else {
-        return;
+        return false;
     };
     if JsFuture::from(js_sys::Promise::from(p)).await.is_err() {
-        return;
+        return false;
     }
     let Ok(ready) = js_sys::Reflect::get(&sw, &"ready".into()) else {
-        return;
+        return false;
     };
     if JsFuture::from(js_sys::Promise::from(ready)).await.is_err() {
-        return;
+        return false;
     }
     if let Some(st) = session {
         let _ = st.set_item("fsd-coi-tried", "1");
     }
-    let _ = win().location().reload();
+    win().location().reload().is_ok()
 }
 
 /// How many CPU threads the compute uses (1 when the page is not cross-origin isolated or the build has no threads).
@@ -852,7 +853,11 @@ pub fn main() {
     }
     wasm_bindgen_futures::spawn_local(async {
         #[cfg(feature = "gpu")]
-        start_isolation().await;
+        if start_isolation().await {
+            return; // reloading: keep the page hidden so the screen does not flash twice
+        }
+        // the page is hidden by CSS until now (index.html), with a timer-free fallback if this never runs
+        let _ = doc().body().map(|b| b.class_list().add_1("ready"));
         start_threads().await;
     });
     console_error_panic_hook::set_once();
