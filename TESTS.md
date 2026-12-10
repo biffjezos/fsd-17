@@ -109,3 +109,5 @@ Status: clip (a) arrived 10 Dec 2026 and is scored in CLAUDE.md (still part pass
 Third clip (walk indoors, 30 steps) arrived and failed the held-out test (yaw +9, pitch +11.5 deg in 12 s); the pitch depends on the field of view, so T14 is now the most useful test.
 For clips (b) and (c): wait 2 s after Record before the first Mark and 2 s after the last Mark before Stop; do NOT touch the phone while walking (press Mark with the phone braced, or have the marks 3 s before and after the walk). Tell me the distance walked.
 T14 (field of view): put the phone in portrait on a table, a 1 m ruler or sheet of known width exactly 2 m in front, record 5 s with the Recorder, tell me the width and the distance; I can then compute the real horizontal field of view the estimator needs.
+
+The ride clips of 10 Dec (6 walks, 4 trains) are scored in CLAUDE.md. No more walking or train clips are needed. Still useful: T14 (field of view with a ruler at 2 m) and the table turn with 4 x 90 deg (truth for rotation), because the walks have no exact reference.
