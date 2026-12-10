@@ -208,7 +208,28 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         }
         est.speed = Some((path / ((m.n - 1) as f64 / m.fps), stride as f64 / m.fps));
     }
-    let mut r_est = pose_rot(&poses[0]);
+    // GRAV=<gain per frame>: gravity fusion. `gravity.f32` (3 floats per frame: the measured up direction in camera axes) pulls roll and pitch of the
+    // chained rotation toward the accelerometer (ego::fuse_up); the start rotation is taken from the first measurement.
+    let grav: Option<(f64, Vec<f32>)> = std::env::var("GRAV")
+        .ok()
+        .and_then(|g| g.parse().ok())
+        .and_then(|g| {
+            let b = fs::read(dir.join("gravity.f32")).ok()?;
+            Some((
+                g,
+                b.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+            ))
+        });
+    let up_at = |i: usize| -> Option<[f64; 3]> {
+        let (_, v) = grav.as_ref()?;
+        (3 * i + 2 < v.len()).then(|| [v[3 * i] as f64, v[3 * i + 1] as f64, v[3 * i + 2] as f64])
+    };
+    let mut r_est = match up_at(0) {
+        Some(u) => birdseye_core::ego::rot_with_up(&u),
+        None => pose_rot(&poses[0]),
+    };
     let mut p_est = poses[0].pos;
     let (mut path_true, mut path_est) = (0.0, 0.0);
     let (mut sq, mut cnt) = (0.0, 0usize);
@@ -283,6 +304,9 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 path_est += norm(&c);
                 ests.push((c, r_est));
                 r_est = mul(&r_est, &tr(&s.rot));
+                if let (Some((gain, _)), Some(u)) = (grav.as_ref(), up_at(i)) {
+                    r_est = birdseye_core::ego::fuse_up(&r_est, &u, *gain);
+                }
             }
             None => {
                 // no estimate: keep still (counted as a failure through the missing path)

@@ -102,6 +102,64 @@ pub fn exp_so3(w: &V3) -> M3 {
     r
 }
 
+fn cross(a: &V3, b: &V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot(a: &V3, b: &V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Rotation (camera-to-world, world y up) that has the measured up direction `up` (unit or not, camera axes x right, y up, z forward)
+/// as its own up: `r^T * (0,1,0) = up`. The heading is arbitrary (the minimal rotation is used). Start of a fused chain.
+pub fn rot_with_up(up: &V3) -> M3 {
+    let n = dot(up, up).sqrt();
+    if n < 1e-9 {
+        return I3;
+    }
+    let u = [up[0] / n, up[1] / n, up[2] / n];
+    let y = [0.0, 1.0, 0.0];
+    let a = cross(&u, &y);
+    let s = dot(&a, &a).sqrt();
+    if s < 1e-12 {
+        return if u[1] > 0.0 {
+            I3
+        } else {
+            exp_so3(&[std::f64::consts::PI, 0.0, 0.0])
+        };
+    }
+    let th = s.atan2(dot(&u, &y));
+    exp_so3(&[a[0] / s * th, a[1] / s * th, a[2] / s * th])
+}
+
+/// Gravity correction of a chained rotation. `r` is the camera-to-world rotation of the vision chain (world y up), `up_meas` the up direction
+/// measured by the accelerometer, in camera axes. The predicted up direction `r^T (0,1,0)` is turned toward the measured one by the fraction
+/// `gain` of the angle between them (a complementary filter: roll and pitch follow gravity over time, the vision chain provides everything
+/// faster, yaw is untouched because gravity says nothing about it). A phone that is accelerating (bike braking, a shaking hand) reads a wrong
+/// up: keep `gain` small (0.02 per frame at 30 fps is a time constant of about 1.7 s).
+pub fn fuse_up(r: &M3, up_meas: &V3, gain: f64) -> M3 {
+    let n = dot(up_meas, up_meas).sqrt();
+    if n < 1e-9 {
+        return *r;
+    }
+    let u = [up_meas[0] / n, up_meas[1] / n, up_meas[2] / n];
+    let pred = [r[1][0], r[1][1], r[1][2]];
+    let a = cross(&pred, &u);
+    let s = dot(&a, &a).sqrt();
+    if s < 1e-12 {
+        return *r;
+    }
+    let th = s.atan2(dot(&pred, &u)) * gain;
+    // r' = r * q with q = rotation by -th about a: then r'^T up = q^T pred moves toward u
+    mul(
+        r,
+        &exp_so3(&[-a[0] / s * th, -a[1] / s * th, -a[2] / s * th]),
+    )
+}
+
 /// Angle (radians) of the rotation `r`.
 pub fn angle_of(r: &M3) -> f64 {
     (((r[0][0] + r[1][1] + r[2][2]) - 1.0) / 2.0)
@@ -593,5 +651,37 @@ mod tests {
             z: vec![0.0; 4],
         };
         assert!(d.at(0.5, 0.5).is_none());
+    }
+
+    #[test]
+    fn gravity_fusion_pulls_roll_and_pitch_but_not_yaw() {
+        // the true camera: yaw 40, pitch 10, roll 15 deg; the chain starts level with a wrong heading
+        let truth = mul(
+            &mul(&exp_so3(&[0.0, 0.7, 0.0]), &exp_so3(&[0.17, 0.0, 0.0])),
+            &exp_so3(&[0.0, 0.0, 0.26]),
+        );
+        let up_true = [truth[1][0], truth[1][1], truth[1][2]];
+        let r0 = rot_with_up(&up_true);
+        let p0 = [r0[1][0], r0[1][1], r0[1][2]];
+        assert!(
+            (0..3).all(|i| (p0[i] - up_true[i]).abs() < 1e-9),
+            "start rotation has the measured up"
+        );
+        // a chain that drifted 20 deg about the camera x axis and 10 deg about z
+        let mut r = mul(
+            &mul(&r0, &exp_so3(&[0.35, 0.0, 0.0])),
+            &exp_so3(&[0.0, 0.0, 0.17]),
+        );
+        let fwd0 = apply(&r, &[0.0, 0.0, 1.0]);
+        let head0 = fwd0[0].atan2(fwd0[2]);
+        for _ in 0..400 {
+            r = fuse_up(&r, &up_true, 0.02);
+        }
+        let p = [r[1][0], r[1][1], r[1][2]];
+        let err = dot(&p, &up_true).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(err < 0.1, "up error {err} deg");
+        let f = apply(&r, &[0.0, 0.0, 1.0]);
+        // heading changes only through the geometry of the tilt correction, not by the size of the drift
+        assert!((f[0].atan2(f[2]) - head0).to_degrees().abs() < 25.0);
     }
 }
