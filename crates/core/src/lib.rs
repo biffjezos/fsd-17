@@ -2,6 +2,7 @@
 
 pub mod bars;
 pub mod ego;
+pub mod grid;
 pub mod log;
 pub mod orient;
 pub mod report;

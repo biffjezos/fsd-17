@@ -13,7 +13,7 @@ Clips (portrait 360x640, 24 fps, 10 s) and the TRUE net yaw / pitch (right and u
                   (the hard case: with no depth variation, rotation and forward motion look alike)
 Prints truth.json next to the videos.
 With DUMP=1 each clip also gets a directory <name>/ for the ego-motion oracle (crates/core/src/bin/ego_oracle.rs): gray.u8 (the frames AFTER the
-H.264 round trip, 8 bit luma, n x H x W), depth.f32 (exact z-depth in metres, quarter resolution, 0 = sky, n x H/4 x W/4), pose.json (per frame
+H.264 round trip, 8 bit luma, n x H x W), depth.f32 (exact z-depth in metres, quarter resolution, 0 = sky, n x H/4 x W/4), label.u8 (surface seen per pixel at the same resolution: 0 sky, 1 ground, 2 left wall, 3 right wall, 4 far wall), pose.json (per frame
 camera position and yaw/pitch/roll in degrees, the same convention as render()), meta.json."""
 import json, math, os, subprocess, sys
 import numpy as np
@@ -94,21 +94,23 @@ def render(pos, yaw, pitch, roll, flat=False):
         if m.any():
             img[m] = sample(TEX[k], a[m], b[m])
     img[~ok] = (70, 90, 130)
-    return np.clip(img, 0, 255).astype(np.uint8), zdepth
+    label = np.where(ok, which + 1, 0).astype(np.uint8)  # 0 sky, 1 ground, 2 left wall, 3 right wall, 4 far wall
+    return np.clip(img, 0, 255).astype(np.uint8), zdepth, label
 
 
 def clip(name, speed, yaw_f, pitch_f, roll_f=lambda t: 0.0, flat=False):
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
                           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14", f"{out}/{name}.mp4"], stdin=subprocess.PIPE)
     dump = os.environ.get("DUMP")
-    depths, poses = [], []
+    depths, poses, labels = [], [], []
     for i in range(FPS * SECS + 1):
         t = i / FPS
         pos = np.array([0.0, 1.4, speed * t])
-        img, z = render(pos, yaw_f(t), pitch_f(t), roll_f(t), flat)
+        img, z, lab = render(pos, yaw_f(t), pitch_f(t), roll_f(t), flat)
         p.stdin.write(img.tobytes())
         if dump:
             depths.append(z[::4, ::4].astype(np.float32))
+            labels.append(lab[::4, ::4])
             poses.append({"pos": pos.tolist(), "yaw": yaw_f(t), "pitch": pitch_f(t), "roll": roll_f(t)})
     p.stdin.close()
     p.wait()
@@ -117,6 +119,7 @@ def clip(name, speed, yaw_f, pitch_f, roll_f=lambda t: 0.0, flat=False):
         os.makedirs(d, exist_ok=True)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"{out}/{name}.mp4", "-f", "rawvideo", "-pix_fmt", "gray", f"{d}/gray.u8"], check=True)
         np.stack(depths).tofile(f"{d}/depth.f32")
+        np.stack(labels).tofile(f"{d}/label.u8")
         json.dump(poses, open(f"{d}/pose.json", "w"))
         json.dump({"w": W, "h": H, "fps": FPS, "n": len(poses), "hfov": HFOV, "dw": W // 4, "dh": H // 4}, open(f"{d}/meta.json", "w"))
 

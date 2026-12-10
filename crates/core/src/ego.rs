@@ -56,8 +56,8 @@ impl Depth {
     }
 }
 
-type V3 = [f64; 3];
-type M3 = [[f64; 3]; 3];
+pub type V3 = [f64; 3];
+pub type M3 = [[f64; 3]; 3];
 
 fn mul(a: &M3, b: &M3) -> M3 {
     let mut r = [[0.0; 3]; 3];
