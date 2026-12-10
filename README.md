@@ -1,92 +1,99 @@
 # Full Space Drama 17 (FSD 17)
 
-A phone on a bike (or in a hand, walking) → a live top-down 3D view of the surroundings, inspired by Tesla FSD v15's
-"Reality View". Rust everywhere except the HTML for the UI. Compute runs on WebGPU when there is a GPU and on the CPU
-otherwise, from the same Rust code, and gets faster when you give it a better GPU.
+A phone camera on a bike (or in a hand, walking) turned into a live view of the surroundings. The goal is a scaled-down
+version of the overhead "Reality View" in Tesla's FSD: learned vision networks read the camera picture, and a learned
+model redraws the scene from a virtual camera above. FSD 17 runs in the browser of a mid-range Android phone, in Chrome,
+without installing anything.
 
-**Status: steps 1 and 2 of 5 are done, step 3 (ego-motion) is started (estimator and oracle exist, accuracy with the real depth network is not good enough yet).** `CLAUDE.md` has the plan, the decisions and every measurement.
-The previous photogrammetry app is kept in git under the tag `legacy-v1`.
+Live: <https://biffjezos.github.io/fsd-17/>
 
-| Plan step | State |
+## Where it stands
+
+| Stage | State |
 |---|---|
-| 1. Recorder and Replay (video + IMU + GPS on one clock; rotation from the video) | done |
-| 2. Perception in Rust (burn): depth and segmentation on CPU or WebGPU, live camera, phone and standard sizes | done (SIMD, threads and `wasm-opt` included) |
-| 3. Ego-motion (rotation and travel without a gyro, using depth) | started: `crates/core/src/ego.rs` + rendered-clip oracle (`tools/check_ego_oracle.sh`); meets its limits with exact depth only roughly, misses the 3 deg / 10 s rotation limit with the real network's depth; not in the app |
-| 4. Rolling top-down memory | not started |
-| 5. Renderer (plain top-down first, then a learned overhead renderer) | not started |
+| Recorder and replay (video, motion sensors and GPS on one clock) | done |
+| Perception in Rust: depth and segmentation, live camera | done |
+| Ego-motion (how the camera moved, without a gyroscope) | library and experimental setting; not accurate enough yet |
+| Rolling top-down memory of the scene | not started |
+| Learned overhead renderer | not started (the Render view is an empty grid) |
 
-## The app
+So today the app shows what the networks see in the camera picture. The overhead view itself is the next two stages.
 
-`web/index.html` is the app (the site root opens it; the old `web/perception.html` is only a redirect): one picture fills the screen, the speed from the GPS is at the top left with the **camera switch** under it
-(the label "Camera off" / "Live", or "Video paused" / "Playing" when the source is a video file: tap it to start and stop), the **view selector** is at the bottom left,
-the status line is at the bottom and everything else is under the menu button at the top right.
-The view selector shows only the active view; a tap goes to the next one (**Input**, **Depth**, **Segmentation**, **Map**; Render is greyed out until step 5), a long press opens all of them
-(to the right in landscape, upwards in portrait). In the **Map** view (OpenStreetMap, centred on the device) one finger pans, two fingers zoom, and the centre button above the selector (enabled only there) re-centres on the device.
-The menu is a split dialog: **Display** (speed on or off, km/h or mph), **Model** (CPU or WebGPU, CPU threads, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
-**Input** (source Camera or Video file, a picture or a video from the phone), **Diagnostics** (the raw messages, each with a Copy button) and **About** (build id and statistics: durations, run times, load times, GPS, memory, device).
-There are no URL parameters; every setting is a button. The look uses Bootstrap 5.3 styles and Bootstrap Icons only (copied unchanged into `web/vendor/bootstrap`, no Bootstrap JavaScript).
-The Recorder (`web/recorder.html`) and Replay (`web/replay.html`) are separate pages, not linked from the app.
+## What the app does
 
-Measured so far (details in `CLAUDE.md`): on a budget Android phone the segmentation network takes 2.9 s per frame at the Phone size and 13.5 s at the Standard size,
-the Standard size finds people and cars the Phone size misses; the outdoor depth network at 196 px is weak against laser ground truth and 266 px is better but about 2.6 times slower.
-Tests that need a phone are listed in `TESTS.md`.
+One picture fills the screen; the speed from the GPS is at the top left, the menu at the top right.
+The view selector at the bottom left shows the active view; a tap goes to the next one, a long press lists them all.
 
-## Record a ride
+| View | Shows |
+|---|---|
+| Input | the camera picture or a video file |
+| Depth | metric depth from one picture, coloured near to far |
+| Segmentation | road, sidewalk, people, vehicles, vegetation and so on (19 street classes) |
+| Map | OpenStreetMap around the device; one finger pans, two fingers zoom |
+| Render | the overhead scene (placeholder grid for now) |
+| Quiet | a dark clock with controls for a YouTube playlist, for when the screen should rest |
 
-1. Open the page over HTTPS (GitHub Pages, or any HTTPS host; camera and sensors need a secure context) in Chrome on Android.
-2. Mount the phone, press **Start**, allow camera, motion sensors and location.
-3. Ride. **Mark** drops a labelled timestamp (use it before a pan, a stop, a turn).
-4. Press **Stop**, then tap both links to save the video and the sensor log. They belong together.
+The menu holds the settings:
 
-Nothing is uploaded: the page makes no network requests after it loads.
+- **Model**: run on CPU or WebGPU; CPU threads (all cores or half); depth size (Phone 196 px, Standard 266 px); depth scene (outdoors or indoors, downloads only that network); segmentation size (Phone or Standard); what runs while the camera is on.
+- **Input**: camera or a video file from the phone.
+- **Display**: speed on or off, km/h or mph; full screen.
+- **Motion** (experimental): estimates how the camera turns and moves from consecutive pictures.
+- **Diagnostics and About**: raw messages, build id, timings, memory, GPS and device statistics, each with a Copy button.
 
-Please include in one test ride: straight riding, a few left and right pans of the phone, and a stop.
+There are no URL parameters; every setting is a button. Nothing is uploaded. The only outside requests are the map tiles
+(OpenStreetMap), the playlist (YouTube, Quiet view only) and the one-time download of the network weights from the same site.
 
-## Check a recording
+## How it works
 
-```sh
-cargo run -p birdseye-core --bin logcheck -- ride-YYYYMMDD-HHMMSS.jsonl
-# the same report is shown on the recorder page after Stop, and for any saved .jsonl via "Check a saved sensor log"
-```
+Everything except the HTML is Rust compiled to WebAssembly. The page is static markup (Bootstrap 5 styles and icons, no Bootstrap
+script) plus a single line that loads the Rust module.
 
-prints, per stream (IMU, orientation, video frames, GPS): count, rate, gaps, backwards timestamps, delivery latency, frames
-the browser skipped, whether GPS carries speed, and your marks and warnings.
+**Networks.** Both run in [burn](https://burn.dev), imported from ONNX when the app is built, so the same code runs on the CPU
+(SIMD, multi-threaded) or on the GPU through WebGPU.
+- Depth: Depth Anything V2, metric, small. Four variants (outdoor or indoor scene, 196 or 266 px input), about 57 MB each; only the chosen one is downloaded.
+- Segmentation: SegFormer-B0 trained on Cityscapes, two input sizes (192x384 and 384x768, each also for portrait pictures) sharing one 14 MB weight file.
 
-## Build the perception page
+**Two builds, one page.** WebGPU and shared-memory threads cannot be combined in one WebAssembly module, so there are two:
+a multi-threaded CPU build and a single-threaded build with WebGPU. The loader picks one from the saved setting. Threads need a
+cross-origin isolated page, which GitHub Pages cannot provide on its own: a small service worker (also Rust) adds the required headers.
+That is why the very first visit reloads once.
 
-```sh
-pip install onnx numpy && ./tools/prepare_models.sh      # fp32 ONNX copies and the segmentation model (not committed)
-./tools/build_perception.sh                              # wasm + weights into web/pkg-perception (not committed)
-node tools/test_perception.mjs picture.png cpu           # depth on a picture; add 1 for the 266 px network
-node tools/test_segmentation.mjs picture.png cpu         # segmentation; add 1 for the Standard size
-node tools/test_live.mjs camera.y4m depth 15             # live camera with a fake camera (depth, seg, both, camera)
-node tools/test_threads.mjs picture.png                 # service worker + multi-threaded CPU build + fallback
-node tools/check_layout.mjs outdir                       # no overflow / scrollbars at 5 screen sizes, selector direction
-node tools/test_map_video.mjs clip.mp4 outdir            # map pan/zoom/centre with fake tiles, video source play/pause
-```
+**Responsiveness.** In the threaded build a network pass runs on a pool thread, so the screen and the camera loop keep running while a frame is processed.
 
-GitHub Pages builds all of this from `dev` (`.github/workflows/pages.yml`); the site is https://biffjezos.github.io/fsd-17/web/.
+**Ego-motion** (`crates/core/src/ego.rs`). Image corners are tracked between pictures (pyramidal Lucas-Kanade), lifted to 3D with the
+depth network, and a robust Gauss-Newton fit gives the camera's rotation and translation. Gravity from the accelerometer corrects pitch and
+roll; GPS speed can set the metric scale. Measured on rendered clips with exact depth it works; with the real network's depth and real phone
+footage the drift is still too large, which is why it stays an experimental setting.
 
-## Build and test (recorder and core)
+**Recorder and Replay** (`web/recorder.html`, `web/replay.html`, separate pages). The recorder saves video, accelerometer, orientation and GPS on one
+clock; replay measures image motion from a video and compares it with the logged sensors. They produce the test material for ego-motion.
+
+## Build
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version "$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)"
-./tools/build_web.sh                     # writes web/pkg (not committed)
+pip install onnx numpy
+./tools/prepare_models.sh        # fp32 copies of the depth models, downloads the segmentation model (not committed)
+./tools/build_perception.sh      # builds both wasm packages and the weight files into web/ (not committed)
+./tools/build_web.sh             # recorder and replay
 cargo test --workspace
-# end-to-end in headless Chromium with a fake camera (needs node + playwright, ffmpeg, ffprobe):
-ffmpeg -i some_clip.mp4 -vf "fps=30,scale=640:480" -pix_fmt yuv420p fake.y4m
-node tools/test_recorder.mjs fake.y4m out 8 && python3 tools/check_recording.py out
 ```
 
-## Layout
+`wasm-bindgen` must match the version in `Cargo.lock`; a `wasm-opt` on the path is used when present. GitHub Pages builds and
+publishes everything from the `dev` branch (`.github/workflows/pages.yml`).
 
-| Path | What |
+Tests run in headless Chromium with a fake camera (`tools/test_*.mjs`, `tools/check_layout.mjs`); oracle checks for ego-motion use rendered
+clips with exact poses (`tools/check_ego_oracle.sh`). Checks that need a real phone are listed in `TESTS.md`.
+
+## Repository
+
+| Path | Contents |
 |---|---|
-| `crates/core` | Browser-free shared code: the ride log format (`log.rs`, unit-tested) and the `logcheck` tool |
-| `crates/recorder` | The recorder and the replay page, Rust compiled to wasm; `web/recorder.html` and `web/replay.html` are static markup only |
-| `crates/perception` | The main screen: depth and segmentation networks (burn), live camera or video file, GPS speed and map, the settings dialog. Its own workspace; `web/index.html` is static markup only |
-| `web/vendor/bootstrap` | Bootstrap 5.3 CSS and Bootstrap Icons, unchanged |
-| `tools/` | Build scripts, the headless-browser tests, the recording checker, the model export scripts |
-| `spikes/burn-depth` | Feasibility spike: Depth Anything in pure Rust on CPU and WebGPU (results in its README) |
-| `web/models` | ONNX models from the previous app; the 196 and 266 px outdoor depth models are the source of the depth networks (not published by the site) |
+| `web/` | the pages (`index.html` is the app), service worker loader, vendored Bootstrap, source ONNX models |
+| `crates/perception` | the app: networks, camera, views, settings (own workspace) |
+| `crates/core` | shared code: ride log, image motion, ego-motion, field-of-view helpers |
+| `crates/recorder` | recorder and replay pages |
+| `crates/sw` | the service worker logic |
+| `tools/` | build scripts, tests, oracle and model tools |
+| `CLAUDE.md` | decisions and measurements, for whoever continues the work |

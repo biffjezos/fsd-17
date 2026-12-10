@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 mkdir -p crates/perception/model
 for n in 196 266; do
   for scene in outdoor indoor; do
-    python3 spikes/burn-depth/convert_weights_f32.py web/models/metric_${scene}_$n.onnx crates/perception/model/metric_${scene}_$n.onnx
+    python3 tools/convert_weights_f32.py web/models/metric_${scene}_$n.onnx crates/perception/model/metric_${scene}_$n.onnx
   done
 done
 

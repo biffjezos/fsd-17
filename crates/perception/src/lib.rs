@@ -1,5 +1,5 @@
 //! Perception page: the depth network (Depth Anything V2 small, metric outdoor) running in Rust with burn, on the CPU
-//! or on WebGPU, chosen with a button. The page (`web/perception.html`) only holds static markup; everything else,
+//! or on WebGPU, chosen with a button. The page (`web/index.html`) only holds static markup; everything else,
 //! including the download, the decompression, the network and the drawing, is Rust.
 
 use birdseye_core::bars::Bars;
@@ -160,7 +160,7 @@ thread_local! {
     static GPS_NOTE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-// ---- the interface (static markup in web/perception.html; behaviour here)
+// ---- the interface (static markup in web/index.html; behaviour here)
 
 fn set_class(id: &str, class: &str, on: bool) {
     let _ = el::<web_sys::Element>(id)

@@ -29,7 +29,7 @@ So the target here is a coherent top-down scene (road, walls, objects), not phot
 ## Plan (5 steps)
 1. **Recorder (done, see below)**: video + IMU + GPS + per-frame timestamps on one clock, plus a replay mode (not built yet).
 2. **Perception in Rust (burn)**: depth (outdoor metric model for rides) and segmentation, CPU and WebGPU backends chosen at run time.
-   Spike result: `spikes/burn-depth` (works, matches onnxruntime; read its README for the fp16 and speed caveats).
+   Spike result (the spike itself was removed 10 Dec 2026, see git history): burn matches onnxruntime; fp16 weights break WebGPU adapters without `shader-f16`, so weights are stored as fp32 (`tools/convert_weights_f32.py`).
 3. **Ego-motion**: gyro rotation + translation from scale cues (ground plane and mount height, metric depth, GPS speed if present,
    visual focus of expansion when not rotating). Estimate the camera-IMU time offset online. Down-weight fast pans (blur).
 4. **Memory**: rolling ego-centric top-down semantic + height grid with decay (this is also the "discard too old / too far" rule);
@@ -350,3 +350,7 @@ Data findings: HF `ThankGod/mapillary_traffic_sign_dataset` (original MTSD is re
 ## Name and branch (Biff, 9 Dec 2026)
 - The app is called **Full Space Drama 17 (FSD 17)**. "birdseye" survives only as internal crate and file names (`birdseye-core`, `birdseye_recorder.js`); renaming those is not worth the churn.
 - Work happens on `dev` (the default and deploy branch). Ignore `main`.
+
+
+## Cleanup (10 Dec 2026, Biff: remove old unused stuff)
+Removed: `spikes/burn-depth` (its `convert_weights_f32.py` moved to `tools/`), `web/perception.html` redirect stub, `tools/export_metric_onnx.py` and `tools/postprocess_onnx.py` (legacy model producers), unused models in `web/models` (indoor 140/336, MobileSAM encoder/decoder, SegFormer ADE int8). All remain in git history and under tag `legacy-v1`. README was rewritten as a product description; this file stays the long-form record.

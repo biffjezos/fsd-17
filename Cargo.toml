@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/core", "crates/recorder"]
-exclude = ["spikes/burn-depth"]
 resolver = "2"
 
 [workspace.package]

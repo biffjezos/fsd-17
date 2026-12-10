@@ -10,12 +10,6 @@ web/pkg/
 *.mov
 *.mkv
 *.jsonl
-spikes/burn-depth/src/model/
-spikes/burn-depth/web/*.bpk
-spikes/burn-depth/web/*.f32
-spikes/burn-depth/web/*.wasm
-spikes/burn-depth/web/burn_depth_spike.js
-spikes/burn-depth/.venv/
 .venv/
 web/version.js
 crates/perception/model/
