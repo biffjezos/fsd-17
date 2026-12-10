@@ -338,6 +338,9 @@ pub struct Estimator {
     pub speed: Option<(f64, f64)>,
     /// Running ratio of the translation the pictures give to the translation the speed gives (the depth network's scale error).
     pub scale_k: f64,
+    /// Stillness gate: when the median movement of the tracked points between two pictures is below this many pixels the camera is
+    /// reported as not moving (rotation = identity, translation = 0). 0 = off. Without it the tracker's noise adds up (see CLAUDE.md, table clip).
+    pub still_px: f64,
 }
 
 impl Estimator {
@@ -348,6 +351,7 @@ impl Estimator {
             rel_err: DEPTH_REL_ERR,
             speed: None,
             scale_k: 1.0,
+            still_px: 0.0,
         }
     }
 
@@ -361,6 +365,30 @@ impl Estimator {
             let f = (b.w as f64 / 2.0) / (self.hfov_deg as f64 / 2.0).to_radians().tan();
             let pts = corners(b, 20, 32, 0, b.h);
             let moved = track(prev, &pyr, &pts);
+            if self.still_px > 0.0 {
+                let mut mv: Vec<f64> = pts
+                    .iter()
+                    .zip(&moved)
+                    .filter_map(|(p, q)| {
+                        q.map(|q| {
+                            (((q.0 - p.0) as f64).powi(2) + ((q.1 - p.1) as f64).powi(2)).sqrt()
+                        })
+                    })
+                    .collect();
+                if mv.len() >= 12 {
+                    mv.sort_by(f64::total_cmp);
+                    let med = mv[mv.len() / 2];
+                    if med < self.still_px {
+                        return Some(Step {
+                            rot: I3,
+                            t: [0.0; 3],
+                            inliers: mv.len(),
+                            tracked: mv.len(),
+                            rms_px: med,
+                        });
+                    }
+                }
+            }
             let (cx, cy) = (b.w as f64 / 2.0, b.h as f64 / 2.0);
             let obs: Vec<Obs> = pts
                 .iter()

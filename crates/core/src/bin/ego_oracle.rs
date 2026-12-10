@@ -144,7 +144,14 @@ struct Row {
 }
 
 fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
-    let m: Meta = serde_json::from_slice(&fs::read(dir.join("meta.json")).ok()?).ok()?;
+    let mut m: Meta = serde_json::from_slice(&fs::read(dir.join("meta.json")).ok()?).ok()?;
+    // NMAX=<k>: only the first k frames (for a clip whose last frames are known to contain real motion)
+    if let Some(k) = std::env::var("NMAX")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        m.n = m.n.min(k);
+    }
     let gray = fs::read(dir.join("gray.u8")).ok()?;
     let net = matches!(var, Variant::Net | Variant::NetStale12);
     let dbytes = fs::read(dir.join(if net { "depthnet.f32" } else { "depth.f32" })).ok()?;
@@ -169,6 +176,10 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         est.rel_err = v;
     }
     // world pose of the estimate, starting at the true first pose
+    // STILL=<px>: stillness gate (median movement below this = no motion)
+    if let Some(v) = std::env::var("STILL").ok().and_then(|v| v.parse().ok()) {
+        est.still_px = v;
+    }
     // PRIOR=1: a GPS-like speed (the clip's mean speed, which is what a steady ride reads) ties the length of every step
     if std::env::var("PRIOR").is_ok() {
         let mut path = 0.0;

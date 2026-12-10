@@ -105,3 +105,4 @@ If Device says 1 thread: tell me (the service worker or isolation failed on that
 Why: the ego-motion estimator (`crates/core/src/ego.rs`) is only checked on rendered clips; with the real depth network it drifts 4-15 deg in 10 s there. I need real footage with a known answer.
 Record with the Recorder: (a) phone held still on a table, 20 s (truth: no motion), (b) walk straight 30 m with the phone held fixed, pointing ahead (truth: heading constant, 30 m; count steps or use a tape), (c) ride a straight path with a measured length (for example 50 m between two marks, press Mark at each).
 Send the three recordings (video + log). No app change is needed to test.
+Status: clip (a) arrived 10 Dec 2026 and is scored in CLAUDE.md (still part passes: 0.13-0.57 deg, 0.07-0.58 m); clips (b) walk and (c) ride are still missing.
