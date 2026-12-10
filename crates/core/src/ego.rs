@@ -12,7 +12,7 @@
 // small dense linear algebra and pose maths written with index loops on purpose
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
-use crate::vo::{corners, track_from, Gray, Pyr};
+use crate::vo::{corners, track_window, Gray, Pyr};
 
 /// Metric z-depth (metres along the optical axis) over the whole picture, `w` x `h` samples, row 0 = top. 0 or not finite = unknown.
 #[derive(Debug, Clone)]
@@ -418,6 +418,10 @@ pub struct Estimator {
     pub x_keep: f32,
     /// Pyramid levels of the point tracker (3 reaches about 30 px per step).
     pub levels: usize,
+    /// Half size of the tracker's comparison window in pixels (7 = 15 x 15).
+    pub win: isize,
+    /// Corner grid: columns and rows (one corner per cell).
+    pub grid: (usize, usize),
     /// Start of the next fit, set by the caller for a diagnostic (consumed by the next `push`); overrides `predict` once.
     pub hint: Option<(M3, V3)>,
     last: Option<(M3, V3)>,
@@ -435,6 +439,8 @@ impl Estimator {
             predict: false,
             x_keep: 1.0,
             levels: 3,
+            win: 7,
+            grid: (20, 32),
             hint: None,
             last: None,
         }
@@ -448,7 +454,7 @@ impl Estimator {
             let d = pdepth.as_ref()?;
             let b = prev.base();
             let f = (b.w as f64 / 2.0) / (self.hfov_deg as f64 / 2.0).to_radians().tan();
-            let mut pts = corners(b, 20, 32, 0, b.h);
+            let mut pts = corners(b, self.grid.0, self.grid.1, 0, b.h);
             if self.x_keep < 1.0 {
                 let half = b.w as f32 / 2.0;
                 pts.retain(|p| (p.0 - half).abs() <= self.x_keep * half);
@@ -488,7 +494,7 @@ impl Estimator {
             } else {
                 &[]
             };
-            let moved = track_from(prev, &pyr, &pts, init);
+            let moved = track_window(prev, &pyr, &pts, init, self.win);
             if self.still_px > 0.0 {
                 let mut mv: Vec<f64> = pts
                     .iter()

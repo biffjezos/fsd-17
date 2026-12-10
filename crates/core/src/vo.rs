@@ -43,6 +43,14 @@ impl Gray {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
         let (xi, yi) = (x0 as isize, y0 as isize);
+        // inside the picture (the usual case): no clamping, the same arithmetic as below
+        if xi >= 0 && yi >= 0 && (xi as usize) + 1 < self.w && (yi as usize) + 1 < self.h {
+            let i = yi as usize * self.w + xi as usize;
+            let d = &self.d;
+            let a = d[i] * (1.0 - fx) + d[i + 1] * fx;
+            let b = d[i + self.w] * (1.0 - fx) + d[i + self.w + 1] * fx;
+            return a * (1.0 - fy) + b * fy;
+        }
         let a = self.px(xi, yi) * (1.0 - fx) + self.px(xi + 1, yi) * fx;
         let b = self.px(xi, yi + 1) * (1.0 - fx) + self.px(xi + 1, yi + 1) * fx;
         a * (1.0 - fy) + b * fy
@@ -93,29 +101,50 @@ pub fn corners(g: &Gray, cols: usize, rows: usize, y0: usize, y1: usize) -> Vec<
     if w < 16 || y1 < y0 + 16 {
         return vec![];
     }
-    // min eigenvalue of the structure tensor over a 5x5 window
+    // min eigenvalue of the structure tensor over a 5x5 window: gradient products once, then the window sums as running sums
     let mut score = vec![0f32; w * h];
-    let grad = |x: usize, y: usize| {
-        let (xi, yi) = (x as isize, y as isize);
-        (
-            (g.px(xi + 1, yi) - g.px(xi - 1, yi)) * 0.5,
-            (g.px(xi, yi + 1) - g.px(xi, yi - 1)) * 0.5,
-        )
-    };
-    for y in y0.max(4)..y1.saturating_sub(4) {
-        for x in 4..w - 4 {
-            let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
-            for dy in -2isize..=2 {
-                for dx in -2isize..=2 {
-                    let (ix, iy) = grad((x as isize + dx) as usize, (y as isize + dy) as usize);
-                    a += ix * ix;
-                    b += ix * iy;
-                    c += iy * iy;
-                }
+    let (ys, ye) = (y0.max(4), y1.saturating_sub(4));
+    if ye > ys && w > 8 {
+        let (r0, r1) = (ys - 2, (ye + 2).min(h));
+        let rows = r1 - r0;
+        let mut prod = vec![[0f32; 3]; rows * w];
+        for r in 0..rows {
+            let y = (r0 + r) as isize;
+            for x in 0..w {
+                let xi = x as isize;
+                let ix = (g.px(xi + 1, y) - g.px(xi - 1, y)) * 0.5;
+                let iy = (g.px(xi, y + 1) - g.px(xi, y - 1)) * 0.5;
+                prod[r * w + x] = [ix * ix, ix * iy, iy * iy];
             }
-            let tr = a + c;
-            let det = a * c - b * b;
-            score[y * w + x] = tr / 2.0 - ((tr * tr / 4.0 - det).max(0.0)).sqrt();
+        }
+        // horizontal sums over x-2..=x+2 for x in 2..w-2
+        let mut hsum = vec![[0f32; 3]; rows * w];
+        for r in 0..rows {
+            for x in 2..w - 2 {
+                let mut a = [0f32; 3];
+                for dx in 0..5 {
+                    let p = &prod[r * w + x + dx - 2];
+                    a[0] += p[0];
+                    a[1] += p[1];
+                    a[2] += p[2];
+                }
+                hsum[r * w + x] = a;
+            }
+        }
+        for y in ys..ye {
+            let r = y - r0;
+            for x in 4..w - 4 {
+                let (mut a, mut b, mut c) = (0f32, 0f32, 0f32);
+                for dy in 0..5 {
+                    let p = &hsum[(r + dy - 2) * w + x];
+                    a += p[0];
+                    b += p[1];
+                    c += p[2];
+                }
+                let tr = a + c;
+                let det = a * c - b * b;
+                score[y * w + x] = tr / 2.0 - ((tr * tr / 4.0 - det).max(0.0)).sqrt();
+            }
         }
     }
     let mut out = vec![];
@@ -160,8 +189,19 @@ pub fn track_from(
     pts: &[(f32, f32)],
     init: &[(f32, f32)],
 ) -> Vec<Option<(f32, f32)>> {
+    track_window(prev, next, pts, init, 7)
+}
+
+/// `track_from` with the half size of the comparison window as a parameter (7 = a 15 x 15 window).
+pub fn track_window(
+    prev: &Pyr,
+    next: &Pyr,
+    pts: &[(f32, f32)],
+    init: &[(f32, f32)],
+    r: isize,
+) -> Vec<Option<(f32, f32)>> {
     let levels = prev.0.len().min(next.0.len());
-    const R: isize = 7;
+    let r_win = r;
     let top = (1u32 << (levels - 1)) as f32;
     pts.iter()
         .enumerate()
@@ -174,9 +214,9 @@ pub fn track_from(
                 let (cx, cy) = (px / s, py / s);
                 // gradient matrix over the window, from the first image
                 let (mut gxx, mut gxy, mut gyy) = (0f32, 0f32, 0f32);
-                let mut win = Vec::with_capacity(((2 * R + 1) * (2 * R + 1)) as usize);
-                for dy in -R..=R {
-                    for dx in -R..=R {
+                let mut win = Vec::with_capacity(((2 * r_win + 1) * (2 * r_win + 1)) as usize);
+                for dy in -r_win..=r_win {
+                    for dx in -r_win..=r_win {
                         let (x, y) = (cx + dx as f32, cy + dy as f32);
                         let ix = (a.at(x + 1.0, y) - a.at(x - 1.0, y)) * 0.5;
                         let iy = (a.at(x, y + 1.0) - a.at(x, y - 1.0)) * 0.5;

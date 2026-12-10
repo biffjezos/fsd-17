@@ -211,6 +211,15 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     if let Some(v) = std::env::var("LEVELS").ok().and_then(|v| v.parse().ok()) {
         est.levels = v;
     }
+    if let Some(v) = std::env::var("WINR").ok().and_then(|v| v.parse().ok()) {
+        est.win = v;
+    }
+    if let Some(v) = std::env::var("GRID").ok().and_then(|v| {
+        v.split_once('x')
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+    }) {
+        est.grid = (v.0.parse().unwrap_or(20), v.1.parse().unwrap_or(32));
+    }
     if let Some(v) = std::env::var("XKEEP").ok().and_then(|v| v.parse().ok()) {
         est.x_keep = v;
     }
