@@ -57,6 +57,8 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   await page.addInitScript(() => { window.__log = []; addEventListener('message', (e) => { if (typeof e.data === 'string' && e.data.includes('test-log')) window.__log.push(JSON.parse(e.data)); }); });
   await page.goto('http://localhost:' + server.address().port + '/');
   await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+  // the loading screen covers the page until the app is ready (the first visit reloads once)
+  await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
   const click = (sel) => page.dispatchEvent(sel, 'click');
   const cls = (id, c) => page.evaluate(([i, k]) => document.getElementById(i).classList.contains(k), [id, c]);
   const text = (id) => page.evaluate((i) => document.getElementById(i).textContent, id);
