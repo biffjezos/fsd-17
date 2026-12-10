@@ -1315,10 +1315,13 @@ async fn live() -> Result<(), JsValue> {
     let t_start = now();
     let mut frames = 0u32;
     let (mut ema_d, mut ema_s, mut ema_f) = (0.0f64, 0.0f64, 0.0f64);
+    // frames per second come from the time BETWEEN frames, not from the work per frame (camera only does almost no work)
+    let (mut ema_gap, mut prev_start) = (0.0f64, None::<f64>);
     let mut last_text = String::new();
     let mut result: Result<(), JsValue> = Ok(());
     while LIVE.with(Cell::get) {
         let t_frame = now();
+        let mut idle = false;
         let step: Result<(), JsValue> = async {
             let both = LIVE_BOTH.with(Cell::get);
             let view = VIEW.with(Cell::get);
@@ -1364,6 +1367,13 @@ async fn live() -> Result<(), JsValue> {
             let ft = now() - t_frame;
             ema_f = if frames == 0 { ft } else { ema_f * 0.8 + ft * 0.2 };
             frames += 1;
+            if let Some(p) = prev_start {
+                let gap = t_frame - p;
+                ema_gap = if ema_gap == 0.0 { gap } else { ema_gap * 0.8 + gap * 0.2 };
+            }
+            prev_start = Some(t_frame);
+            let fps = if ema_gap > 0.0 { 1000.0 / ema_gap } else { 0.0 };
+            idle = compact.is_empty();
             stats::with(|s| {
                 s.frame.add(ft);
                 s.camera = format!("{} {w}×{h}", if from_file { "video" } else { "camera" });
@@ -1373,12 +1383,11 @@ async fn live() -> Result<(), JsValue> {
                 compact.push("camera only".into());
             }
             last_text = format!(
-                "{line}whole frame {ft:.0} ms (average {ema_f:.0}, {:.2} frames/s) · {frames} frames in {:.0} s",
-                1000.0 / ema_f,
+                "{line}whole frame {ft:.0} ms (average {ema_f:.0}, {fps:.2} frames/s) · {frames} frames in {:.0} s",
                 (now() - t_start) / 1000.0
             );
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&last_text));
-            status(&format!("{} · {:.1} fps", compact.join(" · "), 1000.0 / ema_f), false);
+            status(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
             show_speed();
             Ok(())
         }
@@ -1387,7 +1396,8 @@ async fn live() -> Result<(), JsValue> {
             result = Err(e);
             break;
         }
-        sleep(0).await;
+        // camera only: no network ran, so do not spin the CPU; about 60 pictures a second is plenty
+        sleep(if idle { 16 } else { 0 }).await;
     }
     stop_source(&stream, from_file);
     LIVE.with(|l| l.set(false));
