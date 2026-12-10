@@ -100,6 +100,12 @@ fn run(dir: &Path, name: &str) -> Option<()> {
     {
         g.ground_y = v;
     }
+    // HSCALE=1: the memory takes its metric scale from the camera height (1.4 m) and the ground distance the depth measures
+    let mut hs = std::env::var("HSCALE")
+        .is_ok()
+        .then(|| birdseye_core::grid::HeightScale::new(1.4));
+    let mut pos_s = poses[0].pos;
+    let mut prev_raw = poses[0].pos;
     let mut believed: Vec<(M3, [f64; 3])> = Vec::new();
     for (i, ps) in poses.iter().enumerate().take(m.n) {
         let t = i as f64 / m.fps;
@@ -129,12 +135,30 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             .iter()
             .map(|&l| map[l as usize])
             .collect();
+        let mut d = Depth {
+            w: m.dw,
+            h: m.dh,
+            z,
+        };
+        let mut pb = pb;
+        if let Some(hs) = hs.as_mut() {
+            let k = hs.update(
+                &d,
+                &lab,
+                (m.dw, m.dh),
+                m.hfov,
+                (m.w as f64, m.h as f64),
+                &rb,
+            );
+            d.z.iter_mut().for_each(|v| *v *= k);
+            for a in 0..3 {
+                pos_s[a] += k as f64 * (pb[a] - prev_raw[a]);
+            }
+            prev_raw = pb;
+            pb = pos_s;
+        }
         g.integrate(
-            &Depth {
-                w: m.dw,
-                h: m.dh,
-                z,
-            },
+            &d,
             &lab,
             (m.dw, m.dh),
             m.hfov,

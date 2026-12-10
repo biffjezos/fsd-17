@@ -57,6 +57,103 @@ fn is_ground(c: u8) -> bool {
     matches!(c, ROAD | SIDEWALK | TERRAIN)
 }
 
+/// Camera height above the ground in the depth network's own metres: the median distance of the points the network calls road, sidewalk
+/// or terrain below the camera (`r` turns camera axes into world axes with y up, so a gravity-corrected `r` makes this the height above
+/// the ground whatever the tilt). `None` when fewer than 8 % of the sampled pixels are ground within `max_z`, or fewer than 40 points.
+pub fn camera_height(
+    depth: &Depth,
+    labels: &[u8],
+    (lw, lh): (usize, usize),
+    hfov_deg: f64,
+    pic: (f64, f64),
+    r: &M3,
+    max_z: f32,
+) -> Option<f32> {
+    if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
+        return None;
+    }
+    let f = (pic.0 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
+    let step = 2usize;
+    let (mut ys, mut sampled) = (Vec::new(), 0usize);
+    for v in (0..depth.h).step_by(step) {
+        for u in (0..depth.w).step_by(step) {
+            sampled += 1;
+            let z = depth.z[v * depth.w + u];
+            if !z.is_finite() || z <= 0.1 || z > max_z {
+                continue;
+            }
+            let cl = labels[((v * lh) / depth.h) * lw + (u * lw) / depth.w];
+            if !is_ground(cl) {
+                continue;
+            }
+            let zd = z as f64;
+            let c = [
+                ((u as f64 + 0.5) / depth.w as f64 - 0.5) * pic.0 / f * zd,
+                -((v as f64 + 0.5) / depth.h as f64 - 0.5) * pic.1 / f * zd,
+                zd,
+            ];
+            ys.push((r[1][0] * c[0] + r[1][1] * c[1] + r[1][2] * c[2]) as f32);
+        }
+    }
+    if ys.len() < 40 || (ys.len() as f32) < 0.08 * sampled as f32 {
+        return None;
+    }
+    ys.sort_by(f32::total_cmp);
+    let h = -ys[ys.len() / 2];
+    (h > 0.05).then_some(h)
+}
+
+/// Metric scale from the known height of the camera above the ground: depth and travel are multiplied by `cam_h` over the ground distance
+/// the depth network measures, smoothed over pictures (log average), so the memory is in metres. A picture without enough ground keeps
+/// the last value (1.0 before the first good picture). The factor is the median over the last nine pictures that had ground, so a
+/// single odd picture does not move it.
+pub struct HeightScale {
+    /// the true camera height, metres
+    pub cam_h: f32,
+    s: Option<f32>,
+    /// log of the factor of the last pictures that had ground (the median of these is the factor in use)
+    hist: Vec<f32>,
+    /// the last ground distance below the camera in the network's metres
+    pub last_h: Option<f32>,
+}
+
+impl HeightScale {
+    pub fn new(cam_h: f32) -> Self {
+        Self {
+            cam_h,
+            s: None,
+            hist: Vec::new(),
+            last_h: None,
+        }
+    }
+    /// Current factor (1.0 until a picture had ground).
+    pub fn value(&self) -> f32 {
+        self.s.unwrap_or(1.0)
+    }
+    /// Feeds one picture (depth in the network's metres, as it came out of the network); returns the factor to apply to it.
+    pub fn update(
+        &mut self,
+        depth: &Depth,
+        labels: &[u8],
+        ls: (usize, usize),
+        hfov_deg: f64,
+        pic: (f64, f64),
+        r: &M3,
+    ) -> f32 {
+        if let Some(h) = camera_height(depth, labels, ls, hfov_deg, pic, r, 25.0) {
+            self.last_h = Some(h);
+            self.hist.push((self.cam_h / h).clamp(0.05, 4.0).ln());
+            if self.hist.len() > 9 {
+                self.hist.remove(0);
+            }
+            let mut v = self.hist.clone();
+            v.sort_by(f32::total_cmp);
+            self.s = Some(v[v.len() / 2].exp());
+        }
+        self.value()
+    }
+}
+
 pub struct Grid {
     pub n: usize,
     pub cell: f32,
@@ -530,5 +627,50 @@ mod tests {
             .iter()
             .all(|(x, z, _)| (x * x + (z - 6.0) * (z - 6.0)).sqrt() <= 3.0 + 1e-3));
         assert!(all.iter().all(|c| c.2.class == ROAD));
+    }
+
+    /// A flat road seen from 1.4 m with every depth 3 times too far: the height scale must come out near 1/3, and near 1 for true depth.
+    fn road_picture(k: f32) -> (Depth, Vec<u8>) {
+        let (w, h) = (48usize, 48usize);
+        let f = (w as f32 / 2.0) / (35.0f32.to_radians()).tan();
+        let mut z = vec![60.0f32; w * h];
+        for y in 0..h {
+            let row = y as f32 + 0.5 - h as f32 / 2.0;
+            if row > 1.0 {
+                // ray (x, -row/f, 1) hits the road y = -1.4 at z = 1.4 f / row
+                for x in 0..w {
+                    z[y * w + x] = (1.4 * f / row) * k;
+                }
+            }
+        }
+        let labels: Vec<u8> = (0..w * h)
+            .map(|i| {
+                if (i / w) as f32 + 0.5 > h as f32 / 2.0 + 1.0 {
+                    ROAD
+                } else {
+                    SKY
+                }
+            })
+            .collect();
+        (Depth { w, h, z }, labels)
+    }
+
+    #[test]
+    fn height_scale_undoes_a_wrong_depth_scale() {
+        let r: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for (k, want) in [(1.0f32, 1.0f32), (3.0, 1.0 / 3.0), (0.5, 2.0)] {
+            let (d, l) = road_picture(k);
+            let mut hs = HeightScale::new(1.4);
+            let s = hs.update(&d, &l, (48, 48), 70.0, (48.0, 48.0), &r);
+            assert!(
+                (s / want - 1.0).abs() < 0.12,
+                "depth x{k}: scale {s}, want {want}"
+            );
+        }
+        // no ground in the picture: the factor stays 1
+        let (d, mut l) = road_picture(3.0);
+        l.iter_mut().for_each(|c| *c = SKY);
+        let mut hs = HeightScale::new(1.4);
+        assert_eq!(hs.update(&d, &l, (48, 48), 70.0, (48.0, 48.0), &r), 1.0);
     }
 }

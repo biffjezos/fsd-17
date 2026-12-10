@@ -205,6 +205,7 @@ fn group_value(g: &str) -> String {
         "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
         "scene" => if indoor() { "indoor" } else { "outdoor" }.into(),
         "motion" => if motion::enabled() { "on" } else { "off" }.into(),
+        "camheight" => format!("{}", render::camera_height()),
         "segsize" => seg::tier().to_string(),
         "livenets" => if LIVE_BOTH.with(Cell::get) {
             "both"
@@ -389,6 +390,17 @@ fn choose(group: &str, value: &str) {
                     "Motion on: it starts with the next Live (it needs the depth network)"
                 } else {
                     "Motion off"
+                },
+                false,
+            );
+        }
+        "camheight" => {
+            render::set_camera_height(value);
+            status(
+                if value == "0" {
+                    "Scale correction off: the map keeps the depth network's own scale"
+                } else {
+                    "Camera height set: the next Live (or the next picture) uses it"
                 },
                 false,
             );
@@ -1649,8 +1661,9 @@ async fn live() -> Result<(), JsValue> {
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · {} · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
+                    render::scale_text(),
                     render::draw_stats().0,
                     render::draw_stats().1,
                     render::draw_stats().2,

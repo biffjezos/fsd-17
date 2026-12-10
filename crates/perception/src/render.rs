@@ -5,7 +5,7 @@
 
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
-use birdseye_core::grid::{class_color, CellView, Grid, DYNAMIC};
+use birdseye_core::grid::{class_color, CellView, Grid, HeightScale, DYNAMIC};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -17,9 +17,60 @@ const CELL_M: f32 = 0.25;
 
 struct Memory {
     grid: Grid,
+    /// where the rider is, in the memory's own (metric, when the height scale works) coordinates
     pos: V3,
     yaw_deg: f64,
     integrations: u32,
+    /// metric scale from the camera height; `raw` is the tracker's position in the depth network's metres at the last call
+    scale: HeightScale,
+    raw: V3,
+}
+
+impl Memory {
+    /// The tracker's position `p` (depth-network metres) moves the memory's position by the step times the current scale.
+    fn advance(&mut self, p: V3, k: f32) -> V3 {
+        for a in 0..3 {
+            self.pos[a] += k as f64 * (p[a] - self.raw[a]);
+        }
+        self.raw = p;
+        self.pos
+    }
+}
+
+const CAM_KEY: &str = "fsd-cam-height";
+
+/// The camera height the user chose, metres; 0 = no scale correction (the depth network's own scale). Default 1.4 (a hand-held phone).
+pub fn camera_height() -> f32 {
+    crate::storage()
+        .and_then(|s| s.get_item(CAM_KEY).ok().flatten())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.4)
+}
+
+pub fn set_camera_height(v: &str) {
+    if let Some(s) = crate::storage() {
+        let _ = s.set_item(CAM_KEY, v);
+    }
+}
+
+/// For the status line: the scale in use and where it comes from.
+pub fn scale_text() -> String {
+    let h = camera_height();
+    if h <= 0.0 {
+        return "scale: the depth network's own (correction off)".into();
+    }
+    MEM.with(|m| match m.borrow().as_ref() {
+        Some(mem) => match mem.scale.last_h {
+            Some(g) => format!(
+                "scale x{:.2} (the network puts the ground {:.1} m below the camera, set {:.1} m)",
+                mem.scale.value(),
+                g,
+                h
+            ),
+            None => "scale x1.00 (no ground seen yet)".into(),
+        },
+        None => "scale: no memory yet".into(),
+    })
 }
 
 thread_local! {
@@ -103,6 +154,7 @@ pub fn integrate(
     t_s: f32,
 ) {
     let (r, p) = pose;
+    let cam_h = camera_height();
     MEM.with(|m| {
         let mut m = m.borrow_mut();
         let mem = m.get_or_insert_with(|| Memory {
@@ -110,23 +162,25 @@ pub fn integrate(
             pos: p,
             yaw_deg: 0.0,
             integrations: 0,
+            scale: HeightScale::new(cam_h.max(0.1)),
+            raw: p,
         });
-        let d = Depth {
+        let mut d = Depth {
             w: dsize,
             h: dsize,
             z: depth.to_vec(),
         };
-        mem.grid.integrate(
-            &d,
-            &static_labels(label),
-            (lw, lh),
-            hfov_deg,
-            pic,
-            &r,
-            &p,
-            t_s,
-        );
-        mem.pos = p;
+        let labels = static_labels(label);
+        let k = if cam_h > 0.0 {
+            mem.scale.cam_h = cam_h;
+            mem.scale
+                .update(&d, &labels, (lw, lh), hfov_deg, pic, &r)
+        } else {
+            1.0
+        };
+        d.z.iter_mut().for_each(|v| *v *= k);
+        let ps = mem.advance(p, k);
+        mem.grid.integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         // where the camera looks, in the ground plane (right positive)
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
@@ -137,7 +191,12 @@ pub fn integrate(
 pub fn update_pose(pose: (M3, V3), t_s: f32) {
     MEM.with(|m| {
         if let Some(mem) = m.borrow_mut().as_mut() {
-            mem.pos = pose.1;
+            let k = if camera_height() > 0.0 {
+                mem.scale.value()
+            } else {
+                1.0
+            };
+            mem.advance(pose.1, k);
             mem.yaw_deg = pose.0[0][2].atan2(pose.0[2][2]).to_degrees();
             mem.grid.now = t_s;
         }
