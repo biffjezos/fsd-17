@@ -46,6 +46,11 @@ gzip -9 -c "$BPK" > "$OUT/depth_outdoor_196.bpk.gz"
 BPK2=$(find "$REL" -name metric_outdoor_266.bpk | head -1)
 [ -n "$BPK2" ] || { echo "weights file metric_outdoor_266.bpk not found"; exit 2; }
 gzip -9 -c "$BPK2" > "$OUT/depth_outdoor_266.bpk.gz"
+for n in 196 266; do
+  BPKI=$(find "$REL" -name metric_indoor_$n.bpk | head -1)
+  [ -n "$BPKI" ] || { echo "weights file metric_indoor_$n.bpk not found"; exit 2; }
+  gzip -9 -c "$BPKI" > "$OUT/depth_indoor_$n.bpk.gz"
+done
 # the four segmentation networks share one set of weights: ship one file. They differ only in the header (per-tensor ids,
 # the first 26 KB); the tensor data after it must be identical, or the build fails
 SEG=$(find "$REL" -name seg_cs_192x384.bpk | head -1)

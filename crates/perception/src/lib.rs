@@ -22,20 +22,43 @@ mod net196 {
 mod net266 {
     include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_266.rs"));
 }
+mod net196_in {
+    include!(concat!(env!("OUT_DIR"), "/model/metric_indoor_196.rs"));
+}
+mod net266_in {
+    include!(concat!(env!("OUT_DIR"), "/model/metric_indoor_266.rs"));
+}
 
-/// Depth network sizes: name, square input size, weights file. Phone is the smallest outdoor network that exists.
-const DEPTH_TIERS: [(&str, usize, &str); 2] = [
-    ("Phone 196", 196, "pkg-perception/depth_outdoor_196.bpk.gz"),
+/// Depth networks: name, square input size, weights file. Index = 2 x (indoor) + (Standard size). The outdoor and indoor networks
+/// have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor, 20 m indoor).
+const DEPTH_TIERS: [(&str, usize, &str); 4] = [
     (
-        "Standard 266",
+        "Outdoor Phone 196",
+        196,
+        "pkg-perception/depth_outdoor_196.bpk.gz",
+    ),
+    (
+        "Outdoor Standard 266",
         266,
         "pkg-perception/depth_outdoor_266.bpk.gz",
+    ),
+    (
+        "Indoor Phone 196",
+        196,
+        "pkg-perception/depth_indoor_196.bpk.gz",
+    ),
+    (
+        "Indoor Standard 266",
+        266,
+        "pkg-perception/depth_indoor_266.bpk.gz",
     ),
 ];
 
 enum DepthNet {
     Phone(net196::Model),
     Standard(net266::Model),
+    PhoneIndoor(net196_in::Model),
+    StandardIndoor(net266_in::Model),
 }
 
 impl DepthNet {
@@ -43,6 +66,8 @@ impl DepthNet {
         match self {
             DepthNet::Phone(m) => m.forward(x),
             DepthNet::Standard(m) => m.forward(x),
+            DepthNet::PhoneIndoor(m) => m.forward(x),
+            DepthNet::StandardIndoor(m) => m.forward(x),
         }
     }
 }
@@ -171,6 +196,7 @@ fn group_value(g: &str) -> String {
         "backend" => if WEBGPU.with(Cell::get) { "gpu" } else { "cpu" }.into(),
         "threads" => if half_threads() { "half" } else { "all" }.into(),
         "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
+        "scene" => if indoor() { "indoor" } else { "outdoor" }.into(),
         "segsize" => seg::tier().to_string(),
         "livenets" => if LIVE_BOTH.with(Cell::get) {
             "both"
@@ -282,7 +308,7 @@ fn init_viewbar() {
 
 /// A button of a group was pressed.
 fn choose(group: &str, value: &str) {
-    let model_change = matches!(group, "backend" | "depthsize" | "segsize");
+    let model_change = matches!(group, "backend" | "depthsize" | "segsize" | "scene");
     if model_change && BUSY.with(Cell::get) {
         status(
             "Stop the camera or wait for the run to end before changing the model",
@@ -345,6 +371,16 @@ fn choose(group: &str, value: &str) {
             LOADED.with(|l| *l.borrow_mut() = None);
             status(
                 "Depth size changed: the network loads again when it is needed",
+                false,
+            );
+        }
+        "scene" => {
+            if let Some(st) = storage() {
+                let _ = st.set_item(SCENE_KEY, value);
+            }
+            LOADED.with(|l| *l.borrow_mut() = None);
+            status(
+                "Scene changed: the depth network loads again when it is needed",
                 false,
             );
         }
@@ -664,6 +700,21 @@ thread_local! { static THREADS: Cell<usize> = const { Cell::new(1) }; }
 const COMPUTE_KEY: &str = "fsd-compute";
 const THREADS_KEY: &str = "fsd-threads";
 
+const SCENE_KEY: &str = "fsd-scene";
+
+/// The depth network for rooms (true) or for the outdoors (false, the default), a Settings button.
+fn indoor() -> bool {
+    storage()
+        .and_then(|s| s.get_item(SCENE_KEY).ok().flatten())
+        .as_deref()
+        == Some("indoor")
+}
+
+/// Index into `DEPTH_TIERS` of the chosen scene and size.
+fn depth_tier() -> usize {
+    DEPTH_TIER.with(Cell::get) + if indoor() { 2 } else { 0 }
+}
+
 fn half_threads() -> bool {
     storage()
         .and_then(|s| s.get_item(THREADS_KEY).ok().flatten())
@@ -941,7 +992,7 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
 
 async fn load() -> Result<(), JsValue> {
     let want_gpu = WEBGPU.with(std::cell::Cell::get);
-    let tier = DEPTH_TIER.with(std::cell::Cell::get);
+    let tier = depth_tier();
     let t0 = now();
     out(&format!("Starting the {} backend…", backend_name()));
     let device: Device = crate::make_device(want_gpu).await?;
@@ -966,10 +1017,11 @@ async fn load() -> Result<(), JsValue> {
     // let the page repaint before the long, blocking step
     sleep(30).await;
     let bytes = Bytes::from_bytes_vec(raw);
-    let model = if tier == 0 {
-        DepthNet::Phone(net196::Model::from_bytes(bytes, &device))
-    } else {
-        DepthNet::Standard(net266::Model::from_bytes(bytes, &device))
+    let model = match tier {
+        0 => DepthNet::Phone(net196::Model::from_bytes(bytes, &device)),
+        1 => DepthNet::Standard(net266::Model::from_bytes(bytes, &device)),
+        2 => DepthNet::PhoneIndoor(net196_in::Model::from_bytes(bytes, &device)),
+        _ => DepthNet::StandardIndoor(net266_in::Model::from_bytes(bytes, &device)),
     };
     let t4 = now();
     LOADED.with(|l| {
@@ -1160,7 +1212,7 @@ fn preprocess(w: usize, h: usize, rgba: &[u8], size: usize) -> Vec<f32> {
 /// Side of the square input of the depth network that is loaded (or chosen, when none is loaded).
 fn depth_size() -> usize {
     let tier = LOADED.with(|l| l.borrow().as_ref().map(|x| x.tier));
-    DEPTH_TIERS[tier.unwrap_or_else(|| DEPTH_TIER.with(std::cell::Cell::get))].1
+    DEPTH_TIERS[tier.unwrap_or_else(depth_tier)].1
 }
 
 /// A warm-to-cool colour ramp (near = warm), t in 0..1.

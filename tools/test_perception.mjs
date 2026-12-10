@@ -36,8 +36,9 @@ await page.waitForFunction(() => document.getElementById('pc-out').textContent.s
 // the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
+if (process.env.SCENE === 'indoor') await tap('[data-group=scene][data-value=indoor]'); // SCENE=indoor: the indoor depth networks
 await tap('[data-group=depthsize][data-value="' + (Number(sizeClicks) ? 1 : 0) + '"]');
-console.log(await page.textContent('[data-group=backend].active'), '/', await page.textContent('[data-group=depthsize].active'));
+console.log(await page.textContent('[data-group=backend].active'), '/', await page.textContent('[data-group=scene].active'), '/', await page.textContent('[data-group=depthsize].active'));
 await tap('#pc-load');
 await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
 console.log(await page.textContent('#pc-out'));

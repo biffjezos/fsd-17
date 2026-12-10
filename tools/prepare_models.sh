@@ -7,7 +7,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p crates/perception/model
 for n in 196 266; do
-  python3 spikes/burn-depth/convert_weights_f32.py web/models/metric_outdoor_$n.onnx crates/perception/model/metric_outdoor_$n.onnx
+  for scene in outdoor indoor; do
+    python3 spikes/burn-depth/convert_weights_f32.py web/models/metric_${scene}_$n.onnx crates/perception/model/metric_${scene}_$n.onnx
+  done
 done
 
 REV=64e537ca2bf6bf2afc13727ee6bb61cfca9e1048
