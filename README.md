@@ -17,12 +17,13 @@ The previous photogrammetry app is kept in git under the tag `legacy-v1`.
 
 ## The app
 
-`web/perception.html` is the main screen: one picture fills the screen (camera, segmentation or depth), the speed from the GPS is at the top left,
-the round button at the bottom starts and stops the camera, and everything else is under the menu button at the top right.
-The menu is a split dialog: **View** (camera, segmentation, depth; Render is greyed out until step 5; speed on or off, km/h or mph),
-**Model** (CPU or WebGPU, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
-**Input** (a picture or a video from the phone), **Tools** (Recorder, Replay), **Diagnostics** (timings and raw text) and **About** (build id).
+`web/perception.html` is the main screen: one picture fills the screen, the speed from the GPS is at the top left with the **camera switch** under it
+(the label "Camera off" / "Live": tap it to turn the camera on or off), a vertical switch at the bottom left chooses what is shown
+(**Input**, **Depth**, **Segmentation**, **Render**; Render is greyed out until step 5), the status line is at the bottom, and everything else is under the menu button at the top right.
+The menu is a split dialog: **Display** (speed on or off, km/h or mph), **Model** (CPU or WebGPU, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
+**Input** (a picture or a video from the phone), **Diagnostics** (the raw messages, each with a Copy button) and **About** (build id and statistics: durations, run times, load times, GPS, memory, device).
 There are no URL parameters; every setting is a button. The look uses Bootstrap 5.3 styles and Bootstrap Icons only (copied unchanged into `web/vendor/bootstrap`, no Bootstrap JavaScript).
+The Recorder (`web/index.html`) and Replay (`web/replay.html`) are separate pages and are no longer linked from the menu.
 
 Measured so far (details in `CLAUDE.md`): on a budget Android phone the segmentation network takes 2.9 s per frame at the Phone size and 13.5 s at the Standard size,
 the Standard size finds people and cars the Phone size misses; the outdoor depth network at 196 px is weak against laser ground truth and 266 px is better but about 2.6 times slower.

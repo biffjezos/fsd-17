@@ -39,13 +39,21 @@
   .round { position: fixed; z-index: 6; border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; transition: transform .15s, background .2s; }
   .round:active { transform: scale(.92); }
   #menu-btn { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); width: 52px; height: 52px; font-size: 1.7rem; }
-  #pc-live { bottom: max(22px, env(safe-area-inset-bottom)); left: 50%; margin-left: -34px; width: 68px; height: 68px; font-size: 1.9rem; border-width: 2px; }
-  #pc-live.on { background: rgba(214, 48, 48, .75); border-color: rgba(255, 255, 255, .5); }
+  /* the camera switch: the label under the speed */
+  #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
+  #pc-live:active { transform: scale(.96); }
+  #pc-live.on { background: rgba(214, 48, 48, .55); border-color: rgba(255, 255, 255, .4); }
+  /* what the screen shows: a vertical switch at the bottom left */
+  #viewbar { position: fixed; z-index: 6; left: max(14px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: .25rem; padding: .3rem; border-radius: 1.4rem; }
+  #viewbar button { width: 3.4rem; padding: .55rem 0 .4rem; border: 0; background: transparent; color: #aab6ca; border-radius: 1.1rem; display: flex; flex-direction: column; align-items: center; gap: .15rem; font-size: .62rem; letter-spacing: .03em; }
+  #viewbar button i { font-size: 1.35rem; line-height: 1; }
+  #viewbar button.active { background: rgba(255, 255, 255, .92); color: #10141c; }
+  #viewbar button.soon { opacity: .45; }
 
-  #fsd-status { position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); bottom: calc(max(22px, env(safe-area-inset-bottom)) + 84px); max-width: calc(100% - 28px); font-size: .78rem; color: #c3ccdb; padding: .3rem .7rem; border-radius: 99px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #fsd-status { position: fixed; z-index: 5; left: 6rem; right: 6rem; width: fit-content; margin: 0 auto; bottom: max(26px, env(safe-area-inset-bottom)); text-align: center; font-size: .78rem; color: #c3ccdb; padding: .3rem .7rem; border-radius: 99px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #fsd-status:empty { display: none; }
   #fsd-status.bad { color: #ffb4b4; border-color: rgba(255, 90, 90, .5); }
-  #legend { position: fixed; z-index: 5; right: max(16px, env(safe-area-inset-right)); bottom: max(22px, env(safe-area-inset-bottom)); width: 8.5rem; font-size: .7rem; color: #c3ccdb; }
+  #legend { position: fixed; z-index: 5; right: max(16px, env(safe-area-inset-right)); bottom: calc(max(26px, env(safe-area-inset-bottom)) + 44px); width: 8.5rem; font-size: .7rem; color: #c3ccdb; }
   #legend .bar { height: .45rem; border-radius: 9px; background: linear-gradient(90deg, #dc281e, #f0c828, #3cbe50, #28bedc, #323cbe); margin-bottom: .2rem; }
   #build { position: fixed; z-index: 4; right: 6px; top: 62px; font: 10px ui-monospace, monospace; color: rgba(255, 255, 255, .35); pointer-events: none; display: none; }
 
@@ -67,7 +75,6 @@
   #settings .seg .btn { padding: .6rem .5rem; font-size: .92rem; border-radius: .8rem; }
   #settings .btn-outline-primary { --bs-btn-color: #c3ccdb; --bs-btn-border-color: rgba(255, 255, 255, .22); --bs-btn-hover-bg: rgba(62, 106, 225, .25); --bs-btn-hover-border-color: var(--fsd-accent); --bs-btn-hover-color: #fff; --bs-btn-active-bg: var(--fsd-accent); --bs-btn-active-border-color: var(--fsd-accent); --bs-btn-active-color: #fff; }
   #settings .btn-primary { --bs-btn-bg: var(--fsd-accent); --bs-btn-border-color: var(--fsd-accent); }
-  #settings .note { font-size: .8rem; color: #8896ad; margin-top: .4rem; }
   #settings pre { white-space: pre-wrap; word-break: break-word; font-size: .74rem; background: rgba(0, 0, 0, .35); border: 1px solid var(--fsd-line); border-radius: .7rem; padding: .7rem; min-height: 3rem; color: #c3ccdb; }
   #settings .form-control, #settings .form-switch .form-check-input { background-color: rgba(255, 255, 255, .06); }
   #settings .form-switch .form-check-input:checked { background-color: var(--fsd-accent); border-color: var(--fsd-accent); }
@@ -88,19 +95,24 @@
   <canvas id="fsd-view"></canvas>
   <div id="hint">
     <i class="bi bi-camera-video"></i>
-    <div class="big">Tap <i class="bi bi-record-circle" style="font-size:1em;color:inherit"></i> to start the camera</div>
-    <div>or open <i class="bi bi-list" style="font-size:1em;color:inherit"></i> to pick a video file, a model or a view</div>
+    <div class="big">Tap <b>Camera off</b> at the top left to start</div>
+    <div>or open <i class="bi bi-list" style="font-size:1em;color:inherit"></i> to pick a video file</div>
   </div>
 </div>
 
 <div id="speed">
   <div class="num" id="spd-num">–</div>
   <div class="unit" id="spd-unit">KM/H</div>
-  <div class="sub"><span class="dot"></span><span id="spd-sub">camera off</span></div>
+  <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
 </div>
 
 <button id="menu-btn" class="round glass" aria-label="Menu"><i class="bi bi-list"></i></button>
-<button id="pc-live" class="round glass" aria-label="Start or stop the camera"><i id="pc-live-icon" class="bi bi-camera-video-fill"></i></button>
+<div id="viewbar" class="glass" role="group" aria-label="What the screen shows">
+  <button data-group="view" data-value="camera" title="Input: the camera or the picked video"><i class="bi bi-camera-video"></i>Input</button>
+  <button data-group="view" data-value="depth" title="Depth"><i class="bi bi-rulers"></i>Depth</button>
+  <button data-group="view" data-value="seg" title="Segmentation"><i class="bi bi-palette"></i>Segm.</button>
+  <button data-group="view" data-value="render" class="soon" title="Render (plan step 5, not built yet)"><i class="bi bi-box"></i>Render</button>
+</div>
 <div id="fsd-status" class="glass"></div>
 <div id="legend" class="d-none"><div class="bar"></div><div class="d-flex justify-content-between"><span>near</span><span>far</span></div></div>
 <div id="build"></div>
@@ -122,31 +134,21 @@
       </div>
       <div class="d-flex flex-grow-1" style="min-height:0">
         <nav class="menu nav flex-column" id="menu">
-          <button class="nav-link fsd-nav active" data-pane="view" title="View"><i class="bi bi-layers"></i><span class="lbl">View</span></button>
+          <button class="nav-link fsd-nav active" data-pane="view" title="Display"><i class="bi bi-layers"></i><span class="lbl">Display</span></button>
           <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
           <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
-          <button class="nav-link fsd-nav" data-pane="tools" title="Tools"><i class="bi bi-tools"></i><span class="lbl">Tools</span></button>
           <button class="nav-link fsd-nav" data-pane="diag" title="Diagnostics"><i class="bi bi-activity"></i><span class="lbl">Diagnostics</span></button>
           <button class="nav-link fsd-nav" data-pane="about" title="About"><i class="bi bi-info-circle"></i><span class="lbl">About</span></button>
         </nav>
         <div class="panes">
 
           <section class="pane active" id="pane-view">
-            <h2>What the screen shows</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="view" data-value="camera"><i class="bi bi-camera-video d-block fs-5"></i>Camera</button>
-              <button class="btn btn-outline-primary" data-group="view" data-value="seg"><i class="bi bi-palette d-block fs-5"></i>Segmentation</button>
-              <button class="btn btn-outline-primary" data-group="view" data-value="depth"><i class="bi bi-rulers d-block fs-5"></i>Depth</button>
-              <button class="btn btn-outline-primary" data-group="view" data-value="render" disabled title="The top-down renderer is plan step 5"><i class="bi bi-box d-block fs-5"></i>Render</button>
-            </div>
-            <div class="note">Camera: the live picture or the picked video. Segmentation and Depth run their network on every frame. Render (the top-down view) is plan step 5 and does not exist yet.</div>
             <h2>Speed</h2>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-speed" checked><label class="form-check-label" for="sw-speed">Show speed (GPS)</label></div>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>
               <button class="btn btn-outline-primary" data-group="units" data-value="mph">mph</button>
             </div>
-            <div class="note">The GPS asks for permission when the camera starts. It reports a fix about every 1 to 8 seconds on this kind of phone, so the number lags.</div>
           </section>
 
           <section class="pane" id="pane-model">
@@ -155,19 +157,16 @@
               <button class="btn btn-outline-primary" data-group="backend" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
               <button class="btn btn-outline-primary" data-group="backend" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
             </div>
-            <div class="note" id="gpu-note">The same Rust code runs on both.</div>
             <h2>Depth network</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">Phone · 196 px</button>
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">Standard · 266 px</button>
             </div>
-            <div class="note">Standard orders depth better but takes about 2.6 times as long and is a separate 57 MB download. Measured on a phone: not yet.</div>
             <h2>Segmentation network</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="segsize" data-value="0">Phone · 192×384</button>
               <button class="btn btn-outline-primary" data-group="segsize" data-value="1">Standard · 384×768</button>
             </div>
-            <div class="note">Measured on a budget phone (CPU): Phone 2.9 s per frame, Standard 13.5 s. Standard finds people, cars and sidewalks that Phone misses.</div>
             <h2>While the camera runs</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="livenets" data-value="view">Only what the view needs</button>
@@ -175,32 +174,28 @@
             </div>
             <h2>Preload</h2>
             <button id="pc-load" class="btn btn-primary w-100"><i class="bi bi-download me-2"></i>Load the depth network now</button>
-            <div class="note">Otherwise it loads when it is first needed (57 MB, kept by the browser afterwards).</div>
           </section>
 
           <section class="pane" id="pane-input">
             <h2>Camera</h2>
-            <div class="note mt-0">Use the round button at the bottom of the screen. The back camera is used.</div>
             <h2>A picture or a video from this phone</h2>
             <input class="form-control mb-2" type="file" id="pc-file" accept="image/*,video/*">
             <div class="d-flex gap-2">
               <button id="pc-run" class="btn btn-outline-primary flex-fill"><i class="bi bi-rulers me-1"></i>Depth on this file</button>
               <button id="pc-seg" class="btn btn-outline-primary flex-fill"><i class="bi bi-palette me-1"></i>Segmentation on this file</button>
             </div>
-            <div class="note">Runs once on the middle frame, times four (depth) or three (segmentation) so warm-up and steady speed show in Diagnostics. Black bars baked into a file are cut off.</div>
           </section>
 
-          <section class="pane" id="pane-tools">
-            <h2>Other pages</h2>
-            <a class="tool" href="./"><i class="bi bi-record-circle"></i><span>Recorder<small>video, motion sensors and GPS on one clock</small></span></a>
-            <a class="tool" href="replay.html"><i class="bi bi-arrow-repeat"></i><span>Replay<small>rotation from a recorded video</small></span></a>
-          </section>
 
           <section class="pane" id="pane-diag">
             <h2>Latest message</h2>
             <pre id="pc-out">Loading…</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="pc-out"><i class="bi bi-clipboard me-1"></i>Copy</button>
             <h2>Segmentation</h2>
             <pre id="pc-segout">Nothing run yet.</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="pc-segout"><i class="bi bi-clipboard me-1"></i>Copy</button>
+            <h2>Statistics</h2>
+            <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy statistics</button>
           </section>
 
           <section class="pane" id="pane-about">
@@ -212,8 +207,10 @@
             </dl>
             <h2>Statistics</h2>
             <dl class="about" id="stats"></dl>
-            <button id="stats-reset" class="btn btn-outline-primary btn-sm mt-3"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset statistics</button>
-            <div class="note">Run times are the network alone (the first run includes warm-up); "whole frame" adds camera grab, drawing and waiting.</div>
+            <div class="d-flex gap-2 mt-3">
+              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
+              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
+            </div>
             <h2>The project</h2>
             <dl class="about">
               <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>

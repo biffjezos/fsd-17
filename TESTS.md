@@ -51,8 +51,8 @@ Why: video is held in memory until Stop. I need to know if a 5 minute recording 
 2. Check that both save links appear and the video plays.
 Send: whether it worked, the "video X MB" figure shown just before Stop, and the report.
 
-> **Interface changed on 10 Dec 2026 (build newer than 14ba0e7).** The Perception page is now one full-screen picture. Everything named in T6 to T9 is in the menu (the three-line button, top right): **Model** has Compute (CPU / WebGPU), Depth size, Segmentation size and "Load the depth network now"; **Input** has the file picker and "Depth on this file" / "Segmentation on this file"; **View** chooses camera / segmentation / depth; the round button at the bottom is the camera. Timings appear in the pill above the round button and in full under **Diagnostics**.
-> "Live: depth / segmentation / both" is now: View = Depth or Segmentation (runs only that network), or Model > While the camera runs > "Depth and segmentation".
+> **Interface changed on 10 Dec 2026 (build newer than 14ba0e7).** The Perception page is now one full-screen picture. Everything named in T6 to T9 is in the menu (the three-line button, top right): **Model** has Compute (CPU / WebGPU), Depth size, Segmentation size and "Load the depth network now"; **Input** has the file picker and "Depth on this file" / "Segmentation on this file". What is shown (Input / Depth / Segmentation) is the vertical switch at the bottom left. The camera is the "Camera off" / "Live" label under the speed (tap to turn on and off). Timings appear in the line at the bottom and in full under **Diagnostics** (with Copy buttons) and **About** (statistics).
+> "Live: depth / segmentation / both" is now: switch = Depth or Segmentation (runs only that network), or Model > While the camera runs > "Depth and segmentation".
 
 ## [ ] T6 · Depth network on your phone (any time, indoors is fine, 5 minutes)
 When: any time; Wi-Fi recommended (the network is a 57 MB download).

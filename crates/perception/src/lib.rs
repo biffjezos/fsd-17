@@ -189,6 +189,10 @@ fn choose(group: &str, value: &str) {
         );
         return;
     }
+    if group == "view" && value == "render" {
+        status("Render is plan step 5 and is not built yet", false);
+        return;
+    }
     match group {
         "view" => VIEW.with(|v| {
             v.set(match value {
@@ -226,6 +230,44 @@ fn choose(group: &str, value: &str) {
     sync_groups();
     show_view();
     show_speed();
+}
+
+/// Copies the text of a diagnostics box (or the statistics) to the clipboard, with the build id on top.
+fn copy_text(id: &str, btn: &web_sys::Element) {
+    let body = if id == "stats" {
+        stats::text()
+    } else {
+        el::<web_sys::HtmlElement>(id)
+            .text_content()
+            .unwrap_or_default()
+    };
+    let text = format!(
+        "FSD 17 build {} · {}\n{body}",
+        option_env!("FSD_COMMIT").unwrap_or("unstamped"),
+        backend_name()
+    );
+    let clip = get(&win().navigator().into(), "clipboard");
+    let promise =
+        call(&clip, "writeText", &[text.into()]).and_then(|p| p.dyn_into::<js_sys::Promise>());
+    let Ok(promise) = promise else {
+        status(
+            "Copy is not available in this browser (it needs https)",
+            true,
+        );
+        return;
+    };
+    let btn = btn.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        match JsFuture::from(promise).await {
+            Ok(_) => {
+                let old = btn.inner_html();
+                btn.set_inner_html("<i class=\"bi bi-check2 me-1\"></i>Copied");
+                sleep(1500).await;
+                btn.set_inner_html(&old);
+            }
+            Err(e) => status(&format!("Copy failed: {}", err_text(&e)), true),
+        }
+    });
 }
 
 fn show_pane(name: &str) {
@@ -273,11 +315,6 @@ fn close_settings() {
 fn set_live_button(on: bool) {
     set_class("pc-live", "on", on);
     set_class("speed", "live", on);
-    el::<web_sys::HtmlElement>("pc-live-icon").set_class_name(if on {
-        "bi bi-stop-fill"
-    } else {
-        "bi bi-camera-video-fill"
-    });
 }
 
 /// Draws the chosen view into the full-screen canvas, at the size of the camera picture.
@@ -330,9 +367,9 @@ fn show_speed() {
     t(
         "spd-sub",
         &match (live, note.is_empty()) {
-            (false, _) => "camera off".to_string(),
-            (true, true) => "live".to_string(),
-            (true, false) => format!("live · {note}"),
+            (false, _) => "Camera off".to_string(),
+            (true, true) => "Live".to_string(),
+            (true, false) => format!("Live · {note}"),
         },
     );
 }
@@ -413,6 +450,15 @@ pub fn main() {
     el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!("build {build}")));
     on("menu-btn", Box::new(open_settings));
     on("stats-reset", Box::new(stats::reset));
+    each("[data-copy]", |e| {
+        let id = e.get_attribute("data-copy").unwrap_or_default();
+        let btn = e.clone();
+        let c = Closure::<dyn FnMut()>::new(move || copy_text(&id, &btn));
+        if let Ok(h) = e.dyn_into::<web_sys::HtmlElement>() {
+            h.set_onclick(Some(c.as_ref().unchecked_ref()));
+        }
+        c.forget();
+    });
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
@@ -455,10 +501,9 @@ pub fn main() {
     );
     let gpu = !get(&win().navigator().into(), "gpu").is_undefined();
     if !gpu {
-        el::<web_sys::HtmlButtonElement>("btn-gpu").set_disabled(true);
-        el::<web_sys::HtmlElement>("gpu-note").set_text_content(Some(
-            "WebGPU is not available in this browser, so the CPU is used.",
-        ));
+        let b = el::<web_sys::HtmlButtonElement>("btn-gpu");
+        b.set_disabled(true);
+        b.set_title("WebGPU is not available in this browser");
     }
     sync_groups();
     show_speed();

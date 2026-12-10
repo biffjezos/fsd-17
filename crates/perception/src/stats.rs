@@ -233,3 +233,12 @@ pub fn refresh() {
     }
     el::<web_sys::Element>("stats").set_inner_html(&html);
 }
+
+/// The statistics as plain text, for the copy button.
+pub fn text() -> String {
+    rows()
+        .iter()
+        .map(|(k, v)| format!("{k}: {}", v.replace('\n', " | ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

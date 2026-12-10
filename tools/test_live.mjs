@@ -54,7 +54,7 @@ if (process.env.SETTINGS_SHOTS) {
   await page.click('#menu-btn');
   console.log(await page.evaluate(() => { const r = document.querySelector('.fsd-nav').getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); const m = document.getElementById('settings'); return JSON.stringify(r) + ' -> ' + e.tagName + '#' + e.id + ' | modal ' + getComputedStyle(m).display + ' ' + m.className + ' | backdrop ' + getComputedStyle(document.getElementById('backdrop')).display; }));
   await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'settings-open.png') });
-  for (const pane of ['view', 'model', 'input', 'tools', 'diag', 'about']) {
+  for (const pane of ['view', 'model', 'input', 'diag', 'about']) {
     await page.click('.fsd-nav[data-pane=' + pane + ']');
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'settings-' + pane + (process.env.W ? '-' + process.env.W : '') + '.png') });
