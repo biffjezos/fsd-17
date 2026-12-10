@@ -114,6 +114,10 @@ pub fn reset() {
     SEG.with(|s| *s.borrow_mut() = None);
 }
 
+pub fn tier_name() -> &'static str {
+    TIERS[TIER.with(Cell::get)].0
+}
+
 pub fn tier() -> usize {
     TIER.with(Cell::get)
 }
@@ -157,6 +161,13 @@ async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
         raw.len() as f64 / 1e6,
         now() - t0
     ));
+    stats::with(|s| {
+        s.seg_load = format!(
+            "{:.0} ms ({:.0} MB unpacked)",
+            now() - t0,
+            raw.len() as f64 / 1e6
+        )
+    });
     SEG.with(|s| {
         *s.borrow_mut() = Some(SegState {
             gpu: want_gpu,
@@ -227,6 +238,12 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
         .try_to_vec::<f32>()
         .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
     let ms = now() - t0;
+    stats::with(|s| {
+        s.seg.add(ms);
+        if build_ms > 0.0 {
+            s.seg_build_ms = build_ms;
+        }
+    });
     // argmax per pixel at 1/4 of the input
     let (oh, ow) = (ih / 4, iw / 4);
     let n = oh * ow;

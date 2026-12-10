@@ -79,6 +79,7 @@
   dl.about { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; font-size: .9rem; }
   dl.about dt { color: #8896ad; font-weight: 500; }
   dl.about dd { margin: 0; word-break: break-word; }
+  @media (max-width: 575.98px) { dl.about { grid-template-columns: 1fr; gap: 0; } dl.about dt { margin-top: .6rem; font-size: .75rem; } }
 </style>
 </head>
 <body>
@@ -208,6 +209,13 @@
               <dt>Build</dt><dd id="about-build">–</dd>
               <dt>WebGPU</dt><dd id="about-gpu">–</dd>
               <dt>Compute now</dt><dd id="about-backend">–</dd>
+            </dl>
+            <h2>Statistics</h2>
+            <dl class="about" id="stats"></dl>
+            <button id="stats-reset" class="btn btn-outline-primary btn-sm mt-3"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset statistics</button>
+            <div class="note">Run times are the network alone (the first run includes warm-up); "whole frame" adds camera grab, drawing and waiting.</div>
+            <h2>The project</h2>
+            <dl class="about">
               <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>
               <dt>Done</dt><dd>Recorder, Replay, depth and segmentation networks on the CPU or WebGPU, live camera.</dd>
               <dt>Next</dt><dd>Ego-motion, a rolling top-down memory, a learned renderer.</dd>

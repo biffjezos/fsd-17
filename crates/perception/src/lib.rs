@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod seg;
+mod stats;
 
 mod net196 {
     include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_196.rs"));
@@ -239,6 +240,7 @@ fn show_pane(name: &str) {
             .class_list()
             .toggle_with_force("active", e.id() == format!("pane-{name}"));
     });
+    stats::refresh();
 }
 
 fn open_settings() {
@@ -256,6 +258,7 @@ fn open_settings() {
             .set_property("display", "block");
     }
     set_class("settings", "show", true);
+    stats::refresh();
 }
 
 fn close_settings() {
@@ -347,6 +350,14 @@ fn start_gps() {
         let c = get(&pos, "coords");
         let speed = get(&c, "speed").as_f64().filter(|v| v.is_finite());
         let acc = get(&c, "accuracy").as_f64().unwrap_or(f64::NAN);
+        stats::with(|s| {
+            s.gps_fixes += 1;
+            s.gps_acc = acc;
+            if let Some(v) = speed {
+                s.gps_with_speed += 1;
+                s.top_speed = s.top_speed.max(v);
+            }
+        });
         SPEED.with(|s| s.set(speed.map(|v| (v, now()))));
         GPS_NOTE.with(|n| {
             *n.borrow_mut() = match speed {
@@ -401,6 +412,7 @@ pub fn main() {
     let build = option_env!("FSD_COMMIT").unwrap_or("unstamped");
     el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!("build {build}")));
     on("menu-btn", Box::new(open_settings));
+    on("stats-reset", Box::new(stats::reset));
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
@@ -530,6 +542,15 @@ async fn load() -> Result<(), JsValue> {
             tier,
             backend: backend_name(),
         })
+    });
+    stats::with(|s| {
+        s.depth_load = format!(
+            "{:.0} ms ({:.0} download, {:.0} unpack, {:.0} build)",
+            t4 - t0,
+            t2 - t1,
+            t3 - t2,
+            t4 - t3
+        )
     });
     out(&format!(
         "Network loaded on {}.\nbackend start {:.0} ms, download {:.0} ms, unpack {:.0} ms, build {:.0} ms\nNow pick an image or a video and press Run.",
@@ -746,7 +767,9 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     let depth = data
         .try_to_vec::<f32>()
         .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-    Ok((depth, now() - t0))
+    let ms = now() - t0;
+    stats::with(|s| s.depth.add(ms));
+    Ok((depth, ms))
 }
 
 /// Draws the depth map and returns nearest, median, 98th percentile and farthest (metres).
@@ -893,6 +916,7 @@ async fn live() -> Result<(), JsValue> {
     let stream = start_camera().await?;
     start_gps();
     LIVE.with(|l| l.set(true));
+    stats::with(|s| s.live_since = Some(now()));
     set_live_button(true);
     show_speed();
     let backend = backend_name();
@@ -939,6 +963,11 @@ async fn live() -> Result<(), JsValue> {
             let ft = now() - t_frame;
             ema_f = if frames == 0 { ft } else { ema_f * 0.8 + ft * 0.2 };
             frames += 1;
+            stats::with(|s| {
+                s.frame.add(ft);
+                s.camera = format!("{w}×{h}");
+            });
+            stats::refresh();
             if compact.is_empty() {
                 compact.push("camera only".into());
             }
@@ -962,6 +991,11 @@ async fn live() -> Result<(), JsValue> {
     stop_camera(&stream);
     stop_gps();
     LIVE.with(|l| l.set(false));
+    stats::with(|s| {
+        if let Some(t) = s.live_since.take() {
+            s.live_total_ms += now() - t;
+        }
+    });
     set_live_button(false);
     show_speed();
     if result.is_ok() {
