@@ -261,6 +261,11 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let mut steps = 0usize;
     // FAR=1: every depth pixel 300 m, i.e. a rotation-only reading of the flow (diagnostic)
     let far = std::env::var("FAR").is_ok();
+    // STALE=<n>: the "stale" variants refresh the depth only every n-th picture (default 12)
+    let stale_n: usize = std::env::var("STALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12);
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
     /// frame, (yaw, pitch), position, roll
@@ -272,7 +277,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         let g = Gray::from_luma(m.w, m.h, &gray[i * fsz..(i + 1) * fsz]);
         let j = i / stride;
         let depth_i =
-            if matches!(var, Variant::Stale12 | Variant::NetStale12) && !j.is_multiple_of(12) {
+            if matches!(var, Variant::Stale12 | Variant::NetStale12) && !j.is_multiple_of(stale_n) {
                 None
             } else {
                 let z: Vec<f32> = depth[i * dsz..(i + 1) * dsz]
