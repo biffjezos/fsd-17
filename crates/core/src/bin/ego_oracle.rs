@@ -200,6 +200,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let mut steps = 0usize;
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
+    let mut series: Vec<(usize, (f64, f64), [f64; 3])> = vec![];
     let mut rtrue_all: Vec<M3> = vec![rot(poses[0].yaw, poses[0].pitch, poses[0].roll)];
     let mut rest_all: Vec<M3> = vec![r_est];
     for i in (0..m.n).step_by(stride) {
@@ -270,6 +271,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 ests.push(([0.0; 3], r_est));
             }
         }
+        series.push((i, aim(&r_est), p_est));
         rtrue_all.push(rb);
         rest_all.push(r_est);
         disp_est = [
@@ -277,6 +279,25 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
             p_est[1] - poses[0].pos[1],
             p_est[2] - poses[0].pos[2],
         ];
+    }
+    if let Ok(prefix) = std::env::var("SERIES") {
+        let mut out = String::from("frame t_s yaw_deg pitch_deg x y z\n");
+        for (i, (y, p), pos) in &series {
+            out += &format!(
+                "{} {:.3} {:.3} {:.3} {:.4} {:.4} {:.4}\n",
+                i,
+                *i as f64 / m.fps,
+                y,
+                p,
+                pos[0],
+                pos[1],
+                pos[2]
+            );
+        }
+        let _ = fs::write(
+            format!("{prefix}.{name}.{}.txt", var.name().replace(' ', "_")),
+            out,
+        );
     }
     let win = ((2.0 * m.fps) as usize / stride).max(1);
     let (mut s2, mut c2) = (0.0, 0usize);
