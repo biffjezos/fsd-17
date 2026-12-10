@@ -12,7 +12,7 @@
 // small dense linear algebra and pose maths written with index loops on purpose
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
-use crate::vo::{corners, track, Gray, Pyr};
+use crate::vo::{corners, track_from, Gray, Pyr};
 
 /// Metric z-depth (metres along the optical axis) over the whole picture, `w` x `h` samples, row 0 = top. 0 or not finite = unknown.
 #[derive(Debug, Clone)]
@@ -289,10 +289,22 @@ pub fn solve_with(obs: &[Obs], f_px: f64, rel_err: f64) -> Option<Step> {
 
 /// `solve_with` and an optional expected length of the translation (in the units of the depth), e.g. from a GPS speed.
 pub fn solve_prior(obs: &[Obs], f_px: f64, rel_err: f64, prior: Option<f64>) -> Option<Step> {
+    solve_start(obs, f_px, rel_err, prior, None)
+}
+
+/// `solve_prior` that starts the iteration at `start` (the motion of the step before, or a hint) instead of "no motion".
+pub fn solve_start(
+    obs: &[Obs],
+    f_px: f64,
+    rel_err: f64,
+    prior: Option<f64>,
+    start: Option<(M3, V3)>,
+) -> Option<Step> {
+    let (r0, t0) = start.unwrap_or((I3, [0.0; 3]));
     if obs.len() < 12 {
         return None;
     }
-    let (rot, t) = gauss_newton(obs, I3, [0.0; 3], f_px, 1.0, 12, rel_err, prior)?;
+    let (rot, t) = gauss_newton(obs, r0, t0, f_px, 1.0, 12, rel_err, prior)?;
     // keep the points within 2.5 px (or 3 times the median error when that is larger) and fit again
     let mut errs: Vec<f64> = obs
         .iter()
@@ -341,6 +353,12 @@ pub struct Estimator {
     /// Stillness gate: when the median movement of the tracked points between two pictures is below this many pixels the camera is
     /// reported as not moving (rotation = identity, translation = 0). 0 = off. Without it the tracker's noise adds up (see CLAUDE.md, table clip).
     pub still_px: f64,
+    /// Motion prediction: start the point search and the fit at the motion of the step before (constant velocity). Needed when the
+    /// picture moves by more than a few pixels per step (fast ride, low frame rate).
+    pub predict: bool,
+    /// Start of the next fit, set by the caller for a diagnostic (consumed by the next `push`); overrides `predict` once.
+    pub hint: Option<(M3, V3)>,
+    last: Option<(M3, V3)>,
 }
 
 impl Estimator {
@@ -352,6 +370,9 @@ impl Estimator {
             speed: None,
             scale_k: 1.0,
             still_px: 0.0,
+            predict: false,
+            hint: None,
+            last: None,
         }
     }
 
@@ -364,7 +385,42 @@ impl Estimator {
             let b = prev.base();
             let f = (b.w as f64 / 2.0) / (self.hfov_deg as f64 / 2.0).to_radians().tan();
             let pts = corners(b, 20, 32, 0, b.h);
-            let moved = track(prev, &pyr, &pts);
+            let (cx, cy) = (b.w as f64 / 2.0, b.h as f64 / 2.0);
+            let zs: Vec<f64> = pts
+                .iter()
+                .map(|p| {
+                    d.at((p.0 + 0.5) / b.w as f32, (p.1 + 0.5) / b.h as f32)
+                        .map_or(FAR, |z| z as f64)
+                })
+                .collect();
+            let start = self
+                .hint
+                .take()
+                .or(if self.predict { self.last } else { None });
+            // where the motion of the step before would have taken every point
+            let init: Vec<(f32, f32)> = match start {
+                Some((r, t)) => pts
+                    .iter()
+                    .zip(&zs)
+                    .map(|(p, &z)| {
+                        let (x, y) = ((p.0 as f64 + 0.5 - cx) / f, -(p.1 as f64 + 0.5 - cy) / f);
+                        let xp = apply(&r, &[x * z, y * z, z]);
+                        let xp = [xp[0] + t[0], xp[1] + t[1], xp[2] + t[2]];
+                        if xp[2] < 0.1 {
+                            return (0.0, 0.0);
+                        }
+                        let q = (cx + f * xp[0] / xp[2] - 0.5, cy - f * xp[1] / xp[2] - 0.5);
+                        ((q.0 - p.0 as f64) as f32, (q.1 - p.1 as f64) as f32)
+                    })
+                    .collect(),
+                None => vec![],
+            };
+            let init: &[(f32, f32)] = if self.predict || !init.is_empty() {
+                &init
+            } else {
+                &[]
+            };
+            let moved = track_from(prev, &pyr, &pts, init);
             if self.still_px > 0.0 {
                 let mut mv: Vec<f64> = pts
                     .iter()
@@ -389,15 +445,12 @@ impl Estimator {
                     }
                 }
             }
-            let (cx, cy) = (b.w as f64 / 2.0, b.h as f64 / 2.0);
             let obs: Vec<Obs> = pts
                 .iter()
                 .zip(moved)
-                .filter_map(|(p, q)| {
+                .zip(&zs)
+                .filter_map(|((p, q), &z)| {
                     let q = q?;
-                    let z = d
-                        .at((p.0 + 0.5) / b.w as f32, (p.1 + 0.5) / b.h as f32)
-                        .map_or(FAR, |z| z as f64);
                     let (x, y) = ((p.0 as f64 + 0.5 - cx) / f, -(p.1 as f64 + 0.5 - cy) / f);
                     Some(Obs {
                         p: [x * z, y * z, z],
@@ -405,8 +458,8 @@ impl Estimator {
                     })
                 })
                 .collect();
-            match self.speed {
-                None => solve_with(&obs, f, self.rel_err),
+            let out = match self.speed {
+                None => solve_start(&obs, f, self.rel_err, None, start),
                 Some((v, dt)) => {
                     let m = v * dt;
                     if m > 0.01 {
@@ -417,9 +470,11 @@ impl Estimator {
                             self.scale_k = (0.9 * self.scale_k + 0.1 * n / m).clamp(0.1, 20.0);
                         }
                     }
-                    solve_prior(&obs, f, self.rel_err, Some(m * self.scale_k))
+                    solve_start(&obs, f, self.rel_err, Some(m * self.scale_k), start)
                 }
-            }
+            };
+            self.last = out.as_ref().map(|s| (s.rot, s.t));
+            out
         });
         let keep = depth.or_else(|| self.prev.as_ref().and_then(|(_, d)| d.clone()));
         self.prev = Some((pyr, keep));

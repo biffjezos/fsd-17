@@ -149,11 +149,25 @@ pub fn corners(g: &Gray, cols: usize, rows: usize, y0: usize, y1: usize) -> Vec<
 
 /// Pyramidal Lucas-Kanade: where each point of `prev` went in `next` (None when it could not be followed).
 pub fn track(prev: &Pyr, next: &Pyr, pts: &[(f32, f32)]) -> Vec<Option<(f32, f32)>> {
+    track_from(prev, next, pts, &[])
+}
+
+/// `track` where the search of point `i` starts at the displacement `init[i]` (pixels of the full picture): a motion prediction.
+/// An empty or too short `init` means no prediction for the missing points.
+pub fn track_from(
+    prev: &Pyr,
+    next: &Pyr,
+    pts: &[(f32, f32)],
+    init: &[(f32, f32)],
+) -> Vec<Option<(f32, f32)>> {
     let levels = prev.0.len().min(next.0.len());
     const R: isize = 7;
+    let top = (1u32 << (levels - 1)) as f32;
     pts.iter()
-        .map(|&(px, py)| {
-            let mut g = (0f32, 0f32);
+        .enumerate()
+        .map(|(pi, &(px, py))| {
+            let i0 = init.get(pi).copied().unwrap_or((0.0, 0.0));
+            let mut g = (i0.0 / top, i0.1 / top);
             for lv in (0..levels).rev() {
                 let (a, b) = (&prev.0[lv], &next.0[lv]);
                 let s = (1u32 << lv) as f32;

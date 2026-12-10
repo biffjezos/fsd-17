@@ -23,9 +23,15 @@ struct Meta {
 #[derive(Deserialize)]
 struct Pose {
     pos: [f64; 3],
+    #[serde(default)]
     yaw: f64,
+    #[serde(default)]
     pitch: f64,
+    #[serde(default)]
     roll: f64,
+    /// optional camera-to-world rotation (camera axes x right, y up, z forward); replaces yaw / pitch / roll (real datasets with ground-truth poses)
+    #[serde(default)]
+    r: Option<M3>,
 }
 
 type M3 = [[f64; 3]; 3];
@@ -69,6 +75,9 @@ fn rot(yaw: f64, pitch: f64, roll: f64) -> M3 {
         [0.0, 0.0, 1.0],
     ];
     mul(&mul(&ry, &rx), &rz)
+}
+fn pose_rot(p: &Pose) -> M3 {
+    p.r.unwrap_or_else(|| rot(p.yaw, p.pitch, p.roll))
 }
 /// Heading (yaw, right positive) and pitch (up positive) of the optical axis of camera-to-world `r`, degrees.
 fn aim(r: &M3) -> (f64, f64) {
@@ -176,6 +185,8 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         est.rel_err = v;
     }
     // world pose of the estimate, starting at the true first pose
+    // PREDICT=1: motion prediction (constant velocity) for the point search and the fit
+    est.predict = std::env::var("PREDICT").is_ok();
     // STILL=<px>: stillness gate (median movement below this = no motion)
     if let Some(v) = std::env::var("STILL").ok().and_then(|v| v.parse().ok()) {
         est.still_px = v;
@@ -192,7 +203,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         }
         est.speed = Some((path / ((m.n - 1) as f64 / m.fps), stride as f64 / m.fps));
     }
-    let mut r_est = rot(poses[0].yaw, poses[0].pitch, poses[0].roll);
+    let mut r_est = pose_rot(&poses[0]);
     let mut p_est = poses[0].pos;
     let (mut path_true, mut path_est) = (0.0, 0.0);
     let (mut sq, mut cnt) = (0.0, 0usize);
@@ -201,7 +212,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
     let mut series: Vec<(usize, (f64, f64), [f64; 3])> = vec![];
-    let mut rtrue_all: Vec<M3> = vec![rot(poses[0].yaw, poses[0].pitch, poses[0].roll)];
+    let mut rtrue_all: Vec<M3> = vec![pose_rot(&poses[0])];
     let mut rest_all: Vec<M3> = vec![r_est];
     for i in (0..m.n).step_by(stride) {
         let g = Gray::from_luma(m.w, m.h, &gray[i * fsz..(i + 1) * fsz]);
@@ -222,7 +233,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
             continue;
         }
         let (a, b) = (&poses[i - stride], &poses[i]);
-        let (ra, rb) = (rot(a.yaw, a.pitch, a.roll), rot(b.yaw, b.pitch, b.roll));
+        let (ra, rb) = (pose_rot(a), pose_rot(b));
         path_true += norm(&[
             b.pos[0] - a.pos[0],
             b.pos[1] - a.pos[1],
@@ -239,7 +250,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 inl += s.inliers;
                 tracked += s.tracked;
                 px += s.rms_px;
-                if std::env::var("STEPS").is_ok() && i % 40 == 5 {
+                if std::env::var("STEPS").is_ok_and(|v| v == "all" || i % 40 == 5) {
                     let w = [
                         (s.rot[2][1] - s.rot[1][2]) / 2.0,
                         (s.rot[0][2] - s.rot[2][0]) / 2.0,
@@ -299,7 +310,11 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
             out,
         );
     }
-    let win = ((2.0 * m.fps) as usize / stride).max(1);
+    let win_s: f64 = std::env::var("WIN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0);
+    let win = ((win_s * m.fps) as usize / stride).max(1);
     let (mut s2, mut c2) = (0.0, 0usize);
     for i in 0..rtrue_all.len().saturating_sub(win) {
         let rel_t = mul(&tr(&rtrue_all[i]), &rtrue_all[i + win]);
@@ -309,7 +324,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         c2 += 1;
     }
     let last = poses.last()?;
-    let r_true = rot(last.yaw, last.pitch, last.roll);
+    let r_true = pose_rot(last);
     let rot_end = angle_of(&mul(&tr(&r_true), &r_est)).to_degrees();
     let (ey, ep) = aim(&r_est);
     let (ty, tp) = aim(&r_true);
@@ -413,10 +428,7 @@ fn diag(dir: &Path, name: &str) {
         let pts = corners(pa.base(), 20, 32, 0, m.h);
         let moved = track(&pa, &pb, &pts);
         let (pa_, pb_) = (&poses[i - 1], &poses[i]);
-        let (ra, rb) = (
-            rot(pa_.yaw, pa_.pitch, pa_.roll),
-            rot(pb_.yaw, pb_.pitch, pb_.roll),
-        );
+        let (ra, rb) = (pose_rot(pa_), pose_rot(pb_));
         let rel = mul(&tr(&rb), &ra);
         let dp = [
             pa_.pos[0] - pb_.pos[0],
