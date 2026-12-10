@@ -172,6 +172,12 @@ async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Whether the weights for the chosen backend are already loaded.
+pub fn loaded() -> bool {
+    let gpu = crate::WEBGPU.with(std::cell::Cell::get);
+    SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.gpu == gpu))
+}
+
 /// Makes sure the weights are loaded for the chosen backend.
 pub async fn ready() -> Result<(), JsValue> {
     load_weights(crate::WEBGPU.with(std::cell::Cell::get)).await

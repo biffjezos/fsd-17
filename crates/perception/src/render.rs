@@ -40,11 +40,13 @@ pub fn integrations() -> u32 {
     MEM.with(|m| m.borrow().as_ref().map_or(0, |m| m.integrations))
 }
 
-/// Cityscapes classes that move (people, riders, vehicles, bicycles) are never baked into the static memory.
+/// People, riders, motorcycles and bicycles (Cityscapes 11, 12, 17, 18) are not baked into the static memory. Cars, trucks and buses are:
+/// most of them stand parked at the kerb and belong in the picture; one that drives on leaves nothing behind because old votes in a
+/// cell fade (`Grid::vote_half_life`). Tracking moving objects separately (plan step 4) is not built yet.
 fn static_labels(label: &[u8]) -> Vec<u8> {
     label
         .iter()
-        .map(|&c| if (11..=18).contains(&c) { DYNAMIC } else { c })
+        .map(|&c| if matches!(c, 11 | 12 | 17 | 18) { DYNAMIC } else { c })
         .collect()
 }
 
@@ -247,11 +249,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             *i = Some((cv, c));
         }
         let (cv, c) = i.as_ref().ok_or("no canvas")?;
-        let data = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-            wasm_bindgen::Clamped(&rgba),
-            PX as u32,
-            PX as u32,
-        )?;
+        let data = crate::image_data(&rgba, PX as u32, PX as u32)?;
         c.put_image_data(&data, 0.0, 0.0)?;
         // the rider sits in the lower part of the screen so that more of the road ahead shows
         let side = w.max(h);

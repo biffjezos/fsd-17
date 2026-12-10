@@ -1582,7 +1582,7 @@ async fn live() -> Result<(), JsValue> {
                 status("Loading the depth network (57 MB the first time)…", false);
                 load().await?;
             }
-            if use_seg {
+            if use_seg && !seg::loaded() {
                 status("Loading the segmentation network (14 MB the first time)…", false);
                 seg::ready().await?;
             }
@@ -1626,6 +1626,7 @@ async fn live() -> Result<(), JsValue> {
                 let top: Vec<&str> = shares.split(", ").take(3).collect();
                 compact.push(format!("segmentation {:.0} ms · {}", r.ms, top.join(", ")));
             }
+            let (depth_ok, label_ok) = (depth_keep.is_some(), label_keep.is_some());
             if render {
                 if let (Some(pose), Some(depth), Some((label, lw, lh))) =
                     (snap, depth_keep, label_keep)
@@ -1642,6 +1643,13 @@ async fn live() -> Result<(), JsValue> {
                     );
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
+                line += &format!(
+                    "memory {} pictures · pose {} · depth {} · classes {}\n",
+                    render::integrations(),
+                    if snap.is_some() { "yes" } else { "no" },
+                    if depth_ok { "yes" } else { "no" },
+                    if label_ok { "yes" } else { "no" }
+                );
             }
             show_view();
             let ft = now() - t_frame;

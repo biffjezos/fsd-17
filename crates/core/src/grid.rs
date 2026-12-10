@@ -66,6 +66,8 @@ pub struct Grid {
     pub now: f32,
     /// seconds for the confidence of an unseen cell to halve
     pub half_life: f32,
+    /// seconds for old votes in a cell to lose half their weight when the cell is seen again: what passes through (a car driving on) does not stay
+    pub vote_half_life: f32,
     /// points farther than this (z, metres) are not used: the networks are not trusted there
     pub max_range: f32,
     /// pixel step through the depth map
@@ -82,6 +84,7 @@ impl Grid {
             ground_y: -cam_height,
             now: 0.0,
             half_life: 20.0,
+            vote_half_life: 10.0,
             max_range: 25.0,
             stride: 2,
         }
@@ -194,6 +197,11 @@ impl Grid {
                         let c = &mut self.cells[idx];
                         if c.tag != tag {
                             *c = Cell::empty(tag);
+                        } else if t > c.t && c.t != t {
+                            // older votes count less than what is seen now
+                            let k = 0.5f32.powf((t - c.t) / self.vote_half_life.max(0.001));
+                            c.w.iter_mut().for_each(|w| *w *= k);
+                            c.sum *= k;
                         }
                         c.w[q.3 as usize] += q.4;
                         c.sum += q.4;
@@ -267,7 +275,7 @@ impl Grid {
         let (cx, cy) = (px as i32 / 2, px as i32 / 2);
         let a = (px as i32 / 40).max(3);
         for dy in -a..=a {
-            let wdt = (a - dy) / 2;
+            let wdt = (dy + a) / 2;
             for dx in -wdt..=wdt {
                 let (x, y) = (cx + dx, cy + dy);
                 if x >= 0 && y >= 0 && (x as usize) < px && (y as usize) < px {
@@ -382,6 +390,41 @@ mod tests {
             21.0,
         );
         assert!(g.at(0.0, 6.0).is_none() || g.at(0.0, 6.0).unwrap().conf < 0.5);
+    }
+
+    #[test]
+    fn something_that_drove_through_does_not_stay() {
+        let (d, mut lab) = flat_depth(160, 90, 70.0, 1.5);
+        let mut g = Grid::new(128, 0.25, 1.5);
+        // a "car" in the cell for 3 s, then road again: after 30 s of road the cell says road
+        lab.iter_mut().for_each(|l| *l = 13);
+        for k in 0..3 {
+            g.integrate(
+                &d,
+                &lab,
+                (160, 90),
+                70.0,
+                (160.0, 90.0),
+                &I,
+                &[0.0, 0.0, 0.0],
+                k as f32,
+            );
+        }
+        assert_eq!(g.at(0.0, 6.0).unwrap().class, 13);
+        lab.iter_mut().for_each(|l| *l = ROAD);
+        for k in 0..3 {
+            g.integrate(
+                &d,
+                &lab,
+                (160, 90),
+                70.0,
+                (160.0, 90.0),
+                &I,
+                &[0.0, 0.0, 0.0],
+                30.0 + k as f32,
+            );
+        }
+        assert_eq!(g.at(0.0, 6.0).unwrap().class, ROAD);
     }
 
     #[test]

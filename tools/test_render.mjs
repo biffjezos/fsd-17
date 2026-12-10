@@ -28,6 +28,7 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
+if (process.env.SCENE) await page.addInitScript((v) => localStorage.setItem('fsd-scene', v), process.env.SCENE);
 if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
@@ -50,11 +51,12 @@ while ((Date.now() - t0) / 1000 < Number(secs)) {
     const d = g.getImageData(0, 0, cv.width, cv.height).data;
     let lit = 0, tot = 0;
     for (let i = 0; i < d.length; i += 64) { tot++; if (d[i] > 40 || d[i + 1] > 40 || d[i + 2] > 40) lit++; }
-    return { status: document.getElementById('fsd-status-t')?.textContent, lit: Math.round(100 * lit / tot), size: cv.width + 'x' + cv.height };
+    return { status: document.getElementById('fsd-status-t')?.textContent + ' || ' + document.getElementById('pc-out').textContent.replace(/\n/g, ' / '), lit: Math.round(100 * lit / tot), size: cv.width + 'x' + cv.height };
   });
   console.log(Math.round((Date.now() - t0) / 1000) + ' s | status: ' + r.status + ' | non-dark pixels ' + r.lit + ' % of ' + r.size);
 }
 await page.screenshot({ path: path.join(outDir, 'render.png') });
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
+if (process.env.LOGS) console.log(logs.slice(-15).join('\n'));
 console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
 await browser.close(); server.close();
