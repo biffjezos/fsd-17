@@ -748,7 +748,10 @@ mod tests {
         assert_eq!((t.steps, t.missed), (3, 1));
         assert!((t.path - 1.5).abs() < 0.05, "path {}", t.path);
         let (yaw, pitch, roll) = t.yaw_pitch_roll();
-        assert!((yaw.abs() - 3.0 * 0.1_f64.to_degrees()).abs() < 0.01, "yaw {yaw}");
+        assert!(
+            (yaw.abs() - 3.0 * 0.1_f64.to_degrees()).abs() < 0.01,
+            "yaw {yaw}"
+        );
         assert!(pitch.abs() < 1e-6 && roll.abs() < 1e-6);
     }
 
