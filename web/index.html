@@ -195,6 +195,11 @@
               <button class="btn btn-outline-primary" data-group="backend" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
               <button class="btn btn-outline-primary" data-group="backend" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
             </div></div>
+<div class="setting"><h2>CPU threads</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>
+              <button class="btn btn-outline-primary" data-group="threads" data-value="half">Half</button>
+            </div></div>
 <div class="setting"><h2>Depth network</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">Phone · 196 px</button>
@@ -270,9 +275,10 @@
 </div>
 
 <script type="module">
-  // The only script: it loads the Rust/WASM module, which wires up everything above.
-  import init from './pkg-perception/birdseye_perception.js';
-  init();
+  // The only script: it loads the Rust/WASM module, which wires up everything above. The multi-threaded CPU build needs a
+  // cross-origin isolated page (the Rust code gets there through sw.js and a reload) and is not the one with WebGPU.
+  const dir = self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' ? 'pkg-mt' : 'pkg-perception';
+  (await import(`./${dir}/birdseye_perception.js`).catch(() => import('./pkg-perception/birdseye_perception.js'))).default();
 </script>
 </body>
 </html>

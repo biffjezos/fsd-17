@@ -37,7 +37,7 @@ function tile(z, x, y) {
 }
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, geolocation: { latitude: 47.3769, longitude: 8.5417, accuracy: 12 }, permissions: ['geolocation'] });
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block', geolocation: { latitude: 47.3769, longitude: 8.5417, accuracy: 12 }, permissions: ['geolocation'] });
 const page = await ctx.newPage();
 const reqs = [];
 await page.route('https://tile.openstreetmap.org/**', (route) => {

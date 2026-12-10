@@ -18,6 +18,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install the nightly Rust for the multi-threaded build
+        run: |
+          rustup toolchain install nightly-2026-12-09 --profile minimal -c rust-src -t wasm32-unknown-unknown
+          echo "FSD_NIGHTLY=nightly-2026-12-09" >> "$GITHUB_ENV"
       - name: Install binaryen for wasm-opt
         run: |
           curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz | tar xz
@@ -34,6 +38,8 @@ jobs:
           V1=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)
           V2=$(grep -A1 'name = "wasm-bindgen"' crates/perception/Cargo.lock | grep version | cut -d'"' -f2)
           [ "$V1" = "$V2" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V2 (perception)"; exit 1; }
+          V3=$(grep -A1 'name = "wasm-bindgen"' crates/sw/Cargo.lock | grep version | cut -d'"' -f2)
+          [ "$V1" = "$V3" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V3 (service worker)"; exit 1; }
           ./tools/prepare_models.sh
           ./tools/build_perception.sh
       - name: Assemble static site
@@ -41,7 +47,7 @@ jobs:
           mkdir -p _site/web
           cp index.html .nojekyll _site/
           cp web/*.html _site/web/
-          cp -r web/pkg web/pkg-perception web/vendor _site/web/
+          cp -r web/pkg web/pkg-perception web/pkg-mt web/pkg-sw web/vendor _site/web/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

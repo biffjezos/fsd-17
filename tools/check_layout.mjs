@@ -60,6 +60,7 @@ for (const [W, H] of sizes) {
   const logs = [];
   page.on('pageerror', (e) => logs.push(e.message));
   await page.goto('http://localhost:' + server.address().port + '/');
+  await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {}); // the page reloads once when the service worker takes over
   await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
   const tag = W + 'x' + H;
   console.log('== ' + tag);

@@ -139,14 +139,7 @@ async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
     }
     let t0 = now();
     segout(&format!("Starting the {} backend…", backend_name()));
-    let device: Device = if want_gpu {
-        Device::wgpu_options()
-            .init_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?
-    } else {
-        Device::flex()
-    };
+    let device: Device = crate::make_device(want_gpu).await?;
     segout("Downloading the segmentation network (about 14 MB)…");
     let gz = fetch_bytes(WEIGHTS).await?;
     let mut raw = Vec::with_capacity(gz.len() * 2);
@@ -362,11 +355,7 @@ pub fn draw_overlay(
     small.set_height(h as u32);
     let sctx: CanvasRenderingContext2d =
         small.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
-    let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        wasm_bindgen::Clamped(rgba),
-        w as u32,
-        h as u32,
-    )?;
+    let img = crate::image_data(&*rgba, w as u32, h as u32)?;
     sctx.put_image_data(&img, 0.0, 0.0)?;
     ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&small, 0.0, 0.0, dw as f64, dh as f64)?;
     // the labels, drawn small and stretched with smoothing (edges blend; the label values themselves are not changed)
@@ -382,11 +371,7 @@ pub fn draw_overlay(
         px[i * 4..i * 4 + 3].copy_from_slice(&COLOURS[*l as usize]);
         px[i * 4 + 3] = 255;
     }
-    let limg = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        wasm_bindgen::Clamped(&px),
-        ow as u32,
-        oh as u32,
-    )?;
+    let limg = crate::image_data(&px, ow as u32, oh as u32)?;
     lctx.put_image_data(&limg, 0.0, 0.0)?;
     ctx.set_global_alpha(0.55);
     ctx.set_image_smoothing_enabled(true);

@@ -31,6 +31,7 @@ page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 const base = process.env.BASE || 'http://localhost:' + server.address().port + '/';  // BASE=https://biffjezos.github.io/fsd-17/web/ tests the deployed site
 await page.goto(base);
+await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {}); // the page reloads once when the service worker takes over
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 // the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
 const tap = (sel) => page.dispatchEvent(sel, 'click');

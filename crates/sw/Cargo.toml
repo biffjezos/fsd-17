@@ -1,0 +1,24 @@
+[package]
+name = "fsd-sw"
+description = "Service worker logic for FSD 17: adds the cross-origin isolation headers that GitHub Pages cannot send"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Request", "Response", "ResponseInit", "Headers", "ServiceWorkerGlobalScope", "ReadableStream"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# standalone: the root CI does not build it, the Pages workflow does
+[workspace]

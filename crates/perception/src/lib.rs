@@ -167,6 +167,7 @@ fn group_value(g: &str) -> String {
         .into(),
         "units" => if MPH.with(Cell::get) { "mph" } else { "kmh" }.into(),
         "backend" => if WEBGPU.with(Cell::get) { "gpu" } else { "cpu" }.into(),
+        "threads" => if half_threads() { "half" } else { "all" }.into(),
         "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
         "segsize" => seg::tier().to_string(),
         "livenets" => if LIVE_BOTH.with(Cell::get) {
@@ -311,7 +312,22 @@ fn choose(group: &str, value: &str) {
         "source" => SOURCE.with(|x| x.set(u8::from(value == "file"))),
         "units" => MPH.with(|m| m.set(value == "mph")),
         "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
+        "threads" => {
+            if let Some(st) = storage() {
+                let _ = st.set_item(THREADS_KEY, value);
+            }
+            // the thread pool is created once per page load
+            if LIVE.with(Cell::get) {
+                status("Stop the camera first: changing the threads reloads the page", true);
+            } else if threads() > 1 || cfg!(feature = "threads") {
+                let _ = win().location().reload();
+            }
+            return;
+        }
         "backend" => {
+            if switch_build(value == "gpu") {
+                return;
+            }
             WEBGPU.with(|c| c.set(value == "gpu"));
             // networks loaded for the other backend are dropped
             LOADED.with(|l| *l.borrow_mut() = None);
@@ -567,8 +583,119 @@ fn stop_gps() {
     GPS_NOTE.with(|n| n.borrow_mut().clear());
 }
 
+thread_local! { static THREADS: Cell<usize> = const { Cell::new(1) }; }
+
+const COMPUTE_KEY: &str = "fsd-compute";
+const THREADS_KEY: &str = "fsd-threads";
+
+fn half_threads() -> bool {
+    storage().and_then(|s| s.get_item(THREADS_KEY).ok().flatten()).as_deref() == Some("half")
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    win().local_storage().ok().flatten()
+}
+
+fn is_isolated() -> bool {
+    js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// The page loads one of two builds (the one-line loader in index.html looks at the same key): the multi-threaded CPU build,
+/// or the build with WebGPU (wgpu cannot be combined with shared-memory threads). Picking the compute that the running build
+/// does not have stores the choice and reloads the page. Returns true when it reloaded.
+fn switch_build(want_gpu: bool) -> bool {
+    let need = if want_gpu {
+        !cfg!(feature = "gpu")
+    } else {
+        cfg!(feature = "gpu") && is_isolated()
+    };
+    if !need {
+        return false;
+    }
+    if LIVE.with(Cell::get) {
+        status("Stop the camera first: changing the compute reloads the page", true);
+        return true;
+    }
+    if let Some(st) = storage() {
+        let _ = if want_gpu {
+            st.set_item(COMPUTE_KEY, "gpu")
+        } else {
+            st.remove_item(COMPUTE_KEY)
+        };
+    }
+    let _ = win().location().reload();
+    true
+}
+
+/// A page that is not cross-origin isolated cannot use threads. The service worker (sw.js, written in Rust, crates/sw) adds the two
+/// headers that GitHub Pages cannot send; registered once, the page reloads and the loader then picks the threaded build.
+#[cfg(feature = "gpu")]
+async fn start_isolation() {
+    if is_isolated() {
+        return;
+    }
+    let nav: JsValue = win().navigator().into();
+    let sw = get(&nav, "serviceWorker");
+    if sw.is_undefined() || sw.is_null() {
+        return;
+    }
+    let session = win().session_storage().ok().flatten();
+    let done = session.as_ref().and_then(|s| s.get_item("fsd-coi-tried").ok().flatten()).is_some();
+    if done {
+        return; // already reloaded once without effect: stay single threaded, no loop
+    }
+    let Ok(p) = call(&sw, "register", &["sw.js".into()]) else { return };
+    if JsFuture::from(js_sys::Promise::from(p)).await.is_err() {
+        return;
+    }
+    let Ok(ready) = js_sys::Reflect::get(&sw, &"ready".into()) else { return };
+    if JsFuture::from(js_sys::Promise::from(ready)).await.is_err() {
+        return;
+    }
+    if let Some(st) = session {
+        let _ = st.set_item("fsd-coi-tried", "1");
+    }
+    let _ = win().location().reload();
+}
+
+/// How many CPU threads the compute uses (1 when the page is not cross-origin isolated or the build has no threads).
+pub(crate) fn threads() -> usize {
+    THREADS.with(Cell::get)
+}
+
+#[cfg(feature = "threads")]
+async fn start_threads() {
+    if !is_isolated() {
+        return;
+    }
+    let cores = get(&win().navigator().into(), "hardwareConcurrency")
+        .as_f64()
+        .unwrap_or(2.0) as usize;
+    let n = if half_threads() { cores / 2 } else { cores }.clamp(1, 8);
+    if JsFuture::from(wasm_bindgen_rayon::init_thread_pool(n)).await.is_ok() {
+        THREADS.with(|t| t.set(n));
+        stats::refresh();
+    }
+}
+#[cfg(not(feature = "threads"))]
+async fn start_threads() {}
+
 #[wasm_bindgen(start)]
 pub fn main() {
+    #[cfg(feature = "gpu")]
+    if storage().and_then(|s| s.get_item(COMPUTE_KEY).ok().flatten()).as_deref() == Some("gpu")
+        && !get(&win().navigator().into(), "gpu").is_undefined()
+    {
+        WEBGPU.with(|c| c.set(true));
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        #[cfg(feature = "gpu")]
+        start_isolation().await;
+        start_threads().await;
+    });
     console_error_panic_hook::set_once();
     let on = |id: &str, f: Box<dyn FnMut()>| {
         let c = Closure::<dyn FnMut()>::new(f);
@@ -690,19 +817,34 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
     Ok(js_sys::Uint8Array::new(&b).to_vec())
 }
 
+/// ImageData from pixels. The pixels are copied into a fresh JavaScript array first: a view of the wasm memory is refused
+/// by the browser once that memory is shared (the multi-threaded build).
+pub(crate) fn image_data(px: &[u8], w: u32, h: u32) -> Result<web_sys::ImageData, JsValue> {
+    let a = js_sys::Uint8ClampedArray::new_with_length(px.len() as u32);
+    a.copy_from(px);
+    web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&a, w, h)
+}
+
+/// The compute device: the CPU backend, or WebGPU in a build that has it (the threaded CPU build has not: wgpu types are not Send with atomics).
+pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
+    if gpu {
+        #[cfg(feature = "gpu")]
+        return Device::wgpu_options()
+            .init_async()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")));
+        #[cfg(not(feature = "gpu"))]
+        return Err(JsValue::from_str("this build has no WebGPU (it is the multi-threaded CPU build)"));
+    }
+    Ok(Device::flex())
+}
+
 async fn load() -> Result<(), JsValue> {
     let want_gpu = WEBGPU.with(std::cell::Cell::get);
     let tier = DEPTH_TIER.with(std::cell::Cell::get);
     let t0 = now();
     out(&format!("Starting the {} backend…", backend_name()));
-    let device: Device = if want_gpu {
-        Device::wgpu_options()
-            .init_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?
-    } else {
-        Device::flex()
-    };
+    let device: Device = crate::make_device(want_gpu).await?;
     let t1 = now();
     out("Downloading the network (about 50 MB)…");
     let gz = fetch_bytes(DEPTH_TIERS[tier].2).await?;
@@ -984,11 +1126,7 @@ fn draw_depth(depth: &[f32]) -> Result<(f32, f32, f32, f32), JsValue> {
         px[i * 4 + 2] = c[2];
         px[i * 4 + 3] = 255;
     }
-    let img = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        wasm_bindgen::Clamped(&px),
-        size as u32,
-        size as u32,
-    )?;
+    let img = crate::image_data(&px, size as u32, size as u32)?;
     ctx.put_image_data(&img, 0.0, 0.0)?;
     DEPTH_DRAWN.with(|d| d.set(true));
     Ok((lo, med, p98, hi))

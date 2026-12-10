@@ -21,3 +21,5 @@ web/version.js
 crates/perception/model/
 crates/perception/target/
 web/pkg-perception/
+web/pkg-mt/
+web/pkg-sw/

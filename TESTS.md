@@ -95,3 +95,8 @@ while walking the dot keeps moving and the map follows until you pan it yourself
 
 ## T11: video file as input (10 Dec 2026)
 In the menu, Input: choose a video from the phone (for example a Recorder ride), then tap "Video paused" at the top left. Switch to Depth or Segmentation with the view selector: it should play and be processed live, a second tap pauses. Report the frames per second shown under About and whether the picture lags.
+
+## T12: speed on the phone with SIMD and threads (10 Dec 2026)
+The page now uses SIMD CPU kernels (sandbox: 3.2x faster than before) and, when the browser allows it, several CPU threads (sandbox: another 1.5x). Open the app once, wait for it to reload by itself (the service worker takes over, first visit only), then menu → About → Device must say more than 1 "compute thread(s)".
+Run the camera with Depth, then Segmentation (Model → Segmentation size Phone), and note the ms per frame under About. Then Model → CPU threads → Half, and All, and note the difference. Before this change the phone needed 2.9 s (segmentation Phone) and about 7 s (depth 196, estimated).
+If Device says 1 thread: tell me (the service worker or isolation failed on that phone). If the page shows no map tiles in the Map view while the threaded build runs, tell me too (OSM tile headers).

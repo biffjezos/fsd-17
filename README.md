@@ -22,7 +22,7 @@ The previous photogrammetry app is kept in git under the tag `legacy-v1`.
 the status line is at the bottom and everything else is under the menu button at the top right.
 The view selector shows only the active view; a tap goes to the next one (**Input**, **Depth**, **Segmentation**, **Map**; Render is greyed out until step 5), a long press opens all of them
 (to the right in landscape, upwards in portrait). In the **Map** view (OpenStreetMap, centred on the device) one finger pans, two fingers zoom, and the centre button above the selector (enabled only there) re-centres on the device.
-The menu is a split dialog: **Display** (speed on or off, km/h or mph), **Model** (CPU or WebGPU, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
+The menu is a split dialog: **Display** (speed on or off, km/h or mph), **Model** (CPU or WebGPU, CPU threads, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
 **Input** (source Camera or Video file, a picture or a video from the phone), **Diagnostics** (the raw messages, each with a Copy button) and **About** (build id and statistics: durations, run times, load times, GPS, memory, device).
 There are no URL parameters; every setting is a button. The look uses Bootstrap 5.3 styles and Bootstrap Icons only (copied unchanged into `web/vendor/bootstrap`, no Bootstrap JavaScript).
 The Recorder (`web/recorder.html`) and Replay (`web/replay.html`) are separate pages, not linked from the app.
@@ -60,6 +60,7 @@ pip install onnx numpy && ./tools/prepare_models.sh      # fp32 ONNX copies and 
 node tools/test_perception.mjs picture.png cpu           # depth on a picture; add 1 for the 266 px network
 node tools/test_segmentation.mjs picture.png cpu         # segmentation; add 1 for the Standard size
 node tools/test_live.mjs camera.y4m depth 15             # live camera with a fake camera (depth, seg, both, camera)
+node tools/test_threads.mjs picture.png                 # service worker + multi-threaded CPU build + fallback
 node tools/check_layout.mjs outdir                       # no overflow / scrollbars at 5 screen sizes, selector direction
 node tools/test_map_video.mjs clip.mp4 outdir            # map pan/zoom/centre with fake tiles, video source play/pause
 ```

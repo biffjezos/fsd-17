@@ -247,7 +247,19 @@ fn tile(m: &mut MapState, z: i32, x: i64, y: i64) -> Option<web_sys::HtmlImageEl
         redraw();
     });
     img.set_onload(Some(onload.unchecked_ref()));
-    img.set_src(&format!("{TILE_URL}/{z}/{x}/{y}.png"));
+    let url = format!("{TILE_URL}/{z}/{x}/{y}.png");
+    // CORS mode first: a cross-origin isolated page (the multi-threaded build) may only show cross-origin pictures that arrive in
+    // CORS mode or carry a resource policy. If the tile server refuses that, the second try is the plain request.
+    img.set_cross_origin(Some("anonymous"));
+    let retry_img = img.clone();
+    let retry_url = url.clone();
+    let onerror = Closure::once_into_js(move || {
+        retry_img.set_onerror(None); // one retry only
+        retry_img.set_cross_origin(None);
+        retry_img.set_src(&retry_url);
+    });
+    img.set_onerror(Some(onerror.unchecked_ref()));
+    img.set_src(&url);
     m.tiles.insert((z, x, y), Tile { img, loaded });
     None
 }
