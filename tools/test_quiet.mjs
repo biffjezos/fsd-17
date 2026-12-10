@@ -75,6 +75,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
     await page.click('#fs-btn');
     await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 }).catch(() => {});
     check(!(await page.evaluate(() => !!document.fullscreenElement)), 'second tap leaves full screen');
+    await page.waitForFunction(() => document.getElementById('fs-btn').innerHTML.includes('bi-fullscreen"'), null, { timeout: 3000 }).catch(() => {});
     check(await page.evaluate(() => document.getElementById('fs-btn').innerHTML.includes('bi-fullscreen"')), 'the icon is back to "full screen"');
   }
 
@@ -148,6 +149,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   check((await cmds()).includes('previousVideo'), 'previous sends previousVideo and the title goes back');
   await page.click('#q-stop');
   await page.waitForFunction(() => document.getElementById('q-title').textContent === '', null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__log.some((l) => l.cmd === 'stopVideo'), null, { timeout: 3000 }).catch(() => {});
   check((await cmds()).includes('stopVideo'), 'stop sends stopVideo and clears the title');
   check(await page.evaluate(() => document.getElementById('q-play').innerHTML.includes('bi-play-fill')), 'the play button shows play after stop');
   // the music goes on when another view is chosen

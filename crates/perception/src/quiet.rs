@@ -87,9 +87,10 @@ pub fn show(on: bool) {
     if on {
         tick();
         let c = Closure::<dyn FnMut()>::new(tick);
-        if let Ok(t) = win()
-            .set_interval_with_callback_and_timeout_and_arguments_0(c.as_ref().unchecked_ref(), 1000)
-        {
+        if let Ok(t) = win().set_interval_with_callback_and_timeout_and_arguments_0(
+            c.as_ref().unchecked_ref(),
+            1000,
+        ) {
             TIMER.with(|x| x.set(Some(t)));
         }
         c.forget();
@@ -162,7 +163,10 @@ fn ensure_player() -> bool {
     let on_load = Closure::<dyn FnMut()>::new(|| {
         let f = FRAME.with(|f| f.borrow().clone());
         if let Some(f) = f {
-            post(&f, "{\"event\":\"listening\",\"id\":\"fsd17\",\"channel\":\"widget\"}");
+            post(
+                &f,
+                "{\"event\":\"listening\",\"id\":\"fsd17\",\"channel\":\"widget\"}",
+            );
         }
     });
     frame.set_onload(Some(on_load.as_ref().unchecked_ref()));
@@ -254,7 +258,8 @@ pub fn init() {
     on("q-stop", Box::new(stop));
     on("q-prev", Box::new(|| step("previousVideo")));
     on("q-next", Box::new(|| step("nextVideo")));
-    let msg = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(|e: web_sys::MessageEvent| on_message(&e));
+    let msg =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(|e: web_sys::MessageEvent| on_message(&e));
     let _ = win().add_event_listener_with_callback("message", msg.as_ref().unchecked_ref());
     msg.forget();
     let input: HtmlInputElement = el("q-list");

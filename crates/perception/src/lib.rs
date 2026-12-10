@@ -318,7 +318,10 @@ fn choose(group: &str, value: &str) {
             }
             // the thread pool is created once per page load
             if LIVE.with(Cell::get) {
-                status("Stop the camera first: changing the threads reloads the page", true);
+                status(
+                    "Stop the camera first: changing the threads reloads the page",
+                    true,
+                );
             } else if threads() > 1 || cfg!(feature = "threads") {
                 let _ = win().location().reload();
             }
@@ -497,7 +500,11 @@ fn sync_fullscreen() {
     } else {
         "<i class=\"bi bi-fullscreen\"></i>"
     });
-    let label = if on { "Leave full screen" } else { "Full screen" };
+    let label = if on {
+        "Leave full screen"
+    } else {
+        "Full screen"
+    };
     let _ = btn.set_attribute("aria-label", label);
     btn.set_title(label);
 }
@@ -520,7 +527,10 @@ fn toggle_fullscreen() {
                 });
             }
         }
-        Err(e) => status(&format!("Full screen is not available: {}", err_text(&e)), true),
+        Err(e) => status(
+            &format!("Full screen is not available: {}", err_text(&e)),
+            true,
+        ),
     }
 }
 
@@ -655,7 +665,10 @@ const COMPUTE_KEY: &str = "fsd-compute";
 const THREADS_KEY: &str = "fsd-threads";
 
 fn half_threads() -> bool {
-    storage().and_then(|s| s.get_item(THREADS_KEY).ok().flatten()).as_deref() == Some("half")
+    storage()
+        .and_then(|s| s.get_item(THREADS_KEY).ok().flatten())
+        .as_deref()
+        == Some("half")
 }
 
 fn storage() -> Option<web_sys::Storage> {
@@ -682,7 +695,10 @@ fn switch_build(want_gpu: bool) -> bool {
         return false;
     }
     if LIVE.with(Cell::get) {
-        status("Stop the camera first: changing the compute reloads the page", true);
+        status(
+            "Stop the camera first: changing the compute reloads the page",
+            true,
+        );
         return true;
     }
     if let Some(st) = storage() {
@@ -709,15 +725,22 @@ async fn start_isolation() {
         return;
     }
     let session = win().session_storage().ok().flatten();
-    let done = session.as_ref().and_then(|s| s.get_item("fsd-coi-tried").ok().flatten()).is_some();
+    let done = session
+        .as_ref()
+        .and_then(|s| s.get_item("fsd-coi-tried").ok().flatten())
+        .is_some();
     if done {
         return; // already reloaded once without effect: stay single threaded, no loop
     }
-    let Ok(p) = call(&sw, "register", &["sw.js".into()]) else { return };
+    let Ok(p) = call(&sw, "register", &["sw.js".into()]) else {
+        return;
+    };
     if JsFuture::from(js_sys::Promise::from(p)).await.is_err() {
         return;
     }
-    let Ok(ready) = js_sys::Reflect::get(&sw, &"ready".into()) else { return };
+    let Ok(ready) = js_sys::Reflect::get(&sw, &"ready".into()) else {
+        return;
+    };
     if JsFuture::from(js_sys::Promise::from(ready)).await.is_err() {
         return;
     }
@@ -741,7 +764,10 @@ async fn start_threads() {
         .as_f64()
         .unwrap_or(2.0) as usize;
     let n = if half_threads() { cores / 2 } else { cores }.clamp(1, 8);
-    if JsFuture::from(wasm_bindgen_rayon::init_thread_pool(n)).await.is_ok() {
+    if JsFuture::from(wasm_bindgen_rayon::init_thread_pool(n))
+        .await
+        .is_ok()
+    {
         THREADS.with(|t| t.set(n));
         stats::refresh();
     }
@@ -752,7 +778,10 @@ async fn start_threads() {}
 #[wasm_bindgen(start)]
 pub fn main() {
     #[cfg(feature = "gpu")]
-    if storage().and_then(|s| s.get_item(COMPUTE_KEY).ok().flatten()).as_deref() == Some("gpu")
+    if storage()
+        .and_then(|s| s.get_item(COMPUTE_KEY).ok().flatten())
+        .as_deref()
+        == Some("gpu")
         && !get(&win().navigator().into(), "gpu").is_undefined()
     {
         WEBGPU.with(|c| c.set(true));
@@ -903,7 +932,9 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
             .await
             .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")));
         #[cfg(not(feature = "gpu"))]
-        return Err(JsValue::from_str("this build has no WebGPU (it is the multi-threaded CPU build)"));
+        return Err(JsValue::from_str(
+            "this build has no WebGPU (it is the multi-threaded CPU build)",
+        ));
     }
     Ok(Device::flex())
 }

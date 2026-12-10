@@ -26,7 +26,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const sizes = [[390, 844], [360, 680], [820, 360], [820, 280], [1640, 720]];
-const MAIN = ['#speed', '#menu-btn', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar'];
+const MAIN = ['#speed', '#menu-btn', '#fs-btn', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar'];
 let fails = 0;
 const fail = (m) => { fails++; console.log('  FAIL', m); };
 
@@ -85,7 +85,7 @@ for (const [W, H] of sizes) {
     if (land && !(vbar.w > vbar.h)) fail('landscape: opened selector is not a row ' + vbar.w + 'x' + vbar.h);
     if (!land && !(vbar.h > vbar.w)) fail('portrait: opened selector is not a column ' + vbar.w + 'x' + vbar.h);
     const btn = await page.evaluate(() => [...document.querySelectorAll('#viewbar button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => { const r = b.getBoundingClientRect(); return { x: r.x, y: r.y }; }));
-    if (btn.length !== 5) fail('opened selector shows ' + btn.length + ' items, expected 5');
+    if (btn.length !== 6) fail('opened selector shows ' + btn.length + ' items, expected 6');
     else if (land) { if (!(btn[4].x > btn[0].x + 20)) fail('landscape: items do not grow to the right'); }
     else if (!(btn[4].y < btn[0].y - 20) && !(btn[0].y < btn[4].y)) fail('portrait: items not stacked');
     // portrait: the bar must grow upwards, i.e. its bottom edge stays where the collapsed bar's bottom was

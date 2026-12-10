@@ -115,3 +115,11 @@ The ride clips of 10 Dec (6 walks, 4 trains) are scored in CLAUDE.md. No more wa
 T14 answered (10 Dec 2026, A4 sheet on a table, landscape 1280x720): horizontal field of view of the main camera about 68.8 deg along the long side, so about 42-43 deg along the short side (portrait). The estimator already assumed 43. Method and limits are in CLAUDE.md. No ruler needed any more.
 
 T1 answered (10 Dec 2026, four clips, details in CLAUDE.md): 4 x 90 deg pans measured 346 / 299 / 328 deg (limit 335-385), roll and pitch drift 6-26 deg while gravity says the phone stayed level within 2 deg. IMPORTANT for every recording: switch the phone's screen auto-rotate OFF (lock the orientation) before pressing Record. In one clip Android rotated the camera picture three times mid-recording and made it unusable as an exact test.
+
+## T15: new screen controls on the phone (10 Dec 2026, 5 minutes, indoors is fine)
+Open the app, then check and tell me what you see:
+1. Full screen button (round, left of the menu button): it only exists if Chrome supports full screen. Tap it: do the URL bar and system bars disappear? Does the icon change? Does it come back on the second tap (or the back gesture)?
+2. Tap the view selector until you reach Render: a dark perspective grid with an arrowhead (you). Is it readable, does it fill the screen in portrait and landscape?
+3. Quiet view: only time and date and four buttons. Press Play with no playlist: Settings should open on Quiet. Paste a YouTube playlist link or id, Save, press Play. Does music start? Do Pause, Next, Previous and Stop work? Does the title show? Does it keep playing when you switch to another view, and when the screen turns off?
+4. In Settings, Quiet, switch "Show player" on: a small player box appears (YouTube asks for a visible player of at least 200x200); off again hides it. If music only works with the player shown, tell me.
+Not verifiable in my sandbox: YouTube itself is blocked there, so the player was tested against a stand-in that answers like YouTube's documented messages.
