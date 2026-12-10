@@ -101,7 +101,7 @@ struct SegState {
     gpu: bool,
     device: Device,
     raw: Vec<u8>,
-    nets: HashMap<(usize, bool), Net>,
+    nets: HashMap<(usize, bool), std::sync::Arc<Net>>,
 }
 
 thread_local! {
@@ -203,7 +203,9 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
         let mut s = s.borrow_mut();
         let st = s.as_mut().ok_or("segmentation weights are not loaded")?;
         if let std::collections::hash_map::Entry::Vacant(e) = st.nets.entry((tier, portrait)) {
-            e.insert(Net::build(tier, portrait, &st.raw, &st.device));
+            e.insert(std::sync::Arc::new(Net::build(
+                tier, portrait, &st.raw, &st.device,
+            )));
             Ok::<bool, JsValue>(true)
         } else {
             Ok(false)
@@ -217,19 +219,38 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
         }
     }
     let t0 = now();
-    let tensor = SEG.with(|s| {
-        let s = s.borrow();
-        let st = s.as_ref().expect("loaded");
-        let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &st.device);
-        st.nets[&(tier, portrait)].forward(x)
-    });
-    let data = tensor
-        .into_data_async()
+    #[cfg(feature = "threads")]
+    let logits = {
+        let (net, device) = SEG.with(|s| {
+            let s = s.borrow();
+            let st = s.as_ref().expect("loaded");
+            (st.nets[&(tier, portrait)].clone(), st.device.clone())
+        });
+        crate::off_main(move || {
+            let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &device);
+            net.forward(x)
+                .into_data()
+                .try_to_vec::<f32>()
+                .map_err(|e| format!("{e:?}"))
+        })
         .await
-        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-    let logits = data
-        .try_to_vec::<f32>()
-        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        .map_err(|e| JsValue::from_str(&e))?
+    };
+    #[cfg(not(feature = "threads"))]
+    let logits = {
+        let tensor = SEG.with(|s| {
+            let s = s.borrow();
+            let st = s.as_ref().expect("loaded");
+            let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &st.device);
+            st.nets[&(tier, portrait)].forward(x)
+        });
+        let data = tensor
+            .into_data_async()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        data.try_to_vec::<f32>()
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?
+    };
     let ms = now() - t0;
     stats::with(|s| {
         s.seg.add(ms);

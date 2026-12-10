@@ -76,7 +76,7 @@ const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 struct Loaded {
     device: Device,
-    model: DepthNet,
+    model: std::sync::Arc<DepthNet>,
     tier: usize,
     backend: &'static str,
 }
@@ -1027,7 +1027,7 @@ async fn load() -> Result<(), JsValue> {
     LOADED.with(|l| {
         *l.borrow_mut() = Some(Loaded {
             device,
-            model,
+            model: std::sync::Arc::new(model),
             tier,
             backend: backend_name(),
         })
@@ -1240,25 +1240,67 @@ fn colour(t: f32) -> [u8; 3] {
 async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     let t0 = now();
     let size = depth_size();
-    let tensor = LOADED.with(|l| {
-        let b = l.borrow();
-        let l = b.as_ref().ok_or("Press Load network first.")?;
-        let x = Tensor::<4>::from_data(
-            TensorData::new(input.to_vec(), [1, 3, size, size]),
-            &l.device,
-        );
-        Ok::<_, JsValue>(l.model.forward(x))
-    })?;
-    let data = tensor
-        .into_data_async()
+    #[cfg(feature = "threads")]
+    let depth = {
+        // the forward pass runs on a pool thread: the page keeps drawing and tracking while the network works
+        let (model, device) = LOADED.with(|l| {
+            let b = l.borrow();
+            let l = b.as_ref().ok_or("Press Load network first.")?;
+            Ok::<_, JsValue>((l.model.clone(), l.device.clone()))
+        })?;
+        let input = input.to_vec();
+        off_main(move || {
+            let x = Tensor::<4>::from_data(TensorData::new(input, [1, 3, size, size]), &device);
+            model
+                .forward(x)
+                .into_data()
+                .try_to_vec::<f32>()
+                .map_err(|e| format!("{e:?}"))
+        })
         .await
-        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-    let depth = data
-        .try_to_vec::<f32>()
-        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        .map_err(|e| JsValue::from_str(&e))?
+    };
+    #[cfg(not(feature = "threads"))]
+    let depth = {
+        let tensor = LOADED.with(|l| {
+            let b = l.borrow();
+            let l = b.as_ref().ok_or("Press Load network first.")?;
+            let x = Tensor::<4>::from_data(
+                TensorData::new(input.to_vec(), [1, 3, size, size]),
+                &l.device,
+            );
+            Ok::<_, JsValue>(l.model.forward(x))
+        })?;
+        let data = tensor
+            .into_data_async()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        data.try_to_vec::<f32>()
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?
+    };
     let ms = now() - t0;
     stats::with(|s| s.depth.add(ms));
     Ok((depth, ms))
+}
+
+/// Runs `f` where it does not block the page: on a pool thread in the threaded build (the caller polls for the answer,
+/// the main thread never waits on a lock), inline in the other builds.
+#[cfg(feature = "threads")]
+pub(crate) async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let slot: Arc<(AtomicBool, Mutex<Option<T>>)> = Arc::new((AtomicBool::new(false), Mutex::new(None)));
+    let s2 = slot.clone();
+    rayon::spawn(move || {
+        let v = f();
+        *s2.1.lock().unwrap() = Some(v);
+        s2.0.store(true, Ordering::Release);
+    });
+    while !slot.0.load(Ordering::Acquire) {
+        sleep(3).await;
+    }
+    let v = slot.1.lock().unwrap().take();
+    v.expect("the pool task stored its result")
 }
 
 /// For measurements (tools/dump_net_depth.mjs): the depth network's metres for one RGBA picture, `depth_size()` squared values.

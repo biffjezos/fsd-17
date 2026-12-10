@@ -526,6 +526,7 @@ dependencies = [
  "console_error_panic_hook",
  "flate2",
  "js-sys",
+ "rayon",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-rayon",
