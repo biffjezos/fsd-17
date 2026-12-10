@@ -276,23 +276,24 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     for i in (0..m.n).step_by(stride) {
         let g = Gray::from_luma(m.w, m.h, &gray[i * fsz..(i + 1) * fsz]);
         let j = i / stride;
-        let depth_i =
-            if matches!(var, Variant::Stale12 | Variant::NetStale12) && !j.is_multiple_of(stale_n) {
-                None
-            } else {
-                let z: Vec<f32> = depth[i * dsz..(i + 1) * dsz]
-                    .iter()
-                    .enumerate()
-                    .map(|(k, z)| {
-                        if far {
-                            300.0
-                        } else {
-                            bend(*z, k % dw, k / dw, i, var)
-                        }
-                    })
-                    .collect();
-                Some(Depth { w: dw, h: dh, z })
-            };
+        let depth_i = if matches!(var, Variant::Stale12 | Variant::NetStale12)
+            && !j.is_multiple_of(stale_n)
+        {
+            None
+        } else {
+            let z: Vec<f32> = depth[i * dsz..(i + 1) * dsz]
+                .iter()
+                .enumerate()
+                .map(|(k, z)| {
+                    if far {
+                        300.0
+                    } else {
+                        bend(*z, k % dw, k / dw, i, var)
+                    }
+                })
+                .collect();
+            Some(Depth { w: dw, h: dh, z })
+        };
         let step = est.push(g, depth_i);
         if i == 0 {
             continue;
