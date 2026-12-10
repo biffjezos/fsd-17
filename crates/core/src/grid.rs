@@ -254,8 +254,12 @@ impl Grid {
                 let x = p[0] as f32 + right * c + fwd * s;
                 let z = p[2] as f32 - right * s + fwd * c;
                 let o = (py * px + pxx) * 4;
+                let mut seen = true;
                 let col = match self.at(x, z) {
-                    None => [10, 12, 18],
+                    None => {
+                        seen = false;
+                        [10, 12, 18]
+                    }
                     Some(v) => {
                         let base = class_color(v.class);
                         // things that stand up are lighter, the ground keeps its colour
@@ -268,7 +272,8 @@ impl Grid {
                     }
                 };
                 out[o..o + 3].copy_from_slice(&col);
-                out[o + 3] = 255;
+                // unseen places stay transparent: whatever is behind the picture shows through
+                out[o + 3] = if seen { 255 } else { 0 };
             }
         }
         // the rider: a white arrowhead pointing up

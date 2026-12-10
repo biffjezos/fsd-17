@@ -13,10 +13,8 @@
   /* loading screen: the Quiet view's background with a message and a moving bar, no icons; it covers the page until the Rust side says the page
      is ready and will not reload itself (the first visit reloads once). The animation removes it after 30 s if the module never starts. */
   #splash { position: fixed; inset: 0; z-index: 3000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.3rem; overflow: hidden;
-    background: radial-gradient(90% 75% at 50% 32%, #0f1a2e 0%, #070a11 58%, #030406 100%); color: #aab6ca; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #aab6ca; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     transition: opacity .35s ease; animation: splash-off 0s 30s forwards; }
-  #splash::before { content: ""; position: absolute; width: 70vmax; height: 70vmax; left: 50%; top: 30%; margin: -35vmax 0 0 -35vmax; border-radius: 50%; pointer-events: none;
-    background: radial-gradient(closest-side, rgba(62, 106, 225, .16), transparent); animation: q-drift 38s ease-in-out infinite alternate; }
   #splash .msg { position: relative; font-size: clamp(.95rem, 3.2vmin, 1.3rem); letter-spacing: .22em; text-transform: uppercase; font-weight: 300; }
   #splash .track { position: relative; width: min(46vw, 15rem); height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; }
   #splash .track i { position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 3px; background: var(--fsd-accent); box-shadow: 0 0 14px rgba(62, 106, 225, .7); animation: splash-run 1.3s ease-in-out infinite; }
@@ -26,7 +24,12 @@
   body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
 
   /* the picture: one canvas that fills the screen */
-  #stage { position: fixed; inset: 0; background: radial-gradient(120% 90% at 50% 0%, #121a28 0%, #06080c 70%); }
+  /* the one background of the app: behind the picture, under the Quiet view, the empty Render view and the loading screen */
+  #bg, #splash { background: radial-gradient(90% 75% at 50% 32%, #0f1a2e 0%, #070a11 58%, #030406 100%); }
+  #bg::before, #splash::before { content: ""; position: absolute; width: 70vmax; height: 70vmax; left: 50%; top: 30%; margin: -35vmax 0 0 -35vmax; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(62, 106, 225, .16), transparent); animation: q-drift 38s ease-in-out infinite alternate; }
+  #bg { position: absolute; inset: 0; overflow: hidden; }
+  #stage { position: fixed; inset: 0; background: #06080c; }
   #fsd-view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
   #stage.has-frame #fsd-view { display: block; }
   #fsd-map { position: absolute; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; cursor: grab; }
@@ -38,10 +41,8 @@
 
   /* quiet view: a dark clock with a small media player */
   #quiet { position: absolute; inset: 0; z-index: 3; display: none; flex-direction: column; align-items: center; justify-content: center; gap: clamp(.4rem, 2.4vmin, 1.4rem); text-align: center; padding: 0 1rem; overflow: hidden;
-    background: radial-gradient(90% 75% at 50% 32%, #0f1a2e 0%, #070a11 58%, #030406 100%); }
+    background: none; }
   #stage.quiet-on #quiet { display: flex; }
-  #quiet::before { content: ""; position: absolute; width: 70vmax; height: 70vmax; left: 50%; top: 30%; margin: -35vmax 0 0 -35vmax; border-radius: 50%; pointer-events: none;
-    background: radial-gradient(closest-side, rgba(62, 106, 225, .16), transparent); animation: q-drift 38s ease-in-out infinite alternate; }
   @keyframes q-drift { from { transform: translate(-9vmax, -3vmax) scale(.9); } to { transform: translate(9vmax, 4vmax) scale(1.1); } }
   #q-time { position: relative; font-size: clamp(4rem, 24vmin, 13rem); font-weight: 200; letter-spacing: -.04em; line-height: 1; color: #f2f5fb; font-variant-numeric: tabular-nums; text-shadow: 0 0 60px rgba(62, 106, 225, .35); }
   #q-date { position: relative; font-size: clamp(.8rem, 3vmin, 1.4rem); letter-spacing: .2em; text-transform: uppercase; color: #8896ad; }
@@ -56,6 +57,7 @@
   #yt-box iframe { width: 100%; height: 100%; border: 0; }
   #stage.has-frame #hint { display: none; }
   #stage::before, #stage::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; z-index: 2; }
+  #stage:not(.has-frame):not(.map-on)::before, #stage:not(.has-frame):not(.map-on)::after { display: none; }
   #stage::before { top: 0; height: 40%; background: linear-gradient(rgba(0, 0, 0, .62), transparent); }
   #stage::after { bottom: 0; height: 28%; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
   #hint { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; color: #6e7b91; text-align: center; padding: 0 2rem; }
@@ -160,6 +162,7 @@
 <div id="splash"><div class="msg">Loading…</div><div class="track"><i></i></div></div>
 
 <div id="stage">
+  <div id="bg"></div>
   <canvas id="fsd-view"></canvas>
   <canvas id="fsd-map"></canvas>
   <canvas id="fsd-render"></canvas>

@@ -182,13 +182,8 @@ pub fn redraw() {
     else {
         return;
     };
-    // backdrop
-    let bg = ctx.create_linear_gradient(0.0, 0.0, 0.0, h);
-    let _ = bg.add_color_stop(0.0, "#0a1020");
-    let _ = bg.add_color_stop(0.55, "#070a12");
-    let _ = bg.add_color_stop(1.0, "#04060a");
-    ctx.set_fill_style_canvas_gradient(&bg);
-    ctx.fill_rect(0.0, 0.0, w, h);
+    // the app's background shows through (see #bg in index.html)
+    ctx.clear_rect(0.0, 0.0, w, h);
     if draw_memory(&ctx, w, h) {
         return;
     }
