@@ -51,7 +51,7 @@ Why: video is held in memory until Stop. I need to know if a 5 minute recording 
 2. Check that both save links appear and the video plays.
 Send: whether it worked, the "video X MB" figure shown just before Stop, and the report.
 
-> **Interface changed on 10 Dec 2026 (build newer than 14ba0e7).** The Perception page is now one full-screen picture. Everything named in T6 to T9 is in the menu (the three-line button, top right): **Model** has Compute (CPU / WebGPU), Depth size, Segmentation size and "Load the depth network now"; **Input** has the file picker and "Depth on this file" / "Segmentation on this file". What is shown (Input / Depth / Segmentation) is the vertical switch at the bottom left. The camera is the "Camera off" / "Live" label under the speed (tap to turn on and off). Timings appear in the line at the bottom and in full under **Diagnostics** (with Copy buttons) and **About** (statistics).
+> **Interface changed on 10 Dec 2026 (build newer than 14ba0e7).** The Perception page is now one full-screen picture. Everything named in T6 to T9 is in the menu (the three-line button, top right): **Model** has Compute (CPU / WebGPU), Depth size, Segmentation size and "Load the depth network now"; **Input** has the file picker and "Depth on this file" / "Segmentation on this file". What is shown is the view selector at the bottom left: it shows only the active view, a tap goes to the next one (Input, Depth, Segmentation, Map), press and hold opens all of them. The page is now `web/` itself (Recorder: `web/recorder.html`, Replay: `web/replay.html`). The camera is the "Camera off" / "Live" label under the speed (tap to turn on and off). Timings appear in the line at the bottom and in full under **Diagnostics** (with Copy buttons) and **About** (statistics).
 > "Live: depth / segmentation / both" is now: switch = Depth or Segmentation (runs only that network), or Model > While the camera runs > "Depth and segmentation".
 
 ## [ ] T6 · Depth network on your phone (any time, indoors is fine, 5 minutes)
@@ -87,3 +87,11 @@ Why: the Standard depth network (266 px) measures better in my sandbox but costs
 1. Perception page, Backend CPU. Press "Depth size" once (it says Standard 266), press Load network (another 57 MB), pick a photo, press Run. Note the four run times.
 2. Press "Depth size" again (Phone 196), Load network, Run, note the times.
 Send: the page text after each Run, and whether the page ran out of memory or reloaded at the 266 size.
+
+## T10: map view on the phone (10 Dec 2026)
+Needs: real GPS and the real OpenStreetMap tiles (cannot be tested in the sandbox). Outdoors, open the app, grant location, switch to **Map** (tap the view selector until it says Map).
+Check: the map appears centred on your dot within a few seconds; one finger moves it; two fingers zoom (and move) without the page itself zooming; the centre button above the selector brings the dot back to the middle; the centre button is greyed in every other view;
+while walking the dot keeps moving and the map follows until you pan it yourself. Report: anything that jumps, lags or shows grey tiles, and the accuracy circle against reality.
+
+## T11: video file as input (10 Dec 2026)
+In the menu, Input: choose a video from the phone (for example a Recorder ride), then tap "Video paused" at the top left. Switch to Depth or Segmentation with the view selector: it should play and be processed live, a second tap pauses. Report the frames per second shown under About and whether the picture lags.

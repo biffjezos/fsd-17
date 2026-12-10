@@ -27,7 +27,7 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
-await page.goto('http://localhost:' + server.address().port + '/perception.html');
+await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 const text = (id) => page.textContent('#' + id);
 const tap = (sel) => page.dispatchEvent(sel, 'click');

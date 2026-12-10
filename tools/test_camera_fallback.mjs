@@ -11,7 +11,7 @@ const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
 const server = http.createServer((q, r) => {
-  const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
+  const f = path.join(root, q.url === '/' ? 'recorder.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
     if (e) { r.statusCode = 404; r.end(); return; }
     r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream');

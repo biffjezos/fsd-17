@@ -1,58 +1,275 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0e13">
+<meta name="theme-color" content="#06080c">
 <title>Full Space Drama 17 (FSD 17)</title>
+<link rel="stylesheet" href="vendor/bootstrap/css/bootstrap.min.css">
+<link rel="stylesheet" href="vendor/bootstrap/icons/bootstrap-icons.min.css">
 <style>
-  :root { color-scheme: dark; }
-  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; display: flex; flex-direction: column; min-height: 100dvh; }
-  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; width: 100%; box-sizing: border-box; }
-  video { width: 100%; max-height: 38dvh; background: #000; border-radius: 10px; object-fit: contain; }
-  .row { display: flex; gap: 10px; }
-  button { flex: 1; padding: 18px 8px; font-size: 18px; border: 0; border-radius: 10px; background: #2b6cff; color: #fff; }
-  button#stop { background: #d93a3a; }
-  button#mark { background: #3a4252; }
-  button:disabled { opacity: .35; }
-  #status { white-space: pre-wrap; font: 14px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; min-height: 4.5em; }
-  #links a { display: block; padding: 14px; margin-top: 8px; background: #1d2430; border-radius: 10px; color: #8fb4ff; word-break: break-all; }
-  button.plain { background: #3a4252; padding: 12px 8px; font-size: 16px; }
-  pre#report { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 8px 0; }
-  label.open { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
-  label.open input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
-  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
-  a.nav { color: #8fb4ff; }
-  [hidden] { display: none !important; }
-  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+  :root { --fsd-accent: #3e6ae1; --fsd-glass: rgba(18, 22, 30, .58); --fsd-line: rgba(255, 255, 255, .14); }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #06080c; overscroll-behavior: none; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+
+  /* the picture: one canvas that fills the screen */
+  #stage { position: fixed; inset: 0; background: radial-gradient(120% 90% at 50% 0%, #121a28 0%, #06080c 70%); }
+  #fsd-view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+  #stage.has-frame #fsd-view { display: block; }
+  #fsd-map { position: absolute; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; cursor: grab; }
+  #stage.map-on #fsd-map { display: block; }
+  #stage.map-on #fsd-view, #stage.map-on #hint { display: none !important; }
+  #stage.has-frame #hint { display: none; }
+  #stage::before, #stage::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none; z-index: 2; }
+  #stage::before { top: 0; height: 40%; background: linear-gradient(rgba(0, 0, 0, .62), transparent); }
+  #stage::after { bottom: 0; height: 28%; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
+  #hint { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; color: #6e7b91; text-align: center; padding: 0 2rem; }
+  #hint i { font-size: 3.2rem; color: #4b5870; }
+  #hint .big { font-size: 1.15rem; color: #aab6ca; font-weight: 500; }
+  .sources { display: none; }
+
+  .glass { background: var(--fsd-glass); border: 1px solid var(--fsd-line); color: #eef2f8; -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); }
+
+  /* speed, top left, like the car's display */
+  #speed { position: fixed; z-index: 5; top: max(14px, env(safe-area-inset-top)); left: max(18px, env(safe-area-inset-left)); color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, .55); pointer-events: none; line-height: 1; }
+  #speed .num { font-size: clamp(3.4rem, 11vmin, 6rem); font-weight: 300; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  #speed .unit { font-size: .8rem; letter-spacing: .22em; color: #c3ccdb; margin-top: .25rem; }
+  #speed .sub { font-size: .8rem; color: #aab6ca; margin-top: .55rem; display: flex; align-items: center; gap: .45rem; min-height: 1rem; }
+  .dot { width: .55rem; height: .55rem; border-radius: 50%; background: #5b6678; display: inline-block; }
+  .live .dot { background: #ff4d4d; box-shadow: 0 0 0 0 rgba(255, 77, 77, .6); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 .6rem rgba(255, 77, 77, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0); } }
+
+  .round { position: fixed; z-index: 6; border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; transition: transform .15s, background .2s; }
+  .round:active { transform: scale(.92); }
+  #menu-btn { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); width: 52px; height: 52px; font-size: 1.7rem; }
+  /* the camera switch: the label under the speed */
+  #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
+  #pc-live:active { transform: scale(.96); }
+  #pc-live.on { background: rgba(214, 48, 48, .55); border-color: rgba(255, 255, 255, .4); }
+  /* what the screen shows: shows the active view only; tap switches, hold expands (bottom left) */
+  #viewcol { position: fixed; z-index: 7; left: max(14px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: .6rem; }
+  #viewcatch { position: fixed; inset: 0; z-index: 6; display: none; }
+  #viewcatch.open { display: block; }
+  #centerbtn { width: 3.4rem; height: 3.4rem; border-radius: 50%; font-size: 1.4rem; display: flex; align-items: center; justify-content: center; padding: 0; }
+  #centerbtn:disabled { opacity: .3; }
+  #centerbtn:not(:disabled):active { background: rgba(255, 255, 255, .85); color: #10141c; }
+  #viewbar { display: flex; flex-direction: column; gap: .25rem; padding: .3rem; border-radius: 1.4rem; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  #viewbar button { width: 3.4rem; padding: .55rem 0 .4rem; border: 0; background: transparent; color: #aab6ca; border-radius: 1.1rem; display: flex; flex-direction: column; align-items: center; gap: .15rem; font-size: .62rem; letter-spacing: .03em; }
+  #viewbar button i { font-size: 1.35rem; line-height: 1; }
+  #viewbar button.active { background: rgba(255, 255, 255, .92); color: #10141c; }
+  #viewbar button.soon { opacity: .45; }
+  #viewbar:not(.open) button:not(.active) { display: none; }
+  @media (orientation: landscape) { #viewbar.open { flex-direction: row; } #viewcol { align-items: flex-start; } }
+  #viewbar.open { box-shadow: 0 0 0 1px rgba(255, 255, 255, .2), 0 10px 40px rgba(0, 0, 0, .5); }
+  #map-attr { position: fixed; z-index: 5; right: max(10px, env(safe-area-inset-right)); bottom: calc(max(26px, env(safe-area-inset-bottom)) + 3rem); font-size: .66rem; color: #c3ccdb; text-decoration: none; padding: .15rem .5rem; border-radius: 99px; }
+
+  #fsd-status { position: fixed; z-index: 5; left: 5.4rem; right: 5.4rem; width: fit-content; max-width: calc(100vw - 10.8rem); margin: 0 auto; bottom: max(26px, env(safe-area-inset-bottom)); text-align: center; font-size: .78rem; color: #c3ccdb; padding: .3rem .8rem; border-radius: 1.1rem; line-height: 1.25; }
+  #fsd-status-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  #viewcol:has(#viewbar.open) ~ #fsd-status { opacity: 0; }
+  #fsd-status:has(#fsd-status-t:empty) { display: none; }
+  #fsd-status.bad { color: #ffb4b4; border-color: rgba(255, 90, 90, .5); }
+  #legend { position: fixed; z-index: 5; left: 50%; margin-left: -4.5rem; top: max(20px, env(safe-area-inset-top)); width: 9rem; font-size: .7rem; color: #c3ccdb; }
+  #legend .bar { height: .45rem; border-radius: 9px; background: linear-gradient(90deg, #dc281e, #f0c828, #3cbe50, #28bedc, #323cbe); margin-bottom: .2rem; }
+  #build { position: fixed; z-index: 4; right: 6px; top: 62px; font: 10px ui-monospace, monospace; color: rgba(255, 255, 255, .35); pointer-events: none; display: none; }
+
+  /* settings: left menu, right pane */
+  #backdrop { position: fixed; inset: 0; z-index: 1040; background: rgba(2, 4, 8, .62); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); display: none; }
+  #settings .modal-content { background: rgba(16, 20, 28, .86); -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); border: 1px solid var(--fsd-line); border-radius: 1.4rem; height: min(88dvh, 620px); overflow: hidden; }
+  #settings .modal-dialog { max-width: 860px; margin: 6dvh auto; }
+  @media (max-width: 575.98px), (max-height: 480px) { #settings .modal-dialog { margin: .5rem; max-width: none; } #settings .modal-content { height: calc(100dvh - 1rem); border-radius: 1.1rem; } }
+  #settings .modal-header { border: 0; padding: .7rem 1rem .2rem 1.2rem; }
+  #settings .menu { width: 11.5rem; flex: 0 0 auto; padding: .6rem; overflow-y: auto; border-right: 1px solid var(--fsd-line); }
+  @media (max-width: 575.98px) { #settings .menu { width: 3.6rem; padding: .4rem; } #settings .menu .lbl { display: none; } #settings .menu .nav-link { justify-content: center; } }
+  #settings .menu .nav-link { color: #aab6ca; display: flex; align-items: center; gap: .7rem; border-radius: .8rem; padding: .7rem .8rem; margin-bottom: .2rem; text-align: left; width: 100%; }
+  #settings .menu .nav-link i { font-size: 1.2rem; }
+  #settings .menu .nav-link.active { background: rgba(255, 255, 255, .1); color: #fff; }
+  #settings .panes { flex: 1 1 auto; overflow-y: auto; padding: .4rem 1.2rem 1.2rem; }
+  #settings h2 { font-size: .72rem; letter-spacing: .14em; text-transform: uppercase; color: #8896ad; margin: 1.1rem 0 .5rem; font-weight: 600; }
+  #settings h2:first-child { margin-top: .2rem; }
+  .seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.4rem, 1fr)); gap: .4rem; }
+  #settings .seg .btn { padding: .6rem .5rem; font-size: .92rem; border-radius: .8rem; }
+  #settings .btn-outline-primary { --bs-btn-color: #c3ccdb; --bs-btn-border-color: rgba(255, 255, 255, .22); --bs-btn-hover-bg: rgba(62, 106, 225, .25); --bs-btn-hover-border-color: var(--fsd-accent); --bs-btn-hover-color: #fff; --bs-btn-active-bg: var(--fsd-accent); --bs-btn-active-border-color: var(--fsd-accent); --bs-btn-active-color: #fff; }
+  #settings .btn-primary { --bs-btn-bg: var(--fsd-accent); --bs-btn-border-color: var(--fsd-accent); }
+  #settings pre { white-space: pre-wrap; word-break: break-word; font-size: .74rem; background: rgba(0, 0, 0, .35); border: 1px solid var(--fsd-line); border-radius: .7rem; padding: .7rem; min-height: 3rem; color: #c3ccdb; }
+  #settings .form-control, #settings .form-switch .form-check-input { background-color: rgba(255, 255, 255, .06); }
+  #settings .form-switch .form-check-input:checked { background-color: var(--fsd-accent); border-color: var(--fsd-accent); }
+  #settings a.tool { display: flex; align-items: center; gap: .8rem; padding: .8rem 1rem; border-radius: .9rem; background: rgba(255, 255, 255, .06); color: #e6ecf6; text-decoration: none; margin-bottom: .5rem; }
+  #settings a.tool i { font-size: 1.4rem; color: var(--fsd-accent); }
+  #settings a.tool small { display: block; color: #8896ad; }
+  .setting { min-width: 0; }
+  .panes, .menu { scrollbar-width: none; }
+  .panes::-webkit-scrollbar, .menu::-webkit-scrollbar { display: none; }
+  /* a short landscape screen: two settings side by side, tighter spacing, so the common panes need no scrolling */
+  @media (max-height: 480px) and (orientation: landscape) {
+    #settings .modal-dialog { margin: .35rem auto; max-width: none; width: calc(100% - .7rem); }
+    #settings .modal-content { height: calc(100dvh - .7rem); border-radius: 1rem; }
+    #settings .modal-header { padding: .35rem .8rem 0; }
+    #settings .menu { width: 3.4rem; padding: .3rem; } #settings .menu .lbl { display: none; } #settings .menu .nav-link { justify-content: center; padding: .5rem; }
+    #settings .panes { padding: .1rem .9rem .5rem; }
+    #settings h2 { margin: .5rem 0 .3rem; }
+    #settings .seg .btn { padding: .4rem .3rem; font-size: .85rem; }
+    .pane.active:not(#pane-about):not(#pane-diag) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
+  }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  dl.about { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; font-size: .9rem; }
+  dl.about dt { color: #8896ad; font-weight: 500; }
+  dl.about dd { margin: 0; word-break: break-word; }
+  @media (max-width: 575.98px) { dl.about { grid-template-columns: 1fr; gap: 0; } dl.about dt { margin-top: .6rem; font-size: .75rem; } }
 </style>
 </head>
 <body>
-<main>
-  <h1>Full Space Drama 17 (FSD 17) · recorder: video + IMU + GPS on one clock</h1>
-  <a class="nav" href="replay.html">Replay a ride: rotation from the video →</a> · <a class="nav" href="perception.html">Perception</a>
-  <video id="video" muted playsinline autoplay></video>
-  <div class="row">
-    <button id="start">Start</button>
-    <button id="mark" disabled>Mark</button>
-    <button id="stop" disabled>Stop</button>
+
+<div id="stage">
+  <canvas id="fsd-view"></canvas>
+  <canvas id="fsd-map"></canvas>
+  <div id="hint">
+    <i class="bi bi-camera-video"></i>
+    <div class="big">Tap <b>Camera off</b> at the top left to start</div>
+    <div>or open <i class="bi bi-list" style="font-size:1em;color:inherit"></i> to pick a video file</div>
   </div>
-  <div class="row"><button id="cam" class="plain">Camera</button><button id="fps" class="plain">Frame rate: automatic</button></div>
-  <div id="status">Loading…</div>
-  <div id="links"></div>
-  <div id="report-box" hidden>
-    <h1>Ride report</h1>
-    <pre id="report"></pre>
-    <div class="row"><button id="copy" class="plain">Copy report</button></div>
+</div>
+
+<div id="speed">
+  <div class="num" id="spd-num">–</div>
+  <div class="unit" id="spd-unit">KM/H</div>
+  <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
+</div>
+
+<button id="menu-btn" class="round glass" aria-label="Menu"><i class="bi bi-list"></i></button>
+<div id="viewcatch"></div>
+<div id="viewcol">
+  <button id="centerbtn" class="glass" disabled aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
+  <div id="viewbar" class="glass" role="group" aria-label="What the screen shows. Tap to switch, hold to see all.">
+    <button data-group="view" data-value="camera" title="Input: the camera or the video"><i class="bi bi-camera-video"></i><span>Input</span></button>
+    <button data-group="view" data-value="depth" title="Depth"><i class="bi bi-rulers"></i><span>Depth</span></button>
+    <button data-group="view" data-value="seg" title="Segmentation"><i class="bi bi-palette"></i><span>Segm.</span></button>
+    <button data-group="view" data-value="map" title="Map"><i class="bi bi-map"></i><span>Map</span></button>
+    <button data-group="view" data-value="render" class="soon" title="Render (plan step 5, not built yet)"><i class="bi bi-box"></i><span>Render</span></button>
   </div>
-  <label class="open">Check a saved sensor log (.jsonl)
-    <input id="open" type="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
-  </label>
-</main>
+</div>
+<a id="map-attr" class="d-none glass" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+<div id="fsd-status" class="glass"><span id="fsd-status-t"></span></div>
+<div id="legend" class="d-none"><div class="bar"></div><div class="d-flex justify-content-between"><span>near</span><span>→</span><span>far</span></div></div>
 <div id="build"></div>
+
+<div class="sources">
+  <canvas id="pc-in" width="16" height="9"></canvas>
+  <canvas id="pc-segview" width="16" height="9"></canvas>
+  <canvas id="pc-depth" width="196" height="196"></canvas>
+  <video id="pc-video" muted playsinline preload="auto"></video>
+</div>
+
+<div id="backdrop"></div>
+<div class="modal" id="settings" tabindex="-1" role="dialog" aria-modal="true" aria-label="Settings">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h1 class="modal-title fs-5 fw-semibold"><i class="bi bi-sliders2 me-2"></i>Settings</h1>
+        <button type="button" id="settings-close" class="btn-close" aria-label="Close"></button>
+      </div>
+      <div class="d-flex flex-grow-1" style="min-height:0">
+        <nav class="menu nav flex-column" id="menu">
+          <button class="nav-link fsd-nav active" data-pane="view" title="Display"><i class="bi bi-layers"></i><span class="lbl">Display</span></button>
+          <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
+          <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
+          <button class="nav-link fsd-nav" data-pane="diag" title="Diagnostics"><i class="bi bi-activity"></i><span class="lbl">Diagnostics</span></button>
+          <button class="nav-link fsd-nav" data-pane="about" title="About"><i class="bi bi-info-circle"></i><span class="lbl">About</span></button>
+        </nav>
+        <div class="panes">
+
+          <section class="pane active" id="pane-view">
+            <div class="setting"><h2>Speed</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-speed" checked><label class="form-check-label" for="sw-speed">Show speed (GPS)</label></div>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>
+              <button class="btn btn-outline-primary" data-group="units" data-value="mph">mph</button>
+            </div></div>
+</section>
+
+          <section class="pane" id="pane-model">
+            <div class="setting"><h2>Compute</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="backend" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
+              <button class="btn btn-outline-primary" data-group="backend" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
+            </div></div>
+<div class="setting"><h2>Depth network</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">Phone · 196 px</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">Standard · 266 px</button>
+            </div></div>
+<div class="setting"><h2>Segmentation network</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="0">Phone · 192×384</button>
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="1">Standard · 384×768</button>
+            </div></div>
+<div class="setting"><h2>While the camera runs</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="livenets" data-value="view">Only what the view needs</button>
+              <button class="btn btn-outline-primary" data-group="livenets" data-value="both">Depth and segmentation</button>
+            </div></div>
+<div class="setting"><h2>Preload</h2>
+            <button id="pc-load" class="btn btn-primary w-100"><i class="bi bi-download me-2"></i>Load the depth network now</button></div>
+</section>
+
+          <section class="pane" id="pane-input">
+            <div class="setting"><h2>Source of the live view</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="source" data-value="cam"><i class="bi bi-camera-video me-1"></i>Camera</button>
+              <button class="btn btn-outline-primary" data-group="source" data-value="file"><i class="bi bi-film me-1"></i>Video file</button>
+            </div></div>
+<div class="setting"><h2>A picture or a video from this phone</h2>
+            <input class="form-control mb-2" type="file" id="pc-file" accept="image/*,video/*">
+            <div class="d-flex gap-2">
+              <button id="pc-run" class="btn btn-outline-primary flex-fill"><i class="bi bi-rulers me-1"></i>Depth on this file</button>
+              <button id="pc-seg" class="btn btn-outline-primary flex-fill"><i class="bi bi-palette me-1"></i>Segmentation on this file</button>
+            </div></div>
+</section>
+
+
+          <section class="pane" id="pane-diag">
+            <h2>Latest message</h2>
+            <pre id="pc-out">Loading…</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="pc-out"><i class="bi bi-clipboard me-1"></i>Copy</button>
+            <h2>Segmentation</h2>
+            <pre id="pc-segout">Nothing run yet.</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="pc-segout"><i class="bi bi-clipboard me-1"></i>Copy</button>
+            <h2>Statistics</h2>
+            <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy statistics</button>
+          </section>
+
+          <section class="pane" id="pane-about">
+            <h2>Full Space Drama 17</h2>
+            <dl class="about">
+              <dt>Build</dt><dd id="about-build">–</dd>
+              <dt>WebGPU</dt><dd id="about-gpu">–</dd>
+              <dt>Compute now</dt><dd id="about-backend">–</dd>
+            </dl>
+            <h2>Statistics</h2>
+            <dl class="about" id="stats"></dl>
+            <div class="d-flex gap-2 mt-3">
+              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
+              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
+            </div>
+            <h2>The project</h2>
+            <dl class="about">
+              <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>
+              <dt>Done</dt><dd>Recorder, Replay, depth and segmentation networks on the CPU or WebGPU, live camera.</dd>
+              <dt>Next</dt><dd>Ego-motion, a rolling top-down memory, a learned renderer.</dd>
+              <dt>Source</dt><dd><a href="https://github.com/biffjezos/fsd-17" target="_blank" rel="noopener">github.com/biffjezos/fsd-17</a></dd>
+              <dt>Interface</dt><dd>Bootstrap 5.3 and Bootstrap Icons (styles and icons only)</dd>
+            </dl>
+          </section>
+
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script type="module">
   // The only script: it loads the Rust/WASM module, which wires up everything above.
-  import init from './pkg/birdseye_recorder.js';
+  import init from './pkg-perception/birdseye_perception.js';
   init();
 </script>
 </body>

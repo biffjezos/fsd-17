@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e13">
+<title>Full Space Drama 17 (FSD 17)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: #0b0e13; color: #e6e9ef; display: flex; flex-direction: column; min-height: 100dvh; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 0 auto; width: 100%; box-sizing: border-box; }
+  video { width: 100%; max-height: 38dvh; background: #000; border-radius: 10px; object-fit: contain; }
+  .row { display: flex; gap: 10px; }
+  button { flex: 1; padding: 18px 8px; font-size: 18px; border: 0; border-radius: 10px; background: #2b6cff; color: #fff; }
+  button#stop { background: #d93a3a; }
+  button#mark { background: #3a4252; }
+  button:disabled { opacity: .35; }
+  #status { white-space: pre-wrap; font: 14px/1.5 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; min-height: 4.5em; }
+  #links a { display: block; padding: 14px; margin-top: 8px; background: #1d2430; border-radius: 10px; color: #8fb4ff; word-break: break-all; }
+  button.plain { background: #3a4252; padding: 12px 8px; font-size: 16px; }
+  pre#report { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, monospace; background: #151a22; padding: 10px; border-radius: 10px; margin: 8px 0; }
+  label.open { display: block; padding: 14px; background: #1d2430; border-radius: 10px; color: #8fb4ff; }
+  label.open input { display: block; margin-top: 8px; color: #e6e9ef; max-width: 100%; }
+  #build { position: fixed; right: 8px; bottom: 6px; font: 12px ui-monospace, monospace; color: #6b7686; background: #0b0e13cc; padding: 2px 6px; border-radius: 6px; pointer-events: none; }
+  a.nav { color: #8fb4ff; }
+  [hidden] { display: none !important; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; color: #98a2b3; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Full Space Drama 17 (FSD 17) · recorder: video + IMU + GPS on one clock</h1>
+  <a class="nav" href="replay.html">Replay a ride: rotation from the video →</a> · <a class="nav" href="./">App</a>
+  <video id="video" muted playsinline autoplay></video>
+  <div class="row">
+    <button id="start">Start</button>
+    <button id="mark" disabled>Mark</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+  <div class="row"><button id="cam" class="plain">Camera</button><button id="fps" class="plain">Frame rate: automatic</button></div>
+  <div id="status">Loading…</div>
+  <div id="links"></div>
+  <div id="report-box" hidden>
+    <h1>Ride report</h1>
+    <pre id="report"></pre>
+    <div class="row"><button id="copy" class="plain">Copy report</button></div>
+  </div>
+  <label class="open">Check a saved sensor log (.jsonl)
+    <input id="open" type="file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+  </label>
+</main>
+<div id="build"></div>
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which wires up everything above.
+  import init from './pkg/birdseye_recorder.js';
+  init();
+</script>
+</body>
+</html>

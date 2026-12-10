@@ -17,13 +17,15 @@ The previous photogrammetry app is kept in git under the tag `legacy-v1`.
 
 ## The app
 
-`web/perception.html` is the main screen: one picture fills the screen, the speed from the GPS is at the top left with the **camera switch** under it
-(the label "Camera off" / "Live": tap it to turn the camera on or off), a vertical switch at the bottom left chooses what is shown
-(**Input**, **Depth**, **Segmentation**, **Render**; Render is greyed out until step 5), the status line is at the bottom, and everything else is under the menu button at the top right.
+`web/index.html` is the app (the site root opens it; the old `web/perception.html` is only a redirect): one picture fills the screen, the speed from the GPS is at the top left with the **camera switch** under it
+(the label "Camera off" / "Live", or "Video paused" / "Playing" when the source is a video file: tap it to start and stop), the **view selector** is at the bottom left,
+the status line is at the bottom and everything else is under the menu button at the top right.
+The view selector shows only the active view; a tap goes to the next one (**Input**, **Depth**, **Segmentation**, **Map**; Render is greyed out until step 5), a long press opens all of them
+(to the right in landscape, upwards in portrait). In the **Map** view (OpenStreetMap, centred on the device) one finger pans, two fingers zoom, and the centre button above the selector (enabled only there) re-centres on the device.
 The menu is a split dialog: **Display** (speed on or off, km/h or mph), **Model** (CPU or WebGPU, depth size 196 or 266 px, segmentation size, what runs while the camera is on, preload),
-**Input** (a picture or a video from the phone), **Diagnostics** (the raw messages, each with a Copy button) and **About** (build id and statistics: durations, run times, load times, GPS, memory, device).
+**Input** (source Camera or Video file, a picture or a video from the phone), **Diagnostics** (the raw messages, each with a Copy button) and **About** (build id and statistics: durations, run times, load times, GPS, memory, device).
 There are no URL parameters; every setting is a button. The look uses Bootstrap 5.3 styles and Bootstrap Icons only (copied unchanged into `web/vendor/bootstrap`, no Bootstrap JavaScript).
-The Recorder (`web/index.html`) and Replay (`web/replay.html`) are separate pages and are no longer linked from the menu.
+The Recorder (`web/recorder.html`) and Replay (`web/replay.html`) are separate pages, not linked from the app.
 
 Measured so far (details in `CLAUDE.md`): on a budget Android phone the segmentation network takes 2.9 s per frame at the Phone size and 13.5 s at the Standard size,
 the Standard size finds people and cars the Phone size misses; the outdoor depth network at 196 px is weak against laser ground truth and 266 px is better but about 2.6 times slower.
@@ -58,9 +60,11 @@ pip install onnx numpy && ./tools/prepare_models.sh      # fp32 ONNX copies and 
 node tools/test_perception.mjs picture.png cpu           # depth on a picture; add 1 for the 266 px network
 node tools/test_segmentation.mjs picture.png cpu         # segmentation; add 1 for the Standard size
 node tools/test_live.mjs camera.y4m depth 15             # live camera with a fake camera (depth, seg, both, camera)
+node tools/check_layout.mjs outdir                       # no overflow / scrollbars at 5 screen sizes, selector direction
+node tools/test_map_video.mjs clip.mp4 outdir            # map pan/zoom/centre with fake tiles, video source play/pause
 ```
 
-GitHub Pages builds all of this from `dev` (`.github/workflows/pages.yml`); the site is https://biffjezos.github.io/fsd-17/web/perception.html.
+GitHub Pages builds all of this from `dev` (`.github/workflows/pages.yml`); the site is https://biffjezos.github.io/fsd-17/web/.
 
 ## Build and test (recorder and core)
 
@@ -79,8 +83,8 @@ node tools/test_recorder.mjs fake.y4m out 8 && python3 tools/check_recording.py 
 | Path | What |
 |---|---|
 | `crates/core` | Browser-free shared code: the ride log format (`log.rs`, unit-tested) and the `logcheck` tool |
-| `crates/recorder` | The recorder and the replay page, Rust compiled to wasm; `web/index.html` and `web/replay.html` are static markup only |
-| `crates/perception` | The main screen: depth and segmentation networks (burn), live camera, GPS speed, the settings dialog. Its own workspace; `web/perception.html` is static markup only |
+| `crates/recorder` | The recorder and the replay page, Rust compiled to wasm; `web/recorder.html` and `web/replay.html` are static markup only |
+| `crates/perception` | The main screen: depth and segmentation networks (burn), live camera or video file, GPS speed and map, the settings dialog. Its own workspace; `web/index.html` is static markup only |
 | `web/vendor/bootstrap` | Bootstrap 5.3 CSS and Bootstrap Icons, unchanged |
 | `tools/` | Build scripts, the headless-browser tests, the recording checker, the model export scripts |
 | `spikes/burn-depth` | Feasibility spike: Depth Anything in pure Rust on CPU and WebGPU (results in its README) |

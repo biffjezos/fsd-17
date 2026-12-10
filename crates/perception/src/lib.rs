@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+mod map;
 mod seg;
 mod stats;
 
@@ -116,6 +117,11 @@ thread_local! {
     /// What the screen shows: 0 camera, 1 segmentation, 2 depth.
     static VIEW: Cell<usize> = const { Cell::new(0) };
     static LIVE_BOTH: Cell<bool> = const { Cell::new(false) };
+    /// 0 = the camera, 1 = a video file
+    static SOURCE: Cell<u8> = const { Cell::new(0) };
+    static BAR_OPEN: Cell<bool> = const { Cell::new(false) };
+    static BAR_SWALLOW: Cell<bool> = const { Cell::new(false) };
+    static BAR_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
     static MPH: Cell<bool> = const { Cell::new(false) };
     static SHOW_SPEED: Cell<bool> = const { Cell::new(true) };
     static HAVE_FRAME: Cell<bool> = const { Cell::new(false) };
@@ -136,7 +142,7 @@ fn set_class(id: &str, class: &str, on: bool) {
 
 /// The small pill at the bottom left.
 fn status(text: &str, bad: bool) {
-    el::<web_sys::HtmlElement>("fsd-status").set_text_content(Some(text));
+    el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(text));
     set_class("fsd-status", "bad", bad);
 }
 
@@ -152,7 +158,13 @@ fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
 
 fn group_value(g: &str) -> String {
     match g {
-        "view" => ["camera", "seg", "depth"][VIEW.with(Cell::get)].into(),
+        "view" => ["camera", "seg", "depth", "map"][VIEW.with(Cell::get)].into(),
+        "source" => if SOURCE.with(Cell::get) == 1 {
+            "file"
+        } else {
+            "cam"
+        }
+        .into(),
         "units" => if MPH.with(Cell::get) { "mph" } else { "kmh" }.into(),
         "backend" => if WEBGPU.with(Cell::get) { "gpu" } else { "cpu" }.into(),
         "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
@@ -177,6 +189,92 @@ fn sync_groups() {
             .toggle_with_force("active", group_value(&g) == v);
     });
     set_class("legend", "d-none", VIEW.with(Cell::get) != 2);
+    el::<web_sys::HtmlButtonElement>("centerbtn").set_disabled(VIEW.with(Cell::get) != 3);
+}
+
+/// Switches the view (from the selector or the code), starts or stops the GPS as the map needs it.
+fn set_view(v: usize) {
+    VIEW.with(|x| x.set(v));
+    sync_groups();
+    show_view();
+    update_gps();
+    show_speed();
+}
+
+/// Tap on the selector: the next view in a fixed order (Render is skipped until it exists).
+fn cycle_view() {
+    const ORDER: [usize; 4] = [0, 2, 1, 3];
+    let cur = VIEW.with(Cell::get);
+    let i = ORDER.iter().position(|v| *v == cur).unwrap_or(0);
+    set_view(ORDER[(i + 1) % ORDER.len()]);
+}
+
+fn bar_set_open(open: bool) {
+    BAR_OPEN.with(|b| b.set(open));
+    set_class("viewbar", "open", open);
+    set_class("viewcatch", "open", open);
+}
+
+fn bar_clear_timer() {
+    if let Some(t) = BAR_TIMER.with(Cell::take) {
+        win().clear_timeout_with_handle(t);
+    }
+}
+
+/// Wires the view selector: tap = next view, hold = expand, then tap a view.
+fn init_viewbar() {
+    let bar: web_sys::HtmlElement = el("viewbar");
+    let down = Closure::<dyn FnMut()>::new(|| {
+        BAR_SWALLOW.with(|b| b.set(false));
+        if BAR_OPEN.with(Cell::get) {
+            return;
+        }
+        bar_clear_timer();
+        let fire = Closure::once_into_js(|| {
+            BAR_TIMER.with(|t| t.set(None));
+            bar_set_open(true);
+            // the click that ends this long press must not also switch the view
+            BAR_SWALLOW.with(|b| b.set(true));
+        });
+        if let Ok(t) =
+            win().set_timeout_with_callback_and_timeout_and_arguments_0(fire.unchecked_ref(), 380)
+        {
+            BAR_TIMER.with(|c| c.set(Some(t)));
+        }
+    });
+    let _ = bar.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref());
+    down.forget();
+    for ev in ["pointerup", "pointercancel"] {
+        let up = Closure::<dyn FnMut()>::new(bar_clear_timer);
+        let _ = bar.add_event_listener_with_callback(ev, up.as_ref().unchecked_ref());
+        up.forget();
+    }
+    let ctx = Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| e.prevent_default());
+    let _ = bar.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref());
+    ctx.forget();
+    each("#viewbar [data-group]", |e| {
+        let v = e.get_attribute("data-value").unwrap_or_default();
+        let c = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            if !ev.is_trusted() {
+                // a scripted click (the tests) picks the view directly
+                choose("view", &v);
+                return;
+            }
+            if BAR_SWALLOW.with(Cell::take) {
+                return;
+            }
+            if BAR_OPEN.with(Cell::get) {
+                bar_set_open(false);
+                choose("view", &v);
+            } else {
+                cycle_view();
+            }
+        });
+        if let Ok(h) = e.dyn_into::<web_sys::HtmlElement>() {
+            h.set_onclick(Some(c.as_ref().unchecked_ref()));
+        }
+        c.forget();
+    });
 }
 
 /// A button of a group was pressed.
@@ -193,14 +291,24 @@ fn choose(group: &str, value: &str) {
         status("Render is plan step 5 and is not built yet", false);
         return;
     }
+    if group == "source" && LIVE.with(Cell::get) {
+        status(
+            "Turn the camera or the video off before changing the source",
+            true,
+        );
+        return;
+    }
     match group {
-        "view" => VIEW.with(|v| {
-            v.set(match value {
+        "view" => {
+            set_view(match value {
                 "seg" => 1,
                 "depth" => 2,
+                "map" => 3,
                 _ => 0,
-            })
-        }),
+            });
+            return;
+        }
+        "source" => SOURCE.with(|x| x.set(u8::from(value == "file"))),
         "units" => MPH.with(|m| m.set(value == "mph")),
         "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
         "backend" => {
@@ -319,7 +427,9 @@ fn set_live_button(on: bool) {
 
 /// Draws the chosen view into the full-screen canvas, at the size of the camera picture.
 fn show_view() {
-    if !HAVE_FRAME.with(Cell::get) {
+    let map_view = VIEW.with(Cell::get) == 3;
+    map::show(map_view);
+    if map_view || !HAVE_FRAME.with(Cell::get) {
         return;
     }
     let base: HtmlCanvasElement = el("pc-in");
@@ -366,16 +476,29 @@ fn show_speed() {
     let live = LIVE.with(Cell::get);
     t(
         "spd-sub",
-        &match (live, note.is_empty()) {
-            (false, _) => "Camera off".to_string(),
-            (true, true) => "Live".to_string(),
-            (true, false) => format!("Live · {note}"),
+        &match (SOURCE.with(Cell::get) == 1, live, note.is_empty()) {
+            (false, false, _) => "Camera off".to_string(),
+            (false, true, true) => "Live".to_string(),
+            (false, true, false) => format!("Live · {note}"),
+            (true, false, _) => "Video paused".to_string(),
+            (true, true, _) => "Playing".to_string(),
         },
     );
 }
 
+/// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).
+fn update_gps() {
+    let live_speed =
+        LIVE.with(Cell::get) && SOURCE.with(Cell::get) == 0 && SHOW_SPEED.with(Cell::get);
+    if live_speed || VIEW.with(Cell::get) == 3 {
+        start_gps();
+    } else {
+        stop_gps();
+    }
+}
+
 fn start_gps() {
-    if !SHOW_SPEED.with(Cell::get) || GPS_ID.with(Cell::get).is_some() {
+    if GPS_ID.with(Cell::get).is_some() {
         return;
     }
     let geo = get(&win().navigator().into(), "geolocation");
@@ -396,6 +519,12 @@ fn start_gps() {
             }
         });
         SPEED.with(|s| s.set(speed.map(|v| (v, now()))));
+        let lat = get(&c, "latitude").as_f64();
+        let lon = get(&c, "longitude").as_f64();
+        if let (Some(lat), Some(lon)) = (lat, lon) {
+            let heading = get(&c, "heading").as_f64().filter(|v| v.is_finite());
+            map::set_device(lat, lon, if acc.is_finite() { acc } else { 0.0 }, heading);
+        }
         GPS_NOTE.with(|n| {
             *n.borrow_mut() = match speed {
                 Some(_) => format!("GPS ±{acc:.0} m"),
@@ -449,6 +578,23 @@ pub fn main() {
     let build = option_env!("FSD_COMMIT").unwrap_or("unstamped");
     el::<web_sys::HtmlElement>("build").set_text_content(Some(&format!("build {build}")));
     on("menu-btn", Box::new(open_settings));
+    on("centerbtn", Box::new(map::centre));
+    on("viewcatch", Box::new(|| bar_set_open(false)));
+    init_viewbar();
+    map::init();
+    let pick = Closure::<dyn FnMut()>::new(|| {
+        let is_video = el::<HtmlInputElement>("pc-file")
+            .files()
+            .and_then(|f| f.get(0))
+            .is_some_and(|f| f.type_().starts_with("video"));
+        if is_video && !LIVE.with(Cell::get) {
+            SOURCE.with(|x| x.set(1));
+            sync_groups();
+            show_speed();
+        }
+    });
+    el::<HtmlInputElement>("pc-file").set_onchange(Some(pick.as_ref().unchecked_ref()));
+    pick.forget();
     on("stats-reset", Box::new(stats::reset));
     each("[data-copy]", |e| {
         let id = e.get_attribute("data-copy").unwrap_or_default();
@@ -462,6 +608,9 @@ pub fn main() {
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
+        if e.get_attribute("data-group").as_deref() == Some("view") {
+            return; // the view selector has its own tap and hold handling
+        }
         let (g, v) = (
             e.get_attribute("data-group").unwrap_or_default(),
             e.get_attribute("data-value").unwrap_or_default(),
@@ -482,6 +631,7 @@ pub fn main() {
     });
     let sw = Closure::<dyn FnMut()>::new(|| {
         SHOW_SPEED.with(|s| s.set(el::<HtmlInputElement>("sw-speed").checked()));
+        update_gps();
         show_speed();
     });
     el::<HtmlInputElement>("sw-speed").set_onchange(Some(sw.as_ref().unchecked_ref()));
@@ -928,6 +1078,45 @@ async fn start_camera() -> Result<JsValue, JsValue> {
     Err("the camera gave no picture".into())
 }
 
+/// Plays the picked video file (looping) in the hidden video element; the live loop reads its frames like a camera's.
+/// Black bars baked into a file are not cut here.
+async fn start_video() -> Result<JsValue, JsValue> {
+    let file = el::<HtmlInputElement>("pc-file")
+        .files()
+        .and_then(|f| f.get(0))
+        .filter(|f| f.type_().starts_with("video"))
+        .ok_or("Pick a video file in the menu under Input first.")?;
+    let url = web_sys::Url::create_object_url_with_blob(&file)?;
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    v.set_loop(true);
+    v.set_src(&url);
+    let pl: js_sys::Promise = call(v.as_ref(), "play", &[])?.dyn_into()?;
+    JsFuture::from(pl).await?;
+    for _ in 0..100 {
+        if v.video_width() > 0 {
+            return Ok(JsValue::from_str(&url));
+        }
+        sleep(50).await;
+    }
+    web_sys::Url::revoke_object_url(&url).ok();
+    Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into())
+}
+
+fn stop_source(token: &JsValue, from_file: bool) {
+    if from_file {
+        let v: web_sys::HtmlVideoElement = el("pc-video");
+        let _ = call(v.as_ref(), "pause", &[]);
+        v.remove_attribute("src").ok();
+        v.set_loop(false);
+        v.load();
+        if let Some(url) = token.as_string() {
+            web_sys::Url::revoke_object_url(&url).ok();
+        }
+    } else {
+        stop_camera(token);
+    }
+}
+
 fn stop_camera(stream: &JsValue) {
     if let Ok(tracks) = call(stream, "getTracks", &[]) {
         for t in js_sys::Array::from(&tracks).iter() {
@@ -957,10 +1146,22 @@ fn grab_camera(max_w: f64, need_pixels: bool) -> Result<(usize, usize, Vec<u8>),
 /// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
     close_settings();
-    status("Starting the camera…", false);
-    let stream = start_camera().await?;
-    start_gps();
+    let from_file = SOURCE.with(Cell::get) == 1;
+    status(
+        if from_file {
+            "Starting the video…"
+        } else {
+            "Starting the camera…"
+        },
+        false,
+    );
+    let stream = if from_file {
+        start_video().await?
+    } else {
+        start_camera().await?
+    };
     LIVE.with(|l| l.set(true));
+    update_gps();
     stats::with(|s| s.live_since = Some(now()));
     set_live_button(true);
     show_speed();
@@ -984,8 +1185,17 @@ async fn live() -> Result<(), JsValue> {
                 status("Loading the segmentation network (14 MB the first time)…", false);
                 seg::ready().await?;
             }
+            if view == 3 {
+                // the map needs no picture: keep the camera or video running, do not compute
+                stats::refresh();
+                sleep(250).await;
+                return Ok(());
+            }
             let (w, h, rgba) = grab_camera(640.0, use_depth || use_seg)?;
-            let mut line = format!("{backend} · camera {w}x{h}\n");
+            let mut line = format!(
+                "{backend} · {} {w}x{h}\n",
+                if from_file { "video" } else { "camera" }
+            );
             let mut compact: Vec<String> = vec![];
             if use_depth {
                 let input = preprocess(w, h, &rgba, depth_size());
@@ -1010,7 +1220,7 @@ async fn live() -> Result<(), JsValue> {
             frames += 1;
             stats::with(|s| {
                 s.frame.add(ft);
-                s.camera = format!("{w}×{h}");
+                s.camera = format!("{} {w}×{h}", if from_file { "video" } else { "camera" });
             });
             stats::refresh();
             if compact.is_empty() {
@@ -1033,9 +1243,9 @@ async fn live() -> Result<(), JsValue> {
         }
         sleep(0).await;
     }
-    stop_camera(&stream);
-    stop_gps();
+    stop_source(&stream, from_file);
     LIVE.with(|l| l.set(false));
+    update_gps();
     stats::with(|s| {
         if let Some(t) = s.live_since.take() {
             s.live_total_ms += now() - t;
