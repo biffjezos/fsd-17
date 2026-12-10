@@ -414,6 +414,10 @@ pub struct Estimator {
     /// Motion prediction: start the point search and the fit at the motion of the step before (constant velocity). Needed when the
     /// picture moves by more than a few pixels per step (fast ride, low frame rate).
     pub predict: bool,
+    /// Diagnostic: only points within this fraction of the half width around the picture centre are used (1 = all).
+    pub x_keep: f32,
+    /// Pyramid levels of the point tracker (3 reaches about 30 px per step).
+    pub levels: usize,
     /// Start of the next fit, set by the caller for a diagnostic (consumed by the next `push`); overrides `predict` once.
     pub hint: Option<(M3, V3)>,
     last: Option<(M3, V3)>,
@@ -429,6 +433,8 @@ impl Estimator {
             scale_k: 1.0,
             still_px: 0.0,
             predict: false,
+            x_keep: 1.0,
+            levels: 3,
             hint: None,
             last: None,
         }
@@ -437,12 +443,16 @@ impl Estimator {
     /// Feeds the next picture with its depth (the depth network's output for THIS picture, or `None` to keep using the last one).
     /// Returns the motion since the previous picture.
     pub fn push(&mut self, g: Gray, depth: Option<Depth>) -> Option<Step> {
-        let pyr = Pyr::new(g, 3);
+        let pyr = Pyr::new(g, self.levels);
         let step = self.prev.as_ref().and_then(|(prev, pdepth)| {
             let d = pdepth.as_ref()?;
             let b = prev.base();
             let f = (b.w as f64 / 2.0) / (self.hfov_deg as f64 / 2.0).to_radians().tan();
-            let pts = corners(b, 20, 32, 0, b.h);
+            let mut pts = corners(b, 20, 32, 0, b.h);
+            if self.x_keep < 1.0 {
+                let half = b.w as f32 / 2.0;
+                pts.retain(|p| (p.0 - half).abs() <= self.x_keep * half);
+            }
             let (cx, cy) = (b.w as f64 / 2.0, b.h as f64 / 2.0);
             let zs: Vec<f64> = pts
                 .iter()

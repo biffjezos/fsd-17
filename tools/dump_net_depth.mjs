@@ -1,5 +1,6 @@
 // Runs the page's depth network (Rust, burn) on the frames of the ego-motion oracle clips and writes depthnet.f32 next to each clip.
 //   node tools/dump_net_depth.mjs <dir made by DUMP=1 tools/make_walk_videos.py> [clip ...]
+// DSIZE=266 uses the Standard network (writes depthnet266.f32, 266 x 266 per frame).
 // Output per clip: depthnet.f32 = n frames x 196 x 196 float32 metres (the network's own square input grid), for crates/core ego_oracle (NET=1).
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -30,6 +31,8 @@ await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).
 await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
 await page.waitForTimeout(1500);
 console.log('isolated', await page.evaluate(() => crossOriginIsolated));
+const dsize = process.env.DSIZE === '266' ? 266 : 196;
+if (dsize === 266) await page.dispatchEvent('[data-group="depthsize"][data-value="1"]', 'click');
 await page.dispatchEvent('#pc-load', 'click');
 await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
 const clips = fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, 'meta.json')) && (!only.length || only.includes(n)));
@@ -53,7 +56,7 @@ for (const name of clips) {
     for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
     return btoa(s);
   }, { name, meta });
-  fs.writeFileSync(path.join(dir, name, 'depthnet.f32'), Buffer.from(b64, 'base64'));
+  fs.writeFileSync(path.join(dir, name, dsize === 266 ? 'depthnet266.f32' : 'depthnet.f32'), Buffer.from(b64, 'base64'));
   console.log(name, meta.n, 'frames in', ((Date.now() - t0) / 1000).toFixed(0), 's');
 }
 await browser.close(); server.close();

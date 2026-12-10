@@ -168,7 +168,13 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     }
     let gray = fs::read(dir.join("gray.u8")).ok()?;
     let net = matches!(var, Variant::Net | Variant::NetStale12);
-    let dbytes = fs::read(dir.join(if net { "depthnet.f32" } else { "depth.f32" })).ok()?;
+    let big = std::env::var("NETSIZE").is_ok_and(|v| v == "266");
+    let dbytes = fs::read(dir.join(match (net, big) {
+        (true, true) => "depthnet266.f32",
+        (true, false) => "depthnet.f32",
+        _ => "depth.f32",
+    }))
+    .ok()?;
     let depth: Vec<f32> = dbytes
         .as_chunks::<4>()
         .0
@@ -176,7 +182,15 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         .map(|c| f32::from_le_bytes(*c))
         .collect();
     let poses: Vec<Pose> = serde_json::from_slice(&fs::read(dir.join("pose.json")).ok()?).ok()?;
-    let (dw, dh) = if net { (196, 196) } else { (m.dw, m.dh) };
+    let (dw, dh) = if net {
+        if big {
+            (266, 266)
+        } else {
+            (196, 196)
+        }
+    } else {
+        (m.dw, m.dh)
+    };
     let (fsz, dsz) = (m.w * m.h, dw * dh);
     // STRIDE=k: only every k-th frame is used (a slower camera / processing rate)
     let stride: usize = std::env::var("STRIDE")
@@ -194,6 +208,12 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     // world pose of the estimate, starting at the true first pose
     // PREDICT=1: motion prediction (constant velocity) for the point search and the fit
     est.predict = std::env::var("PREDICT").is_ok();
+    if let Some(v) = std::env::var("LEVELS").ok().and_then(|v| v.parse().ok()) {
+        est.levels = v;
+    }
+    if let Some(v) = std::env::var("XKEEP").ok().and_then(|v| v.parse().ok()) {
+        est.x_keep = v;
+    }
     // STILL=<px>: stillness gate (median movement below this = no motion)
     if let Some(v) = std::env::var("STILL").ok().and_then(|v| v.parse().ok()) {
         est.still_px = v;
@@ -239,6 +259,8 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let (mut sq, mut cnt) = (0.0, 0usize);
     let (mut inl, mut tracked, mut px) = (0usize, 0usize, 0.0);
     let mut steps = 0usize;
+    // FAR=1: every depth pixel 300 m, i.e. a rotation-only reading of the flow (diagnostic)
+    let far = std::env::var("FAR").is_ok();
     let mut disp_est = [0.0; 3];
     let mut ests = vec![];
     /// frame, (yaw, pitch), position, roll
@@ -256,7 +278,13 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 let z: Vec<f32> = depth[i * dsz..(i + 1) * dsz]
                     .iter()
                     .enumerate()
-                    .map(|(k, z)| bend(*z, k % dw, k / dw, i, var))
+                    .map(|(k, z)| {
+                        if far {
+                            300.0
+                        } else {
+                            bend(*z, k % dw, k / dw, i, var)
+                        }
+                    })
                     .collect();
                 Some(Depth { w: dw, h: dh, z })
             };
