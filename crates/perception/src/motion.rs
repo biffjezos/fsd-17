@@ -118,15 +118,16 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
     let scale = (SHORT_SIDE / vw.min(vh)).min(1.0);
     let (w, h) = (((vw * scale) as u32).max(16), ((vh * scale) as u32).max(16));
     let ctx = motion_canvas(w, h)?;
+    let source: JsValue = video.clone().into();
     call(
         ctx.as_ref(),
         "drawImage",
         &[
-            video.as_ref(),
-            &0.0.into(),
-            &0.0.into(),
-            &(w as f64).into(),
-            &(h as f64).into(),
+            source,
+            0.0.into(),
+            0.0.into(),
+            (w as f64).into(),
+            (h as f64).into(),
         ],
     )?;
     let rgba = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
