@@ -170,8 +170,10 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
     let net = matches!(var, Variant::Net | Variant::NetStale12);
     let dbytes = fs::read(dir.join(if net { "depthnet.f32" } else { "depth.f32" })).ok()?;
     let depth: Vec<f32> = dbytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let poses: Vec<Pose> = serde_json::from_slice(&fs::read(dir.join("pose.json")).ok()?).ok()?;
     let (dw, dh) = if net { (196, 196) } else { (m.dw, m.dh) };
@@ -217,8 +219,10 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
             let b = fs::read(dir.join("gravity.f32")).ok()?;
             Some((
                 g,
-                b.chunks_exact(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
                     .collect(),
             ))
         });
@@ -443,8 +447,10 @@ fn diag(dir: &Path, name: &str) {
     let gray = fs::read(dir.join("gray.u8")).unwrap();
     let dbytes = fs::read(dir.join("depth.f32")).unwrap();
     let depth: Vec<f32> = dbytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let poses: Vec<Pose> =
         serde_json::from_slice(&fs::read(dir.join("pose.json")).unwrap()).unwrap();
