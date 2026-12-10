@@ -37,6 +37,8 @@ struct State {
     inl_ema: f64,
     started: f64,
     grab_ms: f64,
+    /// pictures that got no answer because no depth had arrived yet (the rest of the misses: too few tracked points or the fit failed)
+    no_depth: u32,
 }
 
 thread_local! {
@@ -96,6 +98,7 @@ impl State {
             inl_ema: 0.0,
             started: now(),
             grab_ms: 0.0,
+            no_depth: 0,
         }
     }
 }
@@ -171,6 +174,9 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         st.est.hfov_deg = (2.0
             * ((long_side_fov() / 2.0).to_radians().tan() * w as f64 / long).atan())
         .to_degrees() as f32;
+        if st.depth.is_none() {
+            st.no_depth += 1;
+        }
         let depth = if st.fresh { st.depth.clone() } else { None };
         st.fresh = false;
         let out = st.est.push(gray, depth);
@@ -206,10 +212,12 @@ pub fn text() -> String {
             let (yaw, pitch, roll) = st.track.yaw_pitch_roll();
             let secs = (now() - st.started) / 1000.0;
             format!(
-                "{} steps ({:.1}/s), {} without answer · {:.0} ms each (last {:.0}), picture grab {:.0} ms · inliers {:.0} %\nturned yaw {yaw:+.0}°, pitch {pitch:+.0}°, roll {roll:+.0}° · path {:.1} (depth units)\nno gravity or GPS correction yet, depth only as fresh as the network",
+                "{} steps, {} pictures without answer ({} of them before any depth existed), {:.1} pictures/s over {:.0} s · {:.0} ms each (last {:.0}), picture grab {:.0} ms · inliers {:.0} %\nturned yaw {yaw:+.0}°, pitch {pitch:+.0}°, roll {roll:+.0}° · path {:.1} (depth units)\nno gravity or GPS correction yet, depth only as fresh as the network",
                 st.track.steps,
-                st.n as f64 / secs.max(0.001),
                 st.track.missed,
+                st.no_depth,
+                st.n as f64 / secs.max(0.001),
+                secs,
                 st.ms_sum / st.n as f64,
                 st.ms_last,
                 st.grab_ms,

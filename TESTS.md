@@ -130,3 +130,8 @@ Do: lock screen rotation, open the **Recorder** (not the camera app), phone in L
 
 ## T17: indoor depth network on the phone (10 Dec 2026, 3 minutes, indoors)
 Settings, Depth scene: Indoors, then Depth view with your hand 30 cm in front of the camera, then the wall. The status line says "nearest ..." for the closest point. Tell me the number for the hand and for a wall you can measure (tape measure, a few metres), for 196 and 266. Expected from the laser tests: about right on average, 30-40 % off per pixel. The first press loads another 57 MB.
+
+## T18: Motion setting, phone lying still (10 Dec 2026, 3 minutes, after the next dev build)
+Why: your Motion row (3.4 pictures per second, 991 of 1441 pictures without an answer, yaw +5, pitch +4, roll +6 after about 7 minutes) cannot be judged without knowing the truth. A phone that does not move has a known answer.
+Do: Settings, Motion (experimental): On. Phone flat on a table, camera looking at the room (a wall with some texture, not a blank one), screen on. Live, Depth view. Do not touch it for 60 seconds. Open About, copy the "Motion (experimental)" row.
+Limits decided before: yaw, pitch and roll each within 1 degree, path under 0.5 depth units; and the row now says how many pictures had no answer because no depth existed yet, and how many pictures per second it manages. Then repeat once with the phone in your hand held as still as you can, and once walking 10 steps with the phone held fixed pointing ahead: send all three rows.
