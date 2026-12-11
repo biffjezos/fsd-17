@@ -13,7 +13,7 @@ const [size = 'tiny', outDir = '.'] = process.argv.slice(2);
 const steps = Number(process.env.STEPS || 6000);
 const arch = process.env.ARCH || 'regression';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff' };
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.onnx': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {

@@ -67,7 +67,7 @@ There are no URL parameters; every setting is a button. Nothing is uploaded. The
 Everything except the HTML is Rust compiled to WebAssembly. The page is static markup (Bootstrap 5 styles and icons, no Bootstrap
 script) plus a single line that loads the Rust module.
 
-**Networks.** Both run in [burn](https://burn.dev), imported from ONNX when the app is built, so the same code runs on the CPU
+**Networks.** Both run on an own small engine (`crates/nn`) that reads the ONNX files directly, so the same code runs on the CPU
 (SIMD, multi-threaded) or on the GPU through WebGPU.
 - Depth: Depth Anything V2, metric, small. Four variants (outdoor or indoor scene, 196 or 266 px input), about 57 MB each; only the chosen one is downloaded.
 - Segmentation: SegFormer-B0 trained on Cityscapes, two input sizes (192x384 and 384x768, each also for portrait pictures) sharing one 14 MB weight file.

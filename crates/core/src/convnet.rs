@@ -313,6 +313,223 @@ pub fn toy_problem(
     (params, x, target, mask)
 }
 
+/// The same maths as `forward`, `backward` and `train_step` above, but with every convolution as a matrix product (im2col, the packed
+/// kernels of `fsd-nn`): the CPU trainer and the page's painting use this one. The plain loops above stay as the reference the tests and
+/// the browser self-test compare with.
+pub mod fast {
+    use super::*;
+    use fsd_nn::gemm::{pack_strided, sgemm};
+
+    /// `col[k][px]` with `k = ci * 9 + ky * 3 + kx`: the input plane of channel `ci` shifted by the tap, zero outside the picture.
+    fn im2col(x: &[f32], cin: usize, p: usize, col: &mut [f32]) {
+        for ci in 0..cin {
+            for ky in 0..3 {
+                for kx in 0..3 {
+                    let row = &mut col[(ci * 9 + ky * 3 + kx) * p * p..][..p * p];
+                    for oy in 0..p {
+                        let dst = &mut row[oy * p..(oy + 1) * p];
+                        let iy = oy as i64 + ky as i64 - 1;
+                        if iy < 0 || iy >= p as i64 {
+                            dst.fill(0.0);
+                            continue;
+                        }
+                        let src = &x[(ci * p + iy as usize) * p..][..p];
+                        for (ox, d) in dst.iter_mut().enumerate() {
+                            let ix = ox as i64 + kx as i64 - 1;
+                            *d = if ix < 0 || ix >= p as i64 {
+                                0.0
+                            } else {
+                                src[ix as usize]
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The transpose of `im2col`: adds every column entry back to the input position it was read from.
+    fn col2im(dcol: &[f32], cin: usize, p: usize, dx: &mut [f32]) {
+        for ci in 0..cin {
+            for ky in 0..3 {
+                for kx in 0..3 {
+                    let row = &dcol[(ci * 9 + ky * 3 + kx) * p * p..][..p * p];
+                    for oy in 0..p {
+                        let iy = oy as i64 + ky as i64 - 1;
+                        if iy < 0 || iy >= p as i64 {
+                            continue;
+                        }
+                        let dst = &mut dx[(ci * p + iy as usize) * p..][..p];
+                        for (ox, &g) in row[oy * p..(oy + 1) * p].iter().enumerate() {
+                            let ix = ox as i64 + kx as i64 - 1;
+                            if ix >= 0 && ix < p as i64 {
+                                dst[ix as usize] += g;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The output of one layer for `b` pictures.
+    fn layer(l: Layer, w: &[f32], bias: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
+        let (px, kk) = (p * p, l.cin * 9);
+        let mut y = vec![0.0f32; b * l.cout * px];
+        let mut col = vec![0.0f32; kk * px];
+        for bb in 0..b {
+            im2col(
+                &x[bb * l.cin * px..(bb + 1) * l.cin * px],
+                l.cin,
+                p,
+                &mut col,
+            );
+            let packed = pack_strided(kk, px, &col, px, 1);
+            let out = &mut y[bb * l.cout * px..(bb + 1) * l.cout * px];
+            sgemm(l.cout, px, kk, w, kk, &packed, out);
+            for (o, plane) in out.chunks_mut(px).enumerate() {
+                for v in plane {
+                    *v += bias[o];
+                    if l.relu {
+                        *v = v.max(0.0);
+                    }
+                }
+            }
+        }
+        y
+    }
+
+    fn parts(l: Layer, params: &[f32], (w_off, b_off): (usize, usize)) -> (&[f32], &[f32]) {
+        (
+            &params[w_off..w_off + l.weights()],
+            &params[b_off..b_off + l.cout],
+        )
+    }
+
+    /// The activations of every layer (see `super::forward`).
+    pub fn forward(
+        layers: &[Layer],
+        params: &[f32],
+        x: &[f32],
+        b: usize,
+        p: usize,
+    ) -> Vec<Vec<f32>> {
+        let mut acts = vec![x.to_vec()];
+        for (&l, o) in layers.iter().zip(offsets(layers)) {
+            let (w, bias) = parts(l, params, o);
+            let y = layer(l, w, bias, acts.last().expect("the input is there"), b, p);
+            acts.push(y);
+        }
+        acts
+    }
+
+    /// Only the output of the last layer (what painting and scoring need): no activation is kept past its use.
+    pub fn infer(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
+        let mut cur = x.to_vec();
+        for (&l, o) in layers.iter().zip(offsets(layers)) {
+            let (w, bias) = parts(l, params, o);
+            cur = layer(l, w, bias, &cur, b, p);
+        }
+        cur
+    }
+
+    /// The gradient of every parameter (see `super::backward`).
+    pub fn backward(
+        layers: &[Layer],
+        params: &[f32],
+        acts: &[Vec<f32>],
+        dy_out: Vec<f32>,
+        b: usize,
+        p: usize,
+    ) -> Vec<f32> {
+        let px = p * p;
+        let offs = offsets(layers);
+        let mut grad = vec![0.0f32; param_count(layers)];
+        let mut dy = dy_out;
+        for li in (0..layers.len()).rev() {
+            let l = layers[li];
+            let (w_off, b_off) = offs[li];
+            let kk = l.cin * 9;
+            let w = &params[w_off..w_off + l.weights()];
+            // through this layer's ReLU: no gradient where it gave 0
+            if l.relu {
+                for (g, &y) in dy.iter_mut().zip(&acts[li + 1]) {
+                    if y <= 0.0 {
+                        *g = 0.0;
+                    }
+                }
+            }
+            for bb in 0..b {
+                for (o, plane) in dy[bb * l.cout * px..(bb + 1) * l.cout * px]
+                    .chunks(px)
+                    .enumerate()
+                {
+                    grad[b_off + o] += plane.iter().sum::<f32>();
+                }
+            }
+            // w transposed (kk x cout), the left matrix of the input gradient
+            let mut wt = vec![0.0f32; kk * l.cout];
+            for o in 0..l.cout {
+                for k in 0..kk {
+                    wt[k * l.cout + o] = w[o * kk + k];
+                }
+            }
+            let mut dx = vec![0.0f32; if li > 0 { b * l.cin * px } else { 0 }];
+            let mut col = vec![0.0f32; kk * px];
+            let mut gw = vec![0.0f32; l.cout * kk];
+            let mut dcol = vec![0.0f32; if li > 0 { kk * px } else { 0 }];
+            for bb in 0..b {
+                let dy_img = &dy[bb * l.cout * px..(bb + 1) * l.cout * px];
+                im2col(
+                    &acts[li][bb * l.cin * px..(bb + 1) * l.cin * px],
+                    l.cin,
+                    p,
+                    &mut col,
+                );
+                // weights: dy (cout x px) times col transposed (px x kk)
+                let packed = pack_strided(px, kk, &col, 1, px);
+                sgemm(l.cout, kk, px, dy_img, px, &packed, &mut gw);
+                for (g, v) in grad[w_off..w_off + l.weights()].iter_mut().zip(&gw) {
+                    *g += v;
+                }
+                if li > 0 {
+                    // input: w transposed (kk x cout) times dy (cout x px), then back onto the picture
+                    let packed = pack_strided(l.cout, px, dy_img, px, 1);
+                    sgemm(kk, px, l.cout, &wt, l.cout, &packed, &mut dcol);
+                    col2im(
+                        &dcol,
+                        l.cin,
+                        p,
+                        &mut dx[bb * l.cin * px..(bb + 1) * l.cin * px],
+                    );
+                }
+            }
+            dy = dx;
+        }
+        grad
+    }
+
+    /// One Adam step (see `super::train_step`): the loss before the update.
+    #[allow(clippy::too_many_arguments)]
+    pub fn train_step(
+        layers: &[Layer],
+        params: &mut [f32],
+        adam: &mut Adam,
+        (x, target, mask): (&[f32], &[f32], &[f32]),
+        kind: Loss,
+        lr: f32,
+        b: usize,
+        p: usize,
+    ) -> f32 {
+        let denom = mask_denom(mask);
+        let acts = forward(layers, params, x, b, p);
+        let (loss, dy) = loss_and_dy(kind, acts.last().expect("a layer"), target, mask, denom, p);
+        let grad = backward(layers, params, &acts, dy, b, p);
+        adam.step(params, &grad, lr);
+        loss
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +635,72 @@ mod tests {
             );
         }
         assert!(last < 0.5 * first, "loss {first} -> {last}");
+    }
+    #[test]
+    fn fast_path_equals_the_plain_loops() {
+        let (b, p) = (3, 9);
+        let (params, x, target, mask) = toy_problem(&LAYERS, b, p, 11);
+        let a = forward(&LAYERS, &params, &x, b, p);
+        let f = fast::forward(&LAYERS, &params, &x, b, p);
+        for (u, v) in a.iter().zip(&f) {
+            let worst = u
+                .iter()
+                .zip(v)
+                .map(|(s, t)| (s - t).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 1e-4, "activations differ by {worst}");
+        }
+        assert_eq!(fast::infer(&LAYERS, &params, &x, b, p), *f.last().unwrap());
+        let denom = mask_denom(&mask);
+        for kind in [Loss::L1, Loss::L2] {
+            let (l1, dy) = loss_and_dy(kind, a.last().unwrap(), &target, &mask, denom, p);
+            let g1 = backward(&LAYERS, &params, &a, dy.clone(), b, p);
+            let g2 = fast::backward(&LAYERS, &params, &f, dy, b, p);
+            let scale = g1.iter().fold(1e-6f32, |m, v| m.max(v.abs()));
+            let worst = g1
+                .iter()
+                .zip(&g2)
+                .map(|(s, t)| (s - t).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                worst < 1e-4 * scale.max(1.0),
+                "{kind:?}: gradients differ by {worst} (largest {scale}, loss {l1})"
+            );
+        }
+        // ten Adam steps on both ends in the same weights
+        let (mut pa, mut pb) = (params.clone(), params);
+        let (mut aa, mut ab) = (Adam::new(pa.len()), Adam::new(pb.len()));
+        for _ in 0..10 {
+            let la = train_step(
+                &LAYERS,
+                &mut pa,
+                &mut aa,
+                (&x, &target, &mask),
+                Loss::L1,
+                3e-3,
+                b,
+                p,
+            );
+            let lb = fast::train_step(
+                &LAYERS,
+                &mut pb,
+                &mut ab,
+                (&x, &target, &mask),
+                Loss::L1,
+                3e-3,
+                b,
+                p,
+            );
+            assert!(
+                (la - lb).abs() < 1e-4 * la.abs().max(1.0),
+                "loss {la} against {lb}"
+            );
+        }
+        let worst = pa
+            .iter()
+            .zip(&pb)
+            .map(|(s, t)| (s - t).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-3, "weights differ by {worst}");
     }
 }

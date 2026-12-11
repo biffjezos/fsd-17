@@ -1,4 +1,4 @@
-//! Perception page: the depth network (Depth Anything V2 small, metric outdoor) running in Rust with burn, on the CPU
+//! Perception page: the depth network (Depth Anything V2 small, metric outdoor) running in Rust with its own engine, on the CPU
 //! or on WebGPU, chosen with a button. The page (`web/index.html`) only holds static markup; everything else,
 //! including the download, the decompression, the network and the drawing, is Rust.
 

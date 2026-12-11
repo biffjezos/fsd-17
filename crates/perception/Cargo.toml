@@ -1,6 +1,6 @@
 [package]
 name = "birdseye-perception"
-description = "Vision networks (depth, segmentation) in Rust: own ONNX engine, CPU and WebGPU in the browser; burn only for the small ground trainer"
+description = "Vision networks (depth, segmentation) in Rust: own ONNX engine, CPU and WebGPU in the browser; own small trainer"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
@@ -11,10 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 birdseye-core = { path = "../core" }
 fsd-nn = { path = "../nn" }
-burn = { version = "0.22", default-features = false, features = ["std", "flex", "autodiff", "optim"] }
-burn-store = "0.22"
 # CPU threads in the browser (needs nightly + build-std + cross-origin isolation, see tools/build_perception.sh)
-burn-flex = { version = "0.22", default-features = false, features = ["std", "simd"], optional = true }
 wasm-bindgen-rayon = { version = "1.3", optional = true }
 rayon = { version = "1", optional = true }
 # WebGPU, used directly by the networks (gpu_nn.rs) and the trainer (gpu_train.rs)
@@ -33,12 +30,11 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [features]
-default = ["gpu", "simd"]
-simd = ["dep:burn-flex", "burn-flex/simd"]
+default = ["gpu"]
 gpu = ["dep:wgpu"]
-threads = ["simd", "dep:wasm-bindgen-rayon", "dep:rayon", "burn-flex/rayon", "fsd-nn/rayon"]
+threads = ["dep:wasm-bindgen-rayon", "dep:rayon", "fsd-nn/rayon"]
 
-# the page's size is mostly the generated trainer and the browser glue; the network engine's loops are the speed
+# the network engine's loops are the speed
 [profile.release.package.fsd-nn]
 opt-level = 3
 
@@ -49,5 +45,5 @@ codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
-# not part of the root workspace: burn is heavy and only this page needs it
+# not part of the root workspace: wgpu and wasm-bindgen-rayon are heavy and only this page needs them
 [workspace]

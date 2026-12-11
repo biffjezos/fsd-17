@@ -1,20 +1,13 @@
 //! The tiny ground trainer (Biff's plan, 11 Dec 2026): a small convolutional net that learns, from the far view of road and sidewalk cells,
-//! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`) or, when Compute is WebGPU,
-//! on the graphics card with the hand-written kernels of `gpu_train.rs` (the same maths as `birdseye_core::convnet`), on data the
-//! memory collects while a clip or the camera runs (`birdseye_core::learn`), and is saved, loaded, exported and imported like the depth and
-//! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
+//! what the later close-up of the same cells looks like. It trains in the page on the CPU (`birdseye_core::convnet::fast`, matrix products) or,
+//! when Compute is WebGPU, on the graphics card with the hand-written kernels of `gpu_train.rs` (the same maths, checked against each other),
+//! on data the memory collects while a clip or the camera runs (`birdseye_core::learn`). The net is plain Rust (a flat weight vector), painting,
+//! scoring, saving and exporting read it on the CPU whichever side trained it; it is saved as the small file format of `GroundNet::to_bytes`. The metric and its limits are written in CLAUDE.md before the first run.
 use crate::gpu_train::GpuNet;
 use crate::{doc, el, now, out, set_class, settings, sleep, status, storage};
-use birdseye_core::convnet::{mask_denom, param_count, Layer, Loss};
+use birdseye_core::convnet::{fast, param_count, Adam, Layer, Lcg, Loss};
 use birdseye_core::grid::Grid;
 use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
-use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig};
-use burn::nn::PaddingConfig2d;
-use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
-use burn::tensor::activation::relu;
-use burn::tensor::{Bytes, Device, Tensor, TensorData};
-use burn_store::{BurnpackStore, ModuleSnapshot};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -54,49 +47,133 @@ const SAMPLES_SCORE: usize = 4;
 const DIFF_EXTRA: usize = 4;
 const ARCH_NAMES: [&str; 2] = ["Regression", "Diffusion"];
 
-#[derive(Module, Debug)]
+/// The ground net: a stack of 3x3 convolutions (ReLU after all but the last) and its weights as one flat vector (the order of
+/// `convnet::offsets`, the same the graphics card trains).
+#[derive(Clone)]
 pub struct GroundNet {
-    c1: Conv2d,
-    c2: Conv2d,
-    mid: Vec<Conv2d>,
-    c3: Conv2d,
+    layers: Vec<Layer>,
+    params: Vec<f32>,
 }
 
+/// First bytes of a saved ground net: the format name and version.
+const MAGIC: &[u8; 8] = b"FSDGND1\n";
+
 impl GroundNet {
-    fn new(size: usize, in_ch: usize, device: &Device) -> Self {
-        // the same start every time (a run can be repeated); the control run and the real run also start from the same weights
-        device.seed(NET_SEED);
+    fn new(size: usize, in_ch: usize) -> Self {
         let w = WIDTH[size];
-        let conv = |i: usize, o: usize| {
-            Conv2dConfig::new([i, o], [3, 3])
-                .with_padding(PaddingConfig2d::Same)
-                .init(device)
-        };
-        Self {
-            c1: conv(in_ch, w),
-            c2: conv(w, w),
-            mid: (0..EXTRA[size]).map(|_| conv(w, w)).collect(),
-            c3: conv(w, 3),
+        let mut chans = vec![in_ch, w, w];
+        chans.extend(std::iter::repeat_n(w, EXTRA[size]));
+        chans.push(3);
+        let layers: Vec<Layer> = chans
+            .windows(2)
+            .enumerate()
+            .map(|(i, c)| Layer {
+                cin: c[0],
+                cout: c[1],
+                relu: i + 2 < chans.len(),
+            })
+            .collect();
+        // the same start every time (a run can be repeated); the control run and the real run also start from the same weights.
+        // Uniform within +-1/sqrt(fan-in), weights and biases (the usual start of a convolution)
+        let mut rng = Lcg(NET_SEED);
+        let mut params = Vec::with_capacity(param_count(&layers));
+        for l in &layers {
+            let bound = 1.0 / ((l.cin * 9) as f32).sqrt();
+            params.extend((0..l.weights() + l.cout).map(|_| rng.uniform() * bound));
         }
+        Self { layers, params }
     }
-    /// `x`: batch x CH_IN x h x w. The answer is the far colour plus a learned correction, so a net that has learned nothing useful is
+    fn num_params(&self) -> usize {
+        self.params.len()
+    }
+    /// `x`: batch x CH_IN x p x p. The answer is the far colour plus a learned correction, so a net that has learned nothing useful is
     /// off by its random correction (the render shows noise) and not by the whole colour.
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let far = x.clone().narrow(1, 0, 3);
-        far + self.raw(x)
-    }
-    fn raw(&self, x: Tensor<4>) -> Tensor<4> {
-        let h = relu(self.c1.forward(x));
-        let mut h = relu(self.c2.forward(h));
-        for m in &self.mid {
-            h = relu(m.forward(h));
+    fn forward(&self, x: &[f32], b: usize, p: usize) -> Vec<f32> {
+        let mut out = self.raw(x, b, p);
+        for bi in 0..b {
+            for k in 0..3 * p * p {
+                out[bi * 3 * p * p + k] += x[bi * CH_IN * p * p + k];
+            }
         }
-        self.c3.forward(h)
+        out
     }
-    /// The diffusion net: the noise in `xt` (batch x 3 x h x w, colours in -1..1 plus noise), given the far view `cond` (CH_IN channels)
-    /// and the noise level `t` (batch x 1 x h x w).
-    fn eps(&self, xt: Tensor<4>, cond: Tensor<4>, t: Tensor<4>) -> Tensor<4> {
-        self.raw(Tensor::cat(vec![xt, cond, t], 1))
+    fn raw(&self, x: &[f32], b: usize, p: usize) -> Vec<f32> {
+        fast::infer(&self.layers, &self.params, x, b, p)
+    }
+    /// The diffusion net: the clean residual (see `Learn::colours`) in `xt` (batch x 3 x p x p, colours in -1..1 plus noise), given the far view
+    /// `cond` (CH_IN channels) and the noise level `t` (batch x 1 x p x p).
+    fn eps(&self, xt: &[f32], cond: &[f32], t: &[f32], b: usize, p: usize) -> Vec<f32> {
+        let pp = p * p;
+        let mut input = Vec::with_capacity(b * (4 + CH_IN) * pp);
+        for bi in 0..b {
+            input.extend_from_slice(&xt[bi * 3 * pp..(bi + 1) * 3 * pp]);
+            input.extend_from_slice(&cond[bi * CH_IN * pp..(bi + 1) * CH_IN * pp]);
+            input.extend_from_slice(&t[bi * pp..(bi + 1) * pp]);
+        }
+        self.raw(&input, b, p)
+    }
+
+    /// The file: the format name, the layer count and every layer's channels, then the weights (all little endian).
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        out.extend((self.layers.len() as u32).to_le_bytes());
+        for l in &self.layers {
+            out.extend((l.cin as u32).to_le_bytes());
+            out.extend((l.cout as u32).to_le_bytes());
+        }
+        out.extend(self.params.iter().flat_map(|v| v.to_le_bytes()));
+        out
+    }
+
+    /// Replaces the weights with those of a saved net of exactly this shape; says what is wrong otherwise and changes nothing.
+    fn load_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let u32_at = |at: usize| -> Option<usize> {
+            bytes
+                .get(at..at + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        if !bytes.starts_with(MAGIC) {
+            return Err("this is not a ground model of this app's format (models saved by builds before the burn library was removed have to be trained again)".into());
+        }
+        let n = u32_at(MAGIC.len()).ok_or("the file ends inside its header")?;
+        if n != self.layers.len() {
+            return Err(format!(
+                "the file has {n} layers, this net {}",
+                self.layers.len()
+            ));
+        }
+        for (i, l) in self.layers.iter().enumerate() {
+            let at = MAGIC.len() + 4 + 8 * i;
+            let (cin, cout) = (
+                u32_at(at).ok_or("the file ends inside its header")?,
+                u32_at(at + 4).ok_or("the file ends inside its header")?,
+            );
+            if (cin, cout) != (l.cin, l.cout) {
+                return Err(format!(
+                    "layer {} of the file is {cin} -> {cout} channels, this net {} -> {}",
+                    i + 1,
+                    l.cin,
+                    l.cout
+                ));
+            }
+        }
+        let data = &bytes[MAGIC.len() + 4 + 8 * n..];
+        if data.len() != 4 * self.params.len() {
+            return Err(format!(
+                "the file holds {} weights, this net {}",
+                data.len() / 4,
+                self.params.len()
+            ));
+        }
+        let new: Vec<f32> = data
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        if new.iter().any(|v| !v.is_finite()) {
+            return Err("the file holds weights that are not numbers".into());
+        }
+        self.params = new;
+        Ok(())
     }
 }
 
@@ -122,9 +199,8 @@ struct Learn {
     size: usize,
     arch: usize,
     rng: u64,
-    device: Device,
     net: Option<GroundNet>,
-    opt: Option<ModuleOptimizer>,
+    opt: Option<Adam>,
     /// the net on the graphics card with its optimizer (Compute = WebGPU); `net` stays the CPU copy that painting, scoring and saving read,
     /// brought up to date after every burst of GPU steps. Dropped whenever the CPU net is replaced (load, reset, import, control run).
     gpu: Option<Rc<GpuNet>>,
@@ -200,10 +276,6 @@ fn toggle_training() {
 /// "Score only" (a setting): collect patches and score the loaded model on them, never train and never overwrite the saved model.
 fn frozen() -> bool {
     settings::on("freeze")
-}
-
-fn device() -> Device {
-    Device::flex().autodiff()
 }
 
 fn key(size: usize, arch: usize) -> String {
@@ -331,72 +403,17 @@ fn unb64(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/// Every float parameter of a net as one flat vector (the order of `convnet::offsets`: weights then bias, layer by layer) and the shape of each.
-struct Flatten {
-    data: Vec<f32>,
-    shapes: Vec<Vec<usize>>,
-}
-impl ModuleVisitor for Flatten {
-    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
-        let t = param.val();
-        self.shapes.push(t.dims().to_vec());
-        self.data
-            .extend(t.into_data().try_to_vec::<f32>().unwrap_or_default());
-    }
-}
-
-/// Puts flat values back into a net of the same shape, parameter by parameter in the same order (the ids stay).
-struct Unflatten<'a>(&'a [f32], Device);
-impl ModuleMapper for Unflatten<'_> {
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let device = self.1.clone();
-        let n: usize = param.val().dims().iter().product();
-        let (now, rest) = self.0.split_at(n);
-        self.0 = rest;
-        let now = now.to_vec();
-        param.map(move |t| Tensor::<D>::from_data(TensorData::new(now, t.dims()), &device))
-    }
-}
-
-/// The layers of a ground net (3x3 convolutions, ReLU after all but the last) and its flat weights, for the graphics card.
-fn flat_net(net: &GroundNet) -> Result<(Vec<Layer>, Vec<f32>), String> {
-    let mut f = Flatten {
-        data: vec![],
-        shapes: vec![],
-    };
-    net.visit(&mut f);
-    let weights: Vec<&Vec<usize>> = f.shapes.iter().step_by(2).collect();
-    let layers: Vec<Layer> = weights
-        .iter()
-        .enumerate()
-        .map(|(i, s)| Layer {
-            cin: s[1],
-            cout: s[0],
-            relu: i + 1 < weights.len(),
-        })
-        .collect();
-    if f.shapes.len() != 2 * layers.len() || param_count(&layers) != f.data.len() {
-        return Err("the net is not a stack of 3x3 convolutions".into());
-    }
-    Ok((layers, f.data))
-}
-
 fn weights_of(net: &GroundNet) -> Vec<u8> {
-    let mut store = BurnpackStore::from_bytes(None);
-    net.save_into(&mut store).expect("save the ground net");
-    store.get_bytes().expect("pack the ground net").to_vec()
+    net.to_bytes()
 }
 
 fn load_weights(net: &mut GroundNet, bytes: &[u8]) -> Result<(), String> {
-    let mut store = BurnpackStore::from_bytes(Some(Bytes::from_bytes_vec(bytes.to_vec())));
-    net.load_from(&mut store).map_err(|e| format!("{e}"))?;
-    Ok(())
+    net.load_bytes(bytes)
 }
 
 impl Learn {
     fn new(size: usize, arch: usize) -> Self {
-        let device = device();
-        let mut net = GroundNet::new(size, in_channels(arch), &device);
+        let mut net = GroundNet::new(size, in_channels(arch));
         let init_bytes = weights_of(&net);
         let mut steps = 0;
         // a saved model of this size is loaded like the depth and segmentation weights
@@ -426,7 +443,6 @@ impl Learn {
             size,
             arch,
             rng: 0x2545_f491_4f6c_dd1d,
-            device,
             net: Some(net),
             opt: None,
             gpu: None,
@@ -448,15 +464,11 @@ impl Learn {
     }
 
     fn new_net(&self) -> GroundNet {
-        GroundNet::new(self.size, in_channels(self.arch), &self.device)
+        GroundNet::new(self.size, in_channels(self.arch))
     }
 
     fn params(&self) -> usize {
-        self.net.as_ref().map_or(0, |n| n.num_params())
-    }
-
-    fn tensor(&self, v: Vec<f32>, shape: [usize; 4]) -> Tensor<4> {
-        Tensor::<4>::from_data(TensorData::new(v, shape), &self.device)
+        self.net.as_ref().map_or(0, GroundNet::num_params)
     }
 
     fn normal(&mut self, n: usize) -> Vec<f32> {
@@ -518,26 +530,23 @@ impl Learn {
         })
     }
 
-    /// One Adam step on the CPU on a random batch.
-    fn step_raw(&mut self, shuffled: bool) -> Option<Tensor<1>> {
+    /// One Adam step on the CPU on a random batch: the loss before the step.
+    fn step_raw(&mut self, shuffled: bool) -> Option<f32> {
         let bt = self.next_batch(shuffled)?;
-        let net = self.net.take()?;
-        let denom = mask_denom(&bt.mask);
-        let m = self.tensor(bt.mask, [BATCH, 1, P, P]);
-        let x = self.tensor(bt.input, [BATCH, in_channels(self.arch), P, P]);
-        let t = self.tensor(bt.target, [BATCH, 3, P, P]);
-        let d = net.raw(x) - t;
-        let per = match bt.loss {
-            Loss::L1 => d.abs(),
-            Loss::L2 => d.clone() * d,
-        };
-        let loss = (per * m).sum().div_scalar(denom);
-        let shown = loss.clone().detach();
-        let grads = GradientsParams::from_grads(loss.backward(), &net);
-        let opt = self.opt.get_or_insert_with(|| AdamConfig::new().init());
-        self.net = Some(opt.step(LR, net, grads));
+        let net = self.net.as_mut()?;
+        let adam = self.opt.get_or_insert_with(|| Adam::new(net.params.len()));
+        let loss = fast::train_step(
+            &net.layers,
+            &mut net.params,
+            adam,
+            (&bt.input, &bt.target, &bt.mask),
+            bt.loss,
+            LR as f32,
+            BATCH,
+            P,
+        );
         self.steps += 1;
-        Some(shown)
+        Some(loss)
     }
 
     fn time_step(&mut self, ms: f64) {
@@ -551,7 +560,7 @@ impl Learn {
     /// One step on the CPU: the loss is read at once.
     fn step(&mut self, shuffled: bool) -> Option<f32> {
         let t0 = now();
-        let l = self.step_raw(shuffled)?.into_scalar();
+        let l = self.step_raw(shuffled)?;
         self.loss = l;
         self.time_step(now() - t0);
         Some(l)
@@ -573,20 +582,15 @@ impl Learn {
         steps: usize,
         prev: Option<(&[f32], &[bool])>,
     ) -> Vec<f32> {
-        let cond_vec = cond.clone();
-        let condt = self.tensor(cond, [b, CH_IN, h, w]);
         if self.arch == 0 {
             return net
-                .forward(condt)
-                .into_data()
-                .try_to_vec::<f32>()
-                .unwrap_or_default()
+                .forward(&cond, b, h)
                 .into_iter()
                 .map(|v| v.clamp(0.0, 1.0))
                 .collect();
         }
-        let n = b * h * w;
-        let far_of = |k: usize| cond_vec[k];
+        let hw = h * w;
+        let n = b * hw;
         // the noise level every cell starts from
         let start: Vec<f32> = (0..n)
             .map(|i| match prev {
@@ -594,59 +598,59 @@ impl Learn {
                 _ => T_MAX,
             })
             .collect();
-        let mut init = noise;
+        let mut x = noise;
         if let Some((p, has)) = prev {
             for bi in 0..b {
-                for i in 0..h * w {
-                    if has[bi * h * w + i] {
+                for i in 0..hw {
+                    if has[bi * hw + i] {
                         let ab = alpha_bar(T_PREV);
                         for c in 0..3 {
-                            let k = (bi * 3 + c) * h * w + i;
-                            let far = far_of(bi * CH_IN * h * w + c * h * w + i);
+                            let k = (bi * 3 + c) * hw + i;
+                            let far = cond[bi * CH_IN * hw + c * hw + i];
                             let r = ((p[k] - far) / RES).clamp(-1.0, 1.0);
-                            init[k] = ab.sqrt() * r + (1.0 - ab).sqrt() * init[k];
+                            x[k] = ab.sqrt() * r + (1.0 - ab).sqrt() * x[k];
                         }
                     }
                 }
             }
         }
-        let mut x = self.tensor(init, [b, 3, h, w]);
+        // the noise level of every cell after a fraction `f` of the way down
+        let level =
+            |f: f32| -> Vec<f32> { start.iter().map(|&t0| t0 - (t0 - T_MIN) * f).collect() };
         for k in 0..steps {
-            let level =
-                |f: f32| -> Vec<f32> { start.iter().map(|&t0| t0 - (t0 - T_MIN) * f).collect() };
             let t = level(k as f32 / steps as f32);
-            let sa = self.tensor(
-                t.iter().map(|&t| alpha_bar(t).sqrt()).collect(),
-                [b, 1, h, w],
-            );
-            let sb = self.tensor(
-                t.iter().map(|&t| (1.0 - alpha_bar(t)).sqrt()).collect(),
-                [b, 1, h, w],
-            );
-            let tp = self.tensor(t, [b, 1, h, w]);
-            let x0 = net.eps(x.clone(), condt.clone(), tp).clamp(-1.0, 1.0);
-            let eps = (x - x0.clone() * sa) / sb;
-            x = if k + 1 == steps {
-                x0
-            } else {
-                let tn = level((k + 1) as f32 / steps as f32);
-                let san = self.tensor(
-                    tn.iter().map(|&t| alpha_bar(t).sqrt()).collect(),
-                    [b, 1, h, w],
-                );
-                let sbn = self.tensor(
-                    tn.iter().map(|&t| (1.0 - alpha_bar(t)).sqrt()).collect(),
-                    [b, 1, h, w],
-                );
-                x0 * san + eps * sbn
-            };
+            let mut x0 = net.eps(&x, &cond, &t, b, h);
+            for v in &mut x0 {
+                *v = v.clamp(-1.0, 1.0);
+            }
+            if k + 1 == steps {
+                x = x0;
+                break;
+            }
+            let tn = level((k + 1) as f32 / steps as f32);
+            for bi in 0..b {
+                for i in 0..hw {
+                    let (sa, sb) = (
+                        alpha_bar(t[bi * hw + i]).sqrt(),
+                        (1.0 - alpha_bar(t[bi * hw + i])).sqrt(),
+                    );
+                    let (san, sbn) = (
+                        alpha_bar(tn[bi * hw + i]).sqrt(),
+                        (1.0 - alpha_bar(tn[bi * hw + i])).sqrt(),
+                    );
+                    for c in 0..3 {
+                        let at = (bi * 3 + c) * hw + i;
+                        let eps = (x[at] - x0[at] * sa) / sb;
+                        x[at] = x0[at] * san + eps * sbn;
+                    }
+                }
+            }
         }
-        (x * RES + condt.narrow(1, 0, 3))
-            .into_data()
-            .try_to_vec::<f32>()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| v.clamp(0.0, 1.0))
+        (0..b * 3 * hw)
+            .map(|at| {
+                let (bi, c, i) = (at / (3 * hw), at / hw % 3, at % hw);
+                (x[at] * RES + cond[bi * CH_IN * hw + c * hw + i]).clamp(0.0, 1.0)
+            })
             .collect()
     }
 
@@ -994,8 +998,8 @@ async fn gpu_ready() -> Result<Rc<GpuNet>, String> {
     if let Some(g) = with(|l| l.gpu.clone()) {
         return Ok(g);
     }
-    let (layers, flat) =
-        with(|l| l.net.as_ref().map(flat_net)).ok_or("there is no net to train")??;
+    let (layers, flat) = with(|l| l.net.as_ref().map(|n| (n.layers.clone(), n.params.clone())))
+        .ok_or("there is no net to train")?;
     let g = Rc::new(GpuNet::new(&layers, BATCH, P, &flat).await?);
     with(|l| l.gpu = Some(g.clone()));
     Ok(g)
@@ -1009,26 +1013,17 @@ async fn gpu_pull(g: &Rc<GpuNet>) -> Result<(), String> {
         if !l.gpu.as_ref().is_some_and(|x| Rc::ptr_eq(x, g)) {
             return Ok(());
         }
-        let Some(cpu) = l.net.take() else {
+        let Some(cpu) = l.net.as_mut() else {
             return Ok(());
         };
-        let (_, old) = match flat_net(&cpu) {
-            Ok(x) => x,
-            Err(e) => {
-                l.net = Some(cpu);
-                return Err(e);
-            }
-        };
-        if old.len() != flat.len() {
-            l.net = Some(cpu);
+        if cpu.params.len() != flat.len() {
             return Err(format!(
                 "the net on the graphics card has {} parameters, the CPU net {}",
                 flat.len(),
-                old.len()
+                cpu.params.len()
             ));
         }
-        let device = l.device.clone();
-        l.net = Some(cpu.map(&mut Unflatten(&flat, device)));
+        cpu.params = flat;
         Ok(())
     })
 }
