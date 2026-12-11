@@ -206,6 +206,11 @@ fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
 
 const VIEW_NAMES: [&str; 6] = ["camera", "seg", "depth", "map", "render", "quiet"];
 
+/// The Depth and Segmentation views are tools of development mode.
+fn view_allowed(v: usize) -> bool {
+    !matches!(VIEW_NAMES.get(v), Some(&"depth") | Some(&"seg")) || settings::on("dev")
+}
+
 /// Switches to the Views pane showing the settings of one view (0..5, numbered like VIEW).
 pub(crate) fn show_view_settings(v: usize) {
     SETVIEW.with(|x| x.set(v.min(5)));
@@ -268,9 +273,10 @@ fn set_view(v: usize) {
 /// Tap on the selector: the next view in a fixed order.
 fn cycle_view() {
     const ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
+    let order: Vec<usize> = ORDER.into_iter().filter(|v| view_allowed(*v)).collect();
     let cur = VIEW.with(Cell::get);
-    let i = ORDER.iter().position(|v| *v == cur).unwrap_or(0);
-    set_view(ORDER[(i + 1) % ORDER.len()]);
+    let i = order.iter().position(|v| *v == cur).unwrap_or(0);
+    set_view(order[(i + 1) % order.len()]);
 }
 
 fn bar_set_open(open: bool) {
@@ -366,12 +372,20 @@ fn choose(group: &str, value: &str) {
         return;
     }
     match group {
-        "setview" => {
-            SETVIEW.with(|x| x.set(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0)));
-        }
-        "view" => {
-            set_view(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0));
-            return;
+        "setview" | "view" => {
+            let Some(v) = VIEW_NAMES.iter().position(|n| *n == value) else {
+                status(&format!("There is no view {value}"), true);
+                return;
+            };
+            if !view_allowed(v) {
+                status("Depth and Segmentation need development mode", true);
+                return;
+            }
+            if group == "view" {
+                set_view(v);
+                return;
+            }
+            SETVIEW.with(|x| x.set(v));
         }
         "source" => {
             SOURCE.with(|x| x.set(u8::from(value == "file")));
@@ -808,6 +822,22 @@ fn bind_switches() {
 fn apply_dev() {
     let on = settings::on("dev");
     set_class("dev-body", "d-none", !on);
+    // Depth and Segmentation are views of development mode: their buttons, in the selector and in Views, are only there with it
+    each("[data-group=view], [data-group=setview]", |e| {
+        let name = e.get_attribute("data-value").unwrap_or_default();
+        if name == "depth" || name == "seg" {
+            let _ = e.class_list().toggle_with_force("d-none", !on);
+        }
+    });
+    if !on {
+        if !view_allowed(VIEW.with(Cell::get)) {
+            set_view(0);
+        }
+        if !view_allowed(SETVIEW.with(Cell::get)) {
+            SETVIEW.with(|x| x.set(0));
+            sync_groups();
+        }
+    }
     learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too

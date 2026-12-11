@@ -23,6 +23,7 @@ const cpu = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInf
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 if (process.env.POWER) await ctx.addInitScript((v) => localStorage.setItem('fsd-power', v), process.env.POWER);
 if (process.env.PHONE) await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
+await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Depth and Segmentation views exist only in development mode
 const page = await ctx.newPage();
 page.on('pageerror', (e) => console.log('[pageerror] ' + e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
