@@ -429,16 +429,16 @@ impl Step {
 impl Plan {
     /// Plans a model for one input shape (the model must have a single input); the weights are copied.
     pub fn new(model: &Model, input_shape: &[usize]) -> Result<Self, String> {
-        Self::plan(model, model.initializers.clone(), input_shape)
+        Self::build(model, model.initializers.clone(), input_shape)
     }
 
     /// The same, taking the weights out of the model (no second copy of them is made).
     pub fn from_model(mut model: Model, input_shape: &[usize]) -> Result<Self, String> {
         let inits = std::mem::take(&mut model.initializers);
-        Self::plan(&model, inits, input_shape)
+        Self::build(&model, inits, input_shape)
     }
 
-    fn plan(
+    fn build(
         model: &Model,
         initializers: std::collections::HashMap<String, Tensor>,
         input_shape: &[usize],
