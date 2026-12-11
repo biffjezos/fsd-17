@@ -1,4 +1,4 @@
-// Where the networks run (Compute = WebGPU build) and the card reserved for training, in headless Chromium (SwiftShader is the only adapter
+// Where the networks run (Compute = Auto: card and CPU worker) and the card reserved for training, in headless Chromium (SwiftShader is the only adapter
 // in the sandbox: the "GPU" is software, so on it the CPU is the faster place, which is exactly what the rule has to find out).
 //   PATCHES=<file.fsp> node tools/test_placement.mjs
 // Limits set before the first run:
@@ -33,7 +33,6 @@ await ctx.addInitScript(() => {
   localStorage.setItem('fsd-depthsize', '0');
   localStorage.setItem('fsd-segsize', '0');
   localStorage.setItem('fsd-dev', '1');
-  localStorage.setItem('fsd-compute', 'gpu');
   localStorage.setItem('fsd-trainsize', 'tiny');
 });
 const page = await ctx.newPage();
@@ -46,7 +45,8 @@ await page.waitForFunction(() => /Networks loaded|failed/.test(document.getEleme
 await page.dispatchEvent('#menu-btn', 'click');
 await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
 const where = async () => {
-  // the statistics are redrawn when the pane is opened
+  // the statistics are redrawn when the pane is opened (and only while the settings window is)
+  if (!(await page.evaluate(() => document.getElementById('settings').classList.contains('show')))) await page.dispatchEvent('#menu-btn', 'click');
   await page.dispatchEvent('.fsd-nav[data-pane=about]', 'click');
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   return page.evaluate(() => {
@@ -68,7 +68,7 @@ const d = line.split('\n').find((l) => l.startsWith('depth:')) || '';
 const g = Number((d.match(/GPU (\d+) ms/) || [])[1]);
 const c = Number((d.match(/CPU (\d+) ms/) || [])[1]);
 check(g > 0 && c > 0, `1. both places of the depth network measured by themselves in ${Math.round((Date.now() - t0) / 1000)} s (GPU ${g} ms, CPU ${c} ms)`);
-const goes = (d.match(/goes to (CPU|GPU)/) || [])[1];
+const goes = (d.match(/goes to the (CPU|GPU)/) || [])[1];
 const faster = c < g ? 'CPU' : 'GPU';
 const sg = line.split('\n').find((l) => /^segmentation:/.test(l)) || '';
 console.log(sg);
