@@ -6,6 +6,7 @@
 //  3 the two text settings (playlist, field of view) and the picked file (name and bytes) come back
 //  4 old keys of earlier builds (fsd-ground-size, fsd-map, fsd-depth-tier, fsd-ui-sw-speed, fsd-playlist, ...) are read once into the new keys
 //  5 an invalid stored value falls back to the default and nothing throws
+//  1b the view on screen, the view whose settings are open and the source (camera or file) are settings too: the same view is on screen after a reload
 //  6 the page keeps no storage key that is not either a setting, a trained model or the reload guard
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -42,6 +43,7 @@ const CHOICES = {
   scene: 'indoor', depthsize: '0', segsize: '0', livenets: 'both', motion: 'on', mapsize: '1', camheight: '1.6', units: 'mph',
   colseg: 'houses', 'colour-houses': 'camera', 'colour-green': 'learned', 'colour-vehicles': 'camera', 'colour-people': 'learned', 'colour-signs': 'camera',
   trainsize: 'medium', trainarch: 'diffusion', power: 'saving',
+  setview: 'map', source: 'file',
 };
 const FLAGS = ['speed', 'ui-live', 'ui-train', 'ui-status', 'ui-viewbar', 'ui-fs', 'ui-build', 'ui-legend', 'ui-centre', 'reuse', 'quiet-show', 'train', 'train-cam', 'freeze'];
 const FLAG_DEFAULT = { speed: 1, 'ui-live': 1, 'ui-train': 1, 'ui-status': 1, 'ui-viewbar': 1, 'ui-fs': 1, 'ui-build': 1, 'ui-legend': 1, 'ui-centre': 1, reuse: 1 };
@@ -65,8 +67,12 @@ const groupOf = (k) => (k.startsWith('colour-') ? 'gview' : k);
   await page.evaluate(() => localStorage.setItem('fsd-fov-long', '77'));
   await page.setInputFiles('#pc-file', { name: 'my-ride.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not really a video, only bytes') });
   await page.waitForTimeout(1500); // the file is kept in the background
-  CHOICES.threads = 'half'; // the thread count reloads the page, so it is chosen last
-  await Promise.all([page.waitForNavigation({ timeout: 30000 }), click(page, '[data-group=threads][data-value=half]')]);
+  await click(page, '[data-group=view][data-value=map]');
+  CHOICES.view = 'map';
+  CHOICES.threads = 'half'; // the thread count reloads the page (when the multi-threaded build exists), so it is chosen last
+  const mt = fs.existsSync(path.join(root, 'pkg-mt'));
+  await Promise.all([mt ? page.waitForNavigation({ timeout: 30000 }) : Promise.resolve(), click(page, '[data-group=threads][data-value=half]')]);
+  await page.waitForTimeout(500);
   await page.close();
   page = await open(ctx);
 
@@ -123,7 +129,7 @@ const groupOf = (k) => (k.startsWith('colour-') ? 'gview' : k);
   check('5 invalid stored value falls back to the default', th === 'all', th);
   // 6 no stray keys
   const keys = await page.evaluate(() => Object.keys(localStorage));
-  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|livenets|motion|mapsize|camheight|fov-long|units|speed|ui-[a-z]+|colseg|colour-[a-z]+|reuse|quiet-list|quiet-show|dev|train|train-cam|freeze|trainsize|trainarch|trainseg|trainwhere)$/.test(k);
+  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|livenets|motion|mapsize|camheight|fov-long|units|speed|ui-[a-z]+|colseg|colour-[a-z]+|reuse|quiet-list|quiet-show|dev|train|train-cam|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
   const stray = keys.filter((k) => !known(k) && !/^fsd-(ground-view|ground-size|ground-arch|view-[a-z]+|map|cam-height|depth-tier|seg-tier|ui-sw-.+|playlist|ground-reuse|yt-show)$/.test(k));
   check('6 no storage key outside the settings table', stray.length === 0, stray.join(','));
   await ctx.close();

@@ -10,6 +10,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+#[cfg(feature = "gpu")]
+mod gpu_train;
+#[cfg(not(feature = "gpu"))]
+#[path = "gpu_train_none.rs"]
+mod gpu_train;
 mod gravity;
 mod keep;
 mod learn;
@@ -102,7 +107,7 @@ fn doc() -> web_sys::Document {
 }
 /// True while the picture comes from a video file: the phone's own sensors say nothing about where that camera pointed.
 pub(crate) fn source_is_file() -> bool {
-    SOURCE.with(Cell::get) == 1
+    settings::is("source", "file")
 }
 
 fn now() -> f64 {
@@ -158,12 +163,6 @@ fn backend_name() -> &'static str {
 }
 
 thread_local! {
-    /// What the screen shows: 0 camera, 1 segmentation, 2 depth.
-    static VIEW: Cell<usize> = const { Cell::new(0) };
-    /// The view whose settings the Views pane shows (same numbering as VIEW)
-    static SETVIEW: Cell<usize> = const { Cell::new(0) };
-    /// 0 = the camera, 1 = a video file
-    static SOURCE: Cell<u8> = const { Cell::new(0) };
     static BAR_OPEN: Cell<bool> = const { Cell::new(false) };
     static BAR_SWALLOW: Cell<bool> = const { Cell::new(false) };
     static BAR_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
@@ -179,7 +178,7 @@ thread_local! {
 
 /// Whether the Render view is the one on screen.
 pub(crate) fn render_view() -> bool {
-    VIEW.with(Cell::get) == 4
+    view() == 4
 }
 
 fn set_class(id: &str, class: &str, on: bool) {
@@ -204,11 +203,32 @@ fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
     }
 }
 
-const VIEW_NAMES: [&str; 6] = ["camera", "seg", "depth", "map", "render", "quiet"];
+const VIEW_NAMES: &[&str] = settings::VIEWS;
 
-/// Switches to the Views pane showing the settings of one view (0..5, numbered like VIEW).
+/// The view on screen (setting `view`), numbered like `VIEW_NAMES`.
+fn view() -> usize {
+    VIEW_NAMES
+        .iter()
+        .position(|n| settings::is("view", n))
+        .unwrap_or(0)
+}
+
+/// The view whose settings the Views pane shows (setting `setview`).
+fn setview() -> usize {
+    VIEW_NAMES
+        .iter()
+        .position(|n| settings::is("setview", n))
+        .unwrap_or(0)
+}
+
+/// The Depth and Segmentation views are tools of development mode.
+fn view_allowed(v: usize) -> bool {
+    !matches!(VIEW_NAMES.get(v), Some(&"depth") | Some(&"seg")) || settings::on("dev")
+}
+
+/// Switches to the Views pane showing the settings of one view (0..5, numbered like `VIEW_NAMES`).
 pub(crate) fn show_view_settings(v: usize) {
-    SETVIEW.with(|x| x.set(v.min(5)));
+    settings::set("setview", VIEW_NAMES[v.min(5)]);
     sync_groups();
     show_pane("view");
 }
@@ -222,19 +242,9 @@ fn setting_key(group: &str) -> String {
     }
 }
 
-/// The value a button group shows: what is not a setting is the page's own state, the rest is the setting.
+/// The value a button group shows: always the setting it sets.
 fn group_value(g: &str) -> String {
-    match g {
-        "view" => VIEW_NAMES[VIEW.with(Cell::get)].into(),
-        "setview" => VIEW_NAMES[SETVIEW.with(Cell::get)].into(),
-        "source" => if SOURCE.with(Cell::get) == 1 {
-            "file"
-        } else {
-            "cam"
-        }
-        .into(),
-        _ => settings::get(&setting_key(g)),
-    }
+    settings::get(&setting_key(g))
 }
 
 /// Marks the active button of every button group.
@@ -246,19 +256,19 @@ fn sync_groups() {
             .class_list()
             .toggle_with_force("active", group_value(&g) == v);
     });
-    let sv = VIEW_NAMES[SETVIEW.with(Cell::get)];
+    let sv = VIEW_NAMES[setview()];
     each(".vset", |e| {
         let _ = e
             .class_list()
             .toggle_with_force("on", e.get_attribute("data-view").as_deref() == Some(sv));
     });
-    set_class("legend", "d-none", VIEW.with(Cell::get) != 2);
-    el::<web_sys::HtmlButtonElement>("centerbtn").set_disabled(VIEW.with(Cell::get) != 3);
+    set_class("legend", "d-none", view() != 2);
+    el::<web_sys::HtmlButtonElement>("centerbtn").set_disabled(view() != 3);
 }
 
 /// Switches the view (from the selector or the code), starts or stops the GPS as the map needs it.
 fn set_view(v: usize) {
-    VIEW.with(|x| x.set(v));
+    settings::set("view", VIEW_NAMES[v]);
     sync_groups();
     show_view();
     update_gps();
@@ -268,9 +278,10 @@ fn set_view(v: usize) {
 /// Tap on the selector: the next view in a fixed order.
 fn cycle_view() {
     const ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
-    let cur = VIEW.with(Cell::get);
-    let i = ORDER.iter().position(|v| *v == cur).unwrap_or(0);
-    set_view(ORDER[(i + 1) % ORDER.len()]);
+    let order: Vec<usize> = ORDER.into_iter().filter(|v| view_allowed(*v)).collect();
+    let cur = view();
+    let i = order.iter().position(|v| *v == cur).unwrap_or(0);
+    set_view(order[(i + 1) % order.len()]);
 }
 
 fn bar_set_open(open: bool) {
@@ -366,15 +377,23 @@ fn choose(group: &str, value: &str) {
         return;
     }
     match group {
-        "setview" => {
-            SETVIEW.with(|x| x.set(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0)));
-        }
-        "view" => {
-            set_view(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0));
-            return;
+        "setview" | "view" => {
+            let Some(v) = VIEW_NAMES.iter().position(|n| *n == value) else {
+                status(&format!("There is no view {value}"), true);
+                return;
+            };
+            if !view_allowed(v) {
+                status("Depth and Segmentation need development mode", true);
+                return;
+            }
+            if group == "view" {
+                set_view(v);
+                return;
+            }
+            settings::set("setview", VIEW_NAMES[v]);
         }
         "source" => {
-            SOURCE.with(|x| x.set(u8::from(value == "file")));
+            settings::set("source", if value == "file" { "file" } else { "cam" });
             learn::update_label();
         }
         _ => {
@@ -511,7 +530,7 @@ fn open_settings() {
     t("about-gpu", if gpu { "available" } else { "not available" });
     t("about-backend", backend_name());
     // the Views pane opens on the settings of the view that is on screen
-    SETVIEW.with(|x| x.set(VIEW.with(Cell::get)));
+    settings::set("setview", VIEW_NAMES[view()]);
     sync_groups();
     for id in ["backdrop", "settings"] {
         let _ = el::<web_sys::HtmlElement>(id)
@@ -538,7 +557,7 @@ fn set_live_button(on: bool) {
 
 /// Draws the chosen view into the full-screen canvas, at the size of the camera picture.
 fn show_view() {
-    let v = VIEW.with(Cell::get);
+    let v = view();
     map::show(v == 3);
     render::show(v == 4);
     quiet::show(v == 5);
@@ -548,7 +567,7 @@ fn show_view() {
     let base: HtmlCanvasElement = el("pc-in");
     let (w, h) = (base.width(), base.height());
     let seg_ready = el::<HtmlCanvasElement>("pc-segview").width() > 16;
-    let id = match VIEW.with(Cell::get) {
+    let id = match view() {
         1 if seg_ready => "pc-segview",
         2 if DEPTH_DRAWN.with(Cell::get) => "pc-depth",
         _ => "pc-in",
@@ -564,7 +583,7 @@ fn show_view() {
 /// A run on a picked file ended: show its result full screen and close the settings.
 fn after_file(view: usize, line: &str) {
     HAVE_FRAME.with(|f| f.set(true));
-    VIEW.with(|v| v.set(view));
+    settings::set("view", VIEW_NAMES[view]);
     sync_groups();
     show_view();
     close_settings();
@@ -661,7 +680,7 @@ fn show_speed() {
     let live = LIVE.with(Cell::get);
     t(
         "spd-sub",
-        &match (SOURCE.with(Cell::get) == 1, live, note.is_empty()) {
+        &match (source_is_file(), live, note.is_empty()) {
             (false, false, _) => "Camera off".to_string(),
             (false, true, true) => "Live".to_string(),
             (false, true, false) => format!("Live · {note}"),
@@ -673,8 +692,8 @@ fn show_speed() {
 
 /// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).
 fn update_gps() {
-    let live_speed = LIVE.with(Cell::get) && SOURCE.with(Cell::get) == 0 && settings::on("speed");
-    if live_speed || VIEW.with(Cell::get) == 3 {
+    let live_speed = LIVE.with(Cell::get) && !source_is_file() && settings::on("speed");
+    if live_speed || view() == 3 {
         start_gps();
     } else {
         stop_gps();
@@ -808,12 +827,28 @@ fn bind_switches() {
 fn apply_dev() {
     let on = settings::on("dev");
     set_class("dev-body", "d-none", !on);
+    // Depth and Segmentation are views of development mode: their buttons, in the selector and in Views, are only there with it
+    each("[data-group=view], [data-group=setview]", |e| {
+        let name = e.get_attribute("data-value").unwrap_or_default();
+        if name == "depth" || name == "seg" {
+            let _ = e.class_list().toggle_with_force("d-none", !on);
+        }
+    });
+    if !on {
+        if !view_allowed(view()) {
+            set_view(0);
+        }
+        if !view_allowed(setview()) {
+            settings::set("setview", VIEW_NAMES[0]);
+            sync_groups();
+        }
+    }
     learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
         // a video file chosen as the source cannot be changed back without the Development tab: back to the camera
-        if SOURCE.with(Cell::get) == 1 && !LIVE.with(Cell::get) {
+        if source_is_file() && !LIVE.with(Cell::get) {
             choose("source", "cam");
             sync_groups();
         }
@@ -953,7 +988,7 @@ pub fn main() {
             .and_then(|f| f.get(0))
             .is_some_and(|f| f.type_().starts_with("video"));
         if is_video && !LIVE.with(Cell::get) {
-            SOURCE.with(|x| x.set(1));
+            settings::set("source", "file");
             sync_groups();
             show_speed();
         }
@@ -963,7 +998,12 @@ pub fn main() {
             .and_then(|f| f.get(0))
         {
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = keep::save(&f).await;
+                if let Err(e) = keep::save(&f).await {
+                    status(
+                        &format!("The picked file could not be kept for the next visit: {e:?}"),
+                        true,
+                    );
+                }
             });
         }
     });
@@ -1035,8 +1075,8 @@ pub fn main() {
         b.set_disabled(true);
         b.set_title("WebGPU is not available in this browser");
     }
-    sync_groups();
-    show_speed();
+    // the screen of the last visit
+    set_view(view());
     el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&format!(
         "WebGPU in this browser: {}.",
         if gpu { "available" } else { "not available" }
@@ -1095,6 +1135,19 @@ thread_local! {
     static GPU_DEVICE: std::cell::RefCell<Option<Device>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The library chooses each convolution and matrix product by running every candidate kernel on the user's card; in the browser it runs
+/// all of them three times to warm up and ten times to measure, one after the other without waiting, so a card that is reset after about
+/// two seconds of work is reset ("the device is poisoned"). One measured run per candidate keeps that burst to a third.
+#[cfg(feature = "gpu")]
+fn limit_autotune() {
+    use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
+    let mut c = CubeClRuntimeConfig::default();
+    c.autotune.bench.min_samples = 1;
+    c.autotune.bench.max_samples = 1;
+    // false only when the configuration was already set: it is set here, once, before the first device
+    let _ = CubeClRuntimeConfig::try_set(c);
+}
+
 /// The compute device: the CPU backend, or WebGPU in a build that has it (the threaded CPU build has not: wgpu types are not Send with atomics).
 pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
     if gpu {
@@ -1105,6 +1158,7 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
             }
             // few kernels per submission: Windows resets a graphics card that works on one submission for about 2 s ("device hung",
             // "the device is poisoned"), and a card that is never free also leaves the browser unresponsive
+            limit_autotune();
             let d = Device::wgpu_options()
                 .tasks_max(GPU_TASKS_PER_SUBMIT)
                 .init_async()
@@ -1693,7 +1747,7 @@ fn pace_video(pass_ms: Option<f64>) {
 /// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
     close_settings();
-    let from_file = SOURCE.with(Cell::get) == 1;
+    let from_file = source_is_file();
     status(
         if from_file {
             "Starting the video…"
@@ -1731,7 +1785,7 @@ async fn live() -> Result<(), JsValue> {
         let mut idle = false;
         let step: Result<(), JsValue> = async {
             let both = settings::is("livenets", "both");
-            let view = VIEW.with(Cell::get);
+            let view = view();
             let render = view == 4; // the memory needs depth, classes and the pose
             let (use_depth, use_seg) = (
                 both || view == 2 || render || (settings::is("motion", "on") && view < 3),
@@ -1918,4 +1972,17 @@ async fn live() -> Result<(), JsValue> {
         ));
     }
     result
+}
+
+/// Browser self-test of the GPU trainer (see `gpu_train::self_test`): the same toy problem on the card and on the CPU reference.
+#[wasm_bindgen]
+pub async fn gpu_selftest(
+    steps: u32,
+    tolerance: f32,
+    width: u32,
+    extra: u32,
+) -> Result<String, JsValue> {
+    gpu_train::self_test(steps as usize, tolerance, width as usize, extra as usize)
+        .await
+        .map_err(|e| JsValue::from_str(&e))
 }

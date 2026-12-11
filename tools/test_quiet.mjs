@@ -89,7 +89,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
     await page.click('#viewbar button.active');
   }
   console.log('tap order: ' + seq.join(' -> '));
-  check(seq.join() === 'camera,depth,seg,map,render,quiet', 'a tap cycles Input, Depth, Segmentation, Map, Render, Quiet');
+  check(seq.join() === 'camera,map,render,quiet,camera,map', 'a tap cycles Input, Map, Render, Quiet (Depth and Segmentation only in development mode)');
 
   // ---- render view: the empty grid ----
   await click('[data-group=view][data-value=render]');

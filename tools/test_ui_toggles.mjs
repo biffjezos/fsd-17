@@ -74,6 +74,7 @@ check('3 after the reload speed is still off and the button still there', await 
 await page.evaluate(() => document.getElementById('menu-btn').dispatchEvent(new MouseEvent('click', { bubbles: true })));
 await page.waitForTimeout(300);
 const blocks = () => page.evaluate(() => [...document.querySelectorAll('.vset.on')].map((e) => e.dataset.view).join(','));
+await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = true; e.dispatchEvent(new Event('change')); }); // Depth and Segmentation views need development mode
 check('4 settings open on the view that is on screen (camera)', (await blocks()) === 'camera', await blocks());
 for (const v of ['depth', 'seg', 'map', 'render', 'quiet', 'camera']) {
   await page.evaluate((v) => document.querySelector('[data-group=setview][data-value=' + v + ']').click(), v);
@@ -93,6 +94,28 @@ const five = await page.evaluate(() => ({ sw: !!document.querySelector('#pane-vi
 check('5 the menu button has no switch and is shown', !five.sw && !five.cls);
 // 6 no Quiet tab
 check('6 no Quiet tab, no Quiet pane', await page.evaluate(() => !document.querySelector('.fsd-nav[data-pane=quiet]') && !document.getElementById('pane-quiet')));
+
+await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = false; e.dispatchEvent(new Event('change')); });
+// 7 Depth and Segmentation are views of development mode only
+const gate = () => page.evaluate(() => ({
+  bar: [...document.querySelectorAll('#viewbar [data-group=view]')].filter((b) => !b.classList.contains('d-none')).map((b) => b.dataset.value),
+  set: [...document.querySelectorAll('[data-group=setview]')].filter((b) => !b.classList.contains('d-none')).map((b) => b.dataset.value),
+  active: document.querySelector('#viewbar button.active')?.dataset.value,
+}));
+let g = await gate();
+check('7 development mode off: no Depth or Segmentation in the selector or in Views', !g.bar.some((v) => v === 'depth' || v === 'seg') && !g.set.some((v) => v === 'depth' || v === 'seg') && g.bar.length === 4, g.bar.join(','));
+const before = (await gate()).active;
+await page.evaluate(() => document.querySelector('#viewbar [data-value=depth]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+g = await gate();
+check('7 a scripted choice of Depth is refused (the view stays)', g.active === before && g.active !== 'depth', before + ' -> ' + g.active);
+await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = true; e.dispatchEvent(new Event('change')); });
+g = await gate();
+check('7 development mode on: Depth and Segmentation are there', g.bar.includes('depth') && g.bar.includes('seg') && g.set.includes('depth') && g.set.includes('seg'), g.bar.join(','));
+await page.evaluate(() => document.querySelector('#viewbar [data-value=seg]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+check('7 Segmentation can be chosen with development mode on', (await gate()).active === 'seg');
+await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = false; e.dispatchEvent(new Event('change')); });
+g = await gate();
+check('7 development mode switched off while on Segmentation: back on Input, buttons gone', g.active === 'camera' && !g.bar.includes('seg'), g.active + ' ' + g.bar.join(','));
 console.log(logs.length ? 'ERRORS:\n' + logs.join('\n') : 'no page errors');
 console.log(fails ? fails + ' CHECKS FAILED' : 'all checks passed');
 await browser.close(); server.close();

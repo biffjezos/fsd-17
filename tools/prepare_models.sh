@@ -6,11 +6,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p crates/perception/model
+# the four conversions are independent: run them side by side and fail if one fails
+pids=()
 for n in 196 266; do
   for scene in outdoor indoor; do
-    python3 tools/convert_weights_f32.py web/models/metric_${scene}_$n.onnx crates/perception/model/metric_${scene}_$n.onnx
+    python3 tools/convert_weights_f32.py web/models/metric_${scene}_$n.onnx crates/perception/model/metric_${scene}_$n.onnx & pids+=($!)
   done
 done
+fail=0
+for p in "${pids[@]}"; do wait "$p" || fail=1; done
+[ "$fail" = 0 ] || { echo "converting a depth model failed"; exit 1; }
 
 REV=64e537ca2bf6bf2afc13727ee6bb61cfca9e1048
 SHA=142427caa45a47d57d5bd23b62c3bfc852fa7df0c6c2291c5ef34f581fa406bf
