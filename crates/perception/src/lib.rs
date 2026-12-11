@@ -97,6 +97,11 @@ fn win() -> web_sys::Window {
 fn doc() -> web_sys::Document {
     win().document().expect("no document")
 }
+/// True while the picture comes from a video file: the phone's own sensors say nothing about where that camera pointed.
+pub(crate) fn source_is_file() -> bool {
+    SOURCE.with(Cell::get) == 1
+}
+
 fn now() -> f64 {
     win().performance().expect("no performance").now()
 }
@@ -1668,14 +1673,16 @@ async fn live() -> Result<(), JsValue> {
                         (w as f64, h as f64),
                         motion::hfov_deg(w as f64, h as f64),
                         pose,
+                        motion::uses_gravity(),
                         (now() / 1000.0) as f32,
                     );
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · {} · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · {} · {} moving · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
                     render::scale_text(),
+                    render::movers_count(),
                     render::draw_stats().0,
                     render::draw_stats().1,
                     render::draw_stats().2,

@@ -188,7 +188,12 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         st.fresh = false;
         let out = st.est.push(gray, depth);
         // gravity (the phone's accelerometer) bounds pitch and roll; the time constant is 1.7 s whatever the picture rate
-        let up = crate::gravity::up();
+        // a video file was not filmed by this phone: its tilt sensor says nothing about the picture
+        let up = if crate::source_is_file() {
+            None
+        } else {
+            crate::gravity::up()
+        };
         if st.n == 0 {
             if let Some(u) = up {
                 st.track = Track::with_up(&u);
@@ -218,6 +223,11 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         };
     });
     Ok(true)
+}
+
+/// True when the tracker's pitch and roll are tied to the phone's own gravity (live camera on a phone that reports its orientation).
+pub fn uses_gravity() -> bool {
+    !crate::source_is_file() && crate::gravity::up().is_some()
 }
 
 /// The camera pose now (camera-to-world rotation with y up when gravity is known, position in the depth network's units) and the horizontal

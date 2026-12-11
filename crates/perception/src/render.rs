@@ -5,7 +5,7 @@
 
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
-use birdseye_core::grid::{class_color, CellView, Grid, HeightScale, DYNAMIC};
+use birdseye_core::grid::{class_color, CellView, Grid, HeightScale, Movers, DYNAMIC};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -47,13 +47,15 @@ struct Memory {
     /// metric scale from the camera height; `raw` is the tracker's position in the depth network's metres at the last call
     scale: HeightScale,
     raw: V3,
+    /// people, riders, motorcycles and bicycles, tracked apart from the static memory
+    movers: Movers,
 }
 
 impl Memory {
     /// The tracker's position `p` (depth-network metres) moves the memory's position by the step times the current scale.
     fn advance(&mut self, p: V3, k: f32) -> V3 {
-        for a in 0..3 {
-            self.pos[a] += k as f64 * (p[a] - self.raw[a]);
+        for ((pos, &now), &before) in self.pos.iter_mut().zip(p.iter()).zip(self.raw.iter()) {
+            *pos += k as f64 * (now - before);
         }
         self.raw = p;
         self.pos
@@ -143,6 +145,11 @@ pub fn reset() {
     MEM.with(|m| *m.borrow_mut() = None);
 }
 
+/// How many people, riders, motorcycles and bicycles are tracked right now.
+pub fn movers_count() -> usize {
+    MEM.with(|m| m.borrow().as_ref().map_or(0, |m| m.movers.alive(m.grid.now).len()))
+}
+
 /// How many pictures the memory holds, for the status line.
 pub fn integrations() -> u32 {
     MEM.with(|m| m.borrow().as_ref().map_or(0, |m| m.integrations))
@@ -174,6 +181,7 @@ pub fn integrate(
     pic: (f64, f64),
     hfov_deg: f64,
     pose: (M3, V3),
+    gravity: bool,
     t_s: f32,
 ) {
     let (r, p) = pose;
@@ -187,6 +195,7 @@ pub fn integrate(
             integrations: 0,
             scale: HeightScale::new(cam_h.max(0.1)),
             raw: p,
+            movers: Movers::new(),
         });
         let mut d = Depth {
             w: dsize,
@@ -196,14 +205,25 @@ pub fn integrate(
         let labels = static_labels(label);
         let k = if cam_h > 0.0 {
             mem.scale.cam_h = cam_h;
-            mem.scale
-                .update(&d, &labels, (lw, lh), hfov_deg, pic, &r)
+            // without gravity the tracker's pitch and roll drift: the ground distance is then read along the camera's own up axis
+            // (a level camera, as in the DIODE test), which stays right to a few percent for the tilts of a hand-held phone
+            let level: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            mem.scale.update(
+                &d,
+                &labels,
+                (lw, lh),
+                hfov_deg,
+                pic,
+                if gravity { &r } else { &level },
+            )
         } else {
             1.0
         };
         d.z.iter_mut().for_each(|v| *v *= k);
         let ps = mem.advance(p, k);
         mem.grid.integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
+        mem.movers
+            .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         // where the camera looks, in the ground plane (right positive)
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
@@ -524,10 +544,22 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let t0 = crate::now();
     let snap = MEM.with(|m| {
         m.borrow().as_ref().and_then(|mem| {
-            (mem.integrations > 0).then(|| (mem.pos, mem.yaw_deg, mem.grid.cell as f64, mem.grid.seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, VIEW.with(|v| (v.borrow().dist * 2.4).clamp(12.0, if mem.grid.n > 200 { 50.0 } else { 30.0 })) as f32)))
+            let radius = VIEW.with(|v| {
+                (v.borrow().dist * 2.4).clamp(12.0, if mem.grid.n > 200 { 50.0 } else { 30.0 })
+            });
+            (mem.integrations > 0).then(|| {
+                (
+                    mem.pos,
+                    mem.yaw_deg,
+                    mem.grid.cell as f64,
+                    mem.grid
+                        .seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, radius as f32),
+                    mem.movers.alive(mem.grid.now),
+                )
+            })
         })
     });
-    let Some((pos, rider_yaw, cell, cells)) = snap else {
+    let Some((pos, rider_yaw, cell, cells, movers)) = snap else {
         return false;
     };
     let (yaw_off, tilt, dist) = VIEW.with(|v| {
@@ -540,7 +572,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // flat cells, batched by colour
     let mut flat: Flat = std::collections::HashMap::new();
-    let mut tall: Vec<(f64, f64, f64, CellView)> = Vec::new();
+    let mut tall: Vec<(f64, f64, f64, CellView, f64)> = Vec::new();
     for &(x, z, v) in &cells {
         let (x, z) = (x as f64, z as f64);
         let ground = matches!(v.class, 0 | 1 | 9);
@@ -561,8 +593,24 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             }
         } else {
             let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
-            tall.push((d, x, z, v));
+            tall.push((d, x, z, v, half));
         }
+    }
+    // people and bicycles: small bright boxes at their last position, as high as the thing
+    for m in &movers {
+        let (x, z) = (m.x as f64, m.z as f64);
+        let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
+        let height = match m.class {
+            18 => 1.1,
+            17 => 1.3,
+            _ => 1.7,
+        };
+        let v = CellView {
+            class: m.class,
+            conf: 1.0,
+            height,
+        };
+        tall.push((d, x, z, v, 0.3));
     }
     let n_flat: usize = flat.values().map(Vec::len).sum();
     for (col, quads) in &flat {
@@ -596,7 +644,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // standing cells as boxes, far to near
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, x, z, v) in &tall {
+    for &(_, x, z, v, half) in &tall {
         // a vehicle is not higher than a lorry; everything else is capped at 10 m
         let top = (v.height as f64).min(if matches!(v.class, 13..=16) { 3.5 } else { 10.0 });
         let corners = [(x - half, z - half), (x + half, z - half), (x + half, z + half), (x - half, z + half)];

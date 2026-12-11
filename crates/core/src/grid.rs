@@ -57,6 +57,162 @@ fn is_ground(c: u8) -> bool {
     matches!(c, ROAD | SIDEWALK | TERRAIN)
 }
 
+/// A person, rider, motorcycle or bicycle seen recently: where it was last seen on the ground (memory coordinates, metres) and what it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mover {
+    pub x: f32,
+    pub z: f32,
+    /// Cityscapes class: 11 person, 12 rider, 17 motorcycle, 18 bicycle
+    pub class: u8,
+    pub t_last: f32,
+    /// how many pictures saw it
+    pub seen: u32,
+}
+
+/// Things that move are not baked into the static memory (`DYNAMIC`); they are tracked here instead: every picture's blobs of person, rider,
+/// motorcycle and bicycle pixels become one position each (median depth of the blob, centre of the blob), matched to a known mover within
+/// `link_m` metres or started as a new one, and forgotten `keep_s` seconds after they were last seen.
+pub struct Movers {
+    pub list: Vec<Mover>,
+    pub keep_s: f32,
+    pub link_m: f32,
+    /// blobs smaller than this many label pixels are noise
+    pub min_px: usize,
+}
+
+impl Default for Movers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn is_mover(c: u8) -> bool {
+    matches!(c, 11 | 12 | 17 | 18)
+}
+
+impl Movers {
+    pub fn new() -> Self {
+        Self {
+            list: Vec::new(),
+            keep_s: 6.0,
+            link_m: 1.5,
+            min_px: 12,
+        }
+    }
+
+    /// Adds one picture. `depth` in metres of the memory (already scaled), `labels` `lw` x `lh` Cityscapes classes, `r` and `p` the camera
+    /// pose in memory coordinates (the same as for `Grid::integrate`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe(
+        &mut self,
+        depth: &Depth,
+        labels: &[u8],
+        (lw, lh): (usize, usize),
+        hfov_deg: f64,
+        pic: (f64, f64),
+        r: &M3,
+        p: &V3,
+        t: f32,
+    ) {
+        self.list.retain(|m| t - m.t_last <= self.keep_s);
+        if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
+            return;
+        }
+        let f = (pic.0 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
+        let mut seen = vec![false; lw * lh];
+        for start in 0..lw * lh {
+            if seen[start] || !is_mover(labels[start]) {
+                continue;
+            }
+            // flood fill of one blob of the same class
+            let class = labels[start];
+            let (mut stack, mut px) = (vec![start], Vec::new());
+            seen[start] = true;
+            while let Some(i) = stack.pop() {
+                px.push(i);
+                let (x, y) = (i % lw, i / lw);
+                let mut push = |j: usize| {
+                    if !seen[j] && labels[j] == class {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                };
+                if x > 0 {
+                    push(i - 1);
+                }
+                if x + 1 < lw {
+                    push(i + 1);
+                }
+                if y > 0 {
+                    push(i - lw);
+                }
+                if y + 1 < lh {
+                    push(i + lw);
+                }
+            }
+            if px.len() < self.min_px {
+                continue;
+            }
+            let mut zs: Vec<f32> = px
+                .iter()
+                .filter_map(|&i| {
+                    let (x, y) = (i % lw, i / lw);
+                    let z = depth.z[(y * depth.h / lh) * depth.w + x * depth.w / lw];
+                    (z.is_finite() && z > 0.1).then_some(z)
+                })
+                .collect();
+            if zs.len() < self.min_px / 2 {
+                continue;
+            }
+            zs.sort_by(f32::total_cmp);
+            let z = zs[zs.len() / 2] as f64;
+            let (cx, cy) = px.iter().fold((0.0f64, 0.0f64), |a, &i| {
+                (a.0 + (i % lw) as f64, a.1 + (i / lw) as f64)
+            });
+            let n = px.len() as f64;
+            let (u, v) = ((cx / n + 0.5) / lw as f64, (cy / n + 0.5) / lh as f64);
+            let c = [(u - 0.5) * pic.0 / f * z, -(v - 0.5) * pic.1 / f * z, z];
+            let wx = r[0][0] * c[0] + r[0][1] * c[1] + r[0][2] * c[2] + p[0];
+            let wz = r[2][0] * c[0] + r[2][1] * c[1] + r[2][2] * c[2] + p[2];
+            let (wx, wz) = (wx as f32, wz as f32);
+            let near = self
+                .list
+                .iter_mut()
+                .filter(|m| (m.x - wx).hypot(m.z - wz) <= self.link_m)
+                .min_by(|a, b| {
+                    (a.x - wx)
+                        .hypot(a.z - wz)
+                        .total_cmp(&(b.x - wx).hypot(b.z - wz))
+                });
+            match near {
+                Some(m) => {
+                    m.x = 0.5 * m.x + 0.5 * wx;
+                    m.z = 0.5 * m.z + 0.5 * wz;
+                    m.class = class;
+                    m.t_last = t;
+                    m.seen += 1;
+                }
+                None => self.list.push(Mover {
+                    x: wx,
+                    z: wz,
+                    class,
+                    t_last: t,
+                    seen: 1,
+                }),
+            }
+        }
+    }
+
+    /// The movers seen within the last `keep_s` seconds.
+    pub fn alive(&self, now: f32) -> Vec<Mover> {
+        self.list
+            .iter()
+            .filter(|m| now - m.t_last <= self.keep_s)
+            .copied()
+            .collect()
+    }
+}
+
 /// Camera height above the ground in the depth network's own metres: the median distance of the points the network calls road, sidewalk
 /// or terrain below the camera (`r` turns camera axes into world axes with y up, so a gravity-corrected `r` makes this the height above
 /// the ground whatever the tilt). `None` when fewer than 8 % of the sampled pixels are ground within `max_z`, or fewer than 40 points.
@@ -697,5 +853,83 @@ mod tests {
             }
             assert_eq!(near(&g), keeps, "window {n}");
         }
+    }
+
+    #[test]
+    fn movers_are_placed_followed_and_forgotten() {
+        // a wall 10 m ahead, a person blob in the middle of the picture
+        let (w, h) = (48usize, 48usize);
+        let d = Depth {
+            w,
+            h,
+            z: vec![10.0; w * h],
+        };
+        let mut labels = vec![ROAD; w * h];
+        for y in 20..28 {
+            for x in 22..26 {
+                labels[y * w + x] = 11;
+            }
+        }
+        let r: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut m = Movers::new();
+        m.observe(
+            &d,
+            &labels,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+        );
+        assert_eq!(m.list.len(), 1, "one blob, one mover");
+        let a = m.list[0];
+        // the blob is centred horizontally (x about 0) and 10 m ahead
+        assert!(
+            a.x.abs() < 0.4 && (a.z - 10.0).abs() < 0.01,
+            "placed at ({}, {})",
+            a.x,
+            a.z
+        );
+        assert_eq!(a.class, 11);
+        // the next picture, the person a little to the right: the same mover, moved
+        let mut labels2 = vec![ROAD; w * h];
+        for y in 20..28 {
+            for x in 24..28 {
+                labels2[y * w + x] = 11;
+            }
+        }
+        m.observe(
+            &d,
+            &labels2,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            1.0,
+        );
+        assert_eq!(m.list.len(), 1, "tracked, not duplicated");
+        assert_eq!(m.list[0].seen, 2);
+        assert!(m.list[0].x > a.x, "moved right");
+        // nothing seen for longer than keep_s: forgotten
+        assert_eq!(m.alive(1.0).len(), 1);
+        assert!(m.alive(1.0 + 7.0).is_empty());
+        // a speck of 3 pixels is noise
+        let mut labels3 = vec![ROAD; w * h];
+        labels3[100] = 11;
+        labels3[101] = 11;
+        let mut m2 = Movers::new();
+        m2.observe(
+            &d,
+            &labels3,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+        );
+        assert!(m2.list.is_empty());
     }
 }
