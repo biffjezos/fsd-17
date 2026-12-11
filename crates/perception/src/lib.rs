@@ -109,6 +109,17 @@ pub(crate) fn webgpu() -> bool {
         && !get(&win().navigator().into(), "gpu").is_undefined()
 }
 
+/// For the statistics: where each network's passes go and what each place measured.
+pub(crate) fn placement_text() -> String {
+    let depth = LOADED.with(|l| l.borrow().as_ref().map(|x| x.net.describe()));
+    let seg = seg::placement();
+    format!(
+        "depth: {}\nsegmentation: {}\nthe rest (tracker, memory, drawing, painting) runs on the CPU",
+        depth.unwrap_or_else(|| "not loaded".into()),
+        seg.unwrap_or_else(|| "not loaded".into())
+    )
+}
+
 fn backend_name() -> &'static str {
     if webgpu() {
         "WebGPU"

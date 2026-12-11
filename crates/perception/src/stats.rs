@@ -173,6 +173,7 @@ fn rows() -> Vec<(&'static str, String)> {
             }
         ),
     ));
+    r.push(("Where the networks run", crate::placement_text()));
     r.push(("Motion (experimental)", crate::motion::text()));
     r.push((
         "GPS",

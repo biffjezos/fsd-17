@@ -67,6 +67,28 @@ thread_local! {
     static LOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Where the passes of the segmentation network of the chosen size go (the net of the last picture's orientation).
+pub fn placement() -> Option<String> {
+    SEG.with(|s| {
+        s.borrow().as_ref().and_then(|st| {
+            let mut lines: Vec<_> = st
+                .nets
+                .iter()
+                .map(|((t, portrait), n)| {
+                    format!(
+                        "{} {}: {}",
+                        TIERS[*t].0,
+                        if *portrait { "portrait" } else { "landscape" },
+                        n.describe()
+                    )
+                })
+                .collect();
+            lines.sort();
+            (!lines.is_empty()).then(|| lines.join("\n"))
+        })
+    })
+}
+
 /// Drops the loaded network (the backend changed).
 pub fn reset() {
     SEG.with(|s| *s.borrow_mut() = None);

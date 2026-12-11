@@ -826,10 +826,11 @@ impl Learn {
 
     fn model_line(&self) -> String {
         format!(
-            "Model: {} {} · {} parameters · {} training steps{}",
+            "Model: {} {} · {} parameters · trains on the {} · {} training steps{}",
             ARCH_NAMES[self.arch],
             NAMES[self.size],
             self.params(),
+            if use_gpu() { "GPU" } else { "CPU" },
             self.steps,
             if self.steps == self.saved_steps && self.steps > 0 {
                 " (as saved)"
@@ -991,6 +992,12 @@ thread_local! {
 /// Training runs on the graphics card (Compute = WebGPU in a build that has it).
 fn use_gpu() -> bool {
     cfg!(feature = "gpu") && settings::is("compute", "gpu")
+}
+
+/// The graphics card belongs to the trainer: Compute is WebGPU and training is running (a burst of steps is on the card, or training is on
+/// and not paused). The networks (depth, segmentation) then run on the CPU and the background test waits, so every step has the whole card.
+pub(crate) fn gpu_reserved() -> bool {
+    use_gpu() && (GPU_BUSY.with(Cell::get) || training_now(crate::source_is_file()))
 }
 
 /// Makes sure the graphics card holds the net: made from the CPU net the first time and after the CPU net was replaced.
