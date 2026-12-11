@@ -34,6 +34,14 @@ await page.waitForFunction(() => document.getElementById('pc-out').textContent.s
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 await tap('[data-group=source][data-value=file]');
 const maxS = Number(process.env.MAXS || 900);
+// IMPORT=<model file>: score a model trained elsewhere (for example on the phone) on these clips without training or saving anything
+const imported = process.env.IMPORT;
+if (imported) {
+  await page.setInputFiles('#ground-file', imported);
+  await page.waitForTimeout(1500);
+  console.log('import: ' + (await page.evaluate(() => document.getElementById('pc-out').textContent)));
+  await page.evaluate(() => { const c = document.getElementById('sw-freeze'); c.checked = true; c.dispatchEvent(new Event('change')); });
+}
 for (const video of videos.split(',')) {
   await page.setInputFiles('#pc-file', video);
   const before = await page.evaluate(() => document.getElementById('train-out').textContent);
@@ -56,7 +64,7 @@ for (const v of ['camera', 'classes']) {
   await page.screenshot({ path: path.join(outDir, 'train_' + v + '.png') });
 }
 await tap('[data-group=gview][data-value=learned]');
-if (!process.env.NOCONTROL) {
+if (!process.env.NOCONTROL && !imported) {
   await tap('#train-control');
   const t1 = Date.now();
   while ((Date.now() - t1) / 1000 < maxS) {
@@ -65,6 +73,7 @@ if (!process.env.NOCONTROL) {
     if (/L2 control/.test(tr)) { console.log('---- control ----\n' + tr); break; }
   }
 }
+if (imported) { console.log('model line: ' + (await page.evaluate(() => document.getElementById('train-model').textContent))); await browser.close(); server.close(); process.exit(0); }
 // save / load / export / reset
 const st = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('fsd-ground')).map((k) => k + ' ' + localStorage.getItem(k).length));
 console.log('stored: ' + st.join(', '));

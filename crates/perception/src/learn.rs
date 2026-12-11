@@ -128,6 +128,12 @@ thread_local! {
     static GVIEW: Cell<u8> = const { Cell::new(0) };
     static SIZE: Cell<usize> = const { Cell::new(0) };
     static ARCH: Cell<usize> = const { Cell::new(0) };
+    /// "Score only": collect patches and score the loaded model on them, never train and never overwrite the saved model
+    static FROZEN: Cell<bool> = const { Cell::new(false) };
+}
+
+fn frozen() -> bool {
+    FROZEN.with(|f| f.get())
 }
 
 fn device() -> Device {
@@ -727,7 +733,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
             let t0 = now();
             let mut done = 0;
             // at least one step, then as many as fit in the budget
-            while l.data.n_train() > 0 && (done == 0 || now() - t0 < budget_ms) {
+            while !frozen() && l.data.n_train() > 0 && (done == 0 || now() - t0 < budget_ms) {
                 if l.step(false).is_none() {
                     break;
                 }
@@ -877,15 +883,21 @@ pub(crate) async fn finish_clip() {
         status("", false);
         return;
     }
-    status("Training on the clip…", false);
-    let done = train_phase(FINAL_STEPS, FINAL_MS, false, "Training on the clip").await;
+    let done = if frozen() {
+        0
+    } else {
+        status("Training on the clip…", false);
+        train_phase(FINAL_STEPS, FINAL_MS, false, "Training on the clip").await
+    };
     report(done, None).await;
 }
 
 async fn report(steps_done: usize, control: Option<f64>) {
     let text = with(|l| {
         l.evaluate(false);
-        let _ = l.save();
+        if !frozen() {
+            let _ = l.save();
+        }
         let held = l.held.unwrap_or_default();
         let base = l.base;
         (report_line(l), base, held)
@@ -893,8 +905,14 @@ async fn report(steps_done: usize, control: Option<f64>) {
     let random = random_score();
     let v = verdict(&text.1, random, text.2, control, with(|l| l.steps));
     let full = format!(
-        "{}\n{}\n(this phase: {steps_done} steps; the model was saved in this browser)",
-        text.0, v
+        "{}\n{}\n(this phase: {steps_done} steps; {})",
+        text.0,
+        v,
+        if frozen() {
+            "score only: the model was not trained or saved"
+        } else {
+            "the model was saved in this browser"
+        }
     );
     el::<web_sys::HtmlElement>("train-out").set_text_content(Some(&full));
     out(&full);
@@ -1146,6 +1164,14 @@ pub(crate) fn init() {
         el::<HtmlInputElement>("sw-reuse").set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
     }
+    {
+        let c = Closure::<dyn FnMut()>::new(|| {
+            let on = el::<HtmlInputElement>("sw-freeze").checked();
+            FROZEN.with(|f| f.set(on));
+        });
+        el::<HtmlInputElement>("sw-freeze").set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    }
     click("train-clip", || {
         if !crate::dev_enabled() {
             return;
@@ -1175,7 +1201,11 @@ pub(crate) fn init() {
                 out("Nothing collected yet: play a clip or the camera with training on.");
                 return Ok(());
             }
-            let n = train_phase(FINAL_STEPS, FINAL_MS, false, "Training").await;
+            let n = if frozen() {
+                0
+            } else {
+                train_phase(FINAL_STEPS, FINAL_MS, false, "Training").await
+            };
             report(n, None).await;
             Ok(())
         });
