@@ -145,3 +145,8 @@ Limits decided before: the markers' distance on the map within 3 m +-25 % (2.25-
 ## T20: map size 100 m on the phone (11 Dec 2026, 5 minutes, any walk or a video of one)
 Settings, Map size: 100 m (the map starts again). Play a walking or riding video in the Render view (or walk with Live) for 60 seconds, then drag the view round (one finger sideways) so that you look backwards. Does the street you passed still show behind the arrow? Is the picture still smooth when you drag (the Diagnostics line shows the drawing time and the number of cells)? Send a screenshot of the view looking backwards with the status line.
 Limits decided before: drawing under 150 ms per picture on your phone, the passed street visible for at least 30 s after you left it.
+
+## T21: map speed against GPS speed (11 Dec 2026, 5 minutes, outdoors, Live camera, after the next dev build)
+Why: the Render debug line now says "speed: map X m/s, GPS Y m/s (xN)". The map speed comes from the tracker and the camera-height scale, GPS speed is independent, so the ratio N tells how metric the map is (1.00 = perfect). It only means something with the live camera outdoors (video files have no GPS).
+Do: Settings, Camera height: the value nearest to your lens height. Camera on, Render view, walk at an even pace for 30 s with the phone held steady and pointing forward and a bit down. Open Settings, Diagnostics and copy (or screenshot) the line that starts with "memory".
+Limits decided before: N between 0.75 and 1.33 on a walk with a road or path in the picture. I expect it to miss while the tracker's translation is unreliable (see CLAUDE.md, the table and walk clips); the number tells me whether the scale or the tracker is the weak part.

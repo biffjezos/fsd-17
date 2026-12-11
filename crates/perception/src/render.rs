@@ -49,15 +49,21 @@ struct Memory {
     raw: V3,
     /// people, riders, motorcycles and bicycles, tracked apart from the static memory
     movers: Movers,
+    /// recent positions (seconds, x, z) in memory metres, for the speed check against GPS
+    trail: std::collections::VecDeque<(f32, f64, f64)>,
 }
 
 impl Memory {
     /// The tracker's position `p` (depth-network metres) moves the memory's position by the step times the current scale.
-    fn advance(&mut self, p: V3, k: f32) -> V3 {
+    fn advance(&mut self, p: V3, k: f32, t: f32) -> V3 {
         for ((pos, &now), &before) in self.pos.iter_mut().zip(p.iter()).zip(self.raw.iter()) {
             *pos += k as f64 * (now - before);
         }
         self.raw = p;
+        self.trail.push_back((t, self.pos[0], self.pos[2]));
+        while self.trail.front().is_some_and(|f| t - f.0 > 10.0) {
+            self.trail.pop_front();
+        }
         self.pos
     }
 }
@@ -75,6 +81,32 @@ pub fn camera_height() -> f32 {
 pub fn set_camera_height(v: &str) {
     if let Some(s) = crate::storage() {
         let _ = s.set_item(CAM_KEY, v);
+    }
+}
+
+/// Speed of the map position over the last seconds against the GPS speed (the independent check of the scale; outdoors only). `gps` is the
+/// latest GPS speed in m/s when it is fresh.
+pub fn speed_text(gps: Option<f64>) -> String {
+    let map = MEM.with(|m| {
+        let m = m.borrow();
+        let tr = &m.as_ref()?.trail;
+        let (first, last) = (tr.front()?, tr.back()?);
+        let span = (last.0 - first.0) as f64;
+        if span < 3.0 {
+            return None;
+        }
+        let path: f64 = tr
+            .iter()
+            .zip(tr.iter().skip(1))
+            .map(|(a, b)| (b.1 - a.1).hypot(b.2 - a.2))
+            .sum();
+        Some(path / span)
+    });
+    match (map, gps) {
+        (Some(a), Some(g)) if g > 0.3 => format!("speed: map {a:.1} m/s, GPS {g:.1} m/s (x{:.2})", a / g),
+        (Some(a), Some(g)) => format!("speed: map {a:.1} m/s, GPS {g:.1} m/s"),
+        (Some(a), None) => format!("speed: map {a:.1} m/s, no GPS speed"),
+        (None, _) => "speed: not enough path yet".into(),
     }
 }
 
@@ -196,6 +228,7 @@ pub fn integrate(
             scale: HeightScale::new(cam_h.max(0.1)),
             raw: p,
             movers: Movers::new(),
+            trail: std::collections::VecDeque::new(),
         });
         let mut d = Depth {
             w: dsize,
@@ -220,7 +253,7 @@ pub fn integrate(
             1.0
         };
         d.z.iter_mut().for_each(|v| *v *= k);
-        let ps = mem.advance(p, k);
+        let ps = mem.advance(p, k, t_s);
         mem.grid.integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         mem.movers
             .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
@@ -239,7 +272,7 @@ pub fn update_pose(pose: (M3, V3), t_s: f32) {
             } else {
                 1.0
             };
-            mem.advance(pose.1, k);
+            mem.advance(pose.1, k, t_s);
             mem.yaw_deg = pose.0[0][2].atan2(pose.0[2][2]).to_degrees();
             mem.grid.now = t_s;
         }

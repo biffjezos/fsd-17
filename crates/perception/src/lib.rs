@@ -1679,9 +1679,15 @@ async fn live() -> Result<(), JsValue> {
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · {} · {} moving · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · {} · {} · {} moving · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
                     render::scale_text(),
+                    render::speed_text(
+                        SPEED
+                            .with(Cell::get)
+                            .filter(|s| now() - s.1 < 8000.0)
+                            .map(|s| s.0)
+                    ),
                     render::movers_count(),
                     render::draw_stats().0,
                     render::draw_stats().1,
