@@ -61,6 +61,8 @@ pub static DEFS: &[Def] = &[
     choice("scene", "outdoor", &["outdoor", "indoor"]),
     choice("depthsize", "1", &["0", "1"]),
     choice("segsize", "1", &["0", "1"]),
+    // how much of the computer the live loop may use: it rests this many times the length of a picture before the next one
+    choice("power", "balanced", &["full", "balanced", "saving"]),
     choice("livenets", "view", &["view", "both"]),
     choice("motion", "off", &["off", "on"]),
     // the map and the memory

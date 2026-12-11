@@ -41,7 +41,7 @@ const ls = (page, k) => page.evaluate((k) => localStorage.getItem(k), k);
 const CHOICES = {
   scene: 'indoor', depthsize: '0', segsize: '0', livenets: 'both', motion: 'on', mapsize: '1', camheight: '1.6', units: 'mph',
   colseg: 'houses', 'colour-houses': 'camera', 'colour-green': 'learned', 'colour-vehicles': 'camera', 'colour-people': 'learned', 'colour-signs': 'camera',
-  trainsize: 'medium', trainarch: 'diffusion',
+  trainsize: 'medium', trainarch: 'diffusion', power: 'saving',
 };
 const FLAGS = ['speed', 'ui-live', 'ui-train', 'ui-status', 'ui-viewbar', 'ui-fs', 'ui-build', 'ui-legend', 'ui-centre', 'reuse', 'quiet-show', 'train', 'train-cam', 'freeze'];
 const FLAG_DEFAULT = { speed: 1, 'ui-live': 1, 'ui-train': 1, 'ui-status': 1, 'ui-viewbar': 1, 'ui-fs': 1, 'ui-build': 1, 'ui-legend': 1, 'ui-centre': 1, reuse: 1 };

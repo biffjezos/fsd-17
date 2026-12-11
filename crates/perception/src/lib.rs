@@ -1036,7 +1036,13 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
     BUSY.with(|b| b.set(true));
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = f.await {
-            let msg = format!("Failed: {}", err_text(&e));
+            let mut msg = format!("Failed: {}", err_text(&e));
+            if msg.contains("poisoned")
+                || msg.contains("DEVICE_HUNG")
+                || msg.contains("device is lost")
+            {
+                msg.push_str(" — the graphics card stopped answering and was reset. Reload the page, then choose Power: Saving or the phone-size networks, or CPU.");
+            }
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&msg));
             status(&msg, true);
         }
@@ -1063,6 +1069,10 @@ pub(crate) fn image_data(px: &[u8], w: u32, h: u32) -> Result<web_sys::ImageData
     web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&a, w, h)
 }
 
+/// Compute kernels that go to the graphics card in one submission (the library default is 32).
+#[cfg(feature = "gpu")]
+const GPU_TASKS_PER_SUBMIT: usize = 4;
+
 thread_local! {
     /// The WebGPU device, started once per page: a second `init_async` for the same default device fails with
     /// "A server is still registered for device ..." (depth network, then segmentation, or a second depth load).
@@ -1077,7 +1087,10 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
             if let Some(d) = GPU_DEVICE.with(|g| g.borrow().clone()) {
                 return Ok(d);
             }
+            // few kernels per submission: Windows resets a graphics card that works on one submission for about 2 s ("device hung",
+            // "the device is poisoned"), and a card that is never free also leaves the browser unresponsive
             let d = Device::wgpu_options()
+                .tasks_max(GPU_TASKS_PER_SUBMIT)
                 .init_async()
                 .await
                 .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?;
@@ -1090,6 +1103,19 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
         ));
     }
     Ok(Device::flex())
+}
+
+/// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power). Training takes the whole
+/// computer: it is what the user asked it to do.
+fn power_rest(from_file: bool) -> f64 {
+    if learn::training_now(from_file) {
+        return 0.0;
+    }
+    match settings::get("power").as_str() {
+        "full" => 0.0,
+        "saving" => 3.0,
+        _ => 1.0,
+    }
 }
 
 /// Loads the depth network once: a second caller (the camera loop and a file run, say) waits for the load that is running.
@@ -1836,10 +1862,20 @@ async fn live() -> Result<(), JsValue> {
                 finished = true;
                 break;
             }
-            pace_video(if idle { None } else { Some(ema_f) });
+            pace_video(if idle {
+                None
+            } else {
+                Some(ema_f * (1.0 + power_rest(from_file)))
+            });
         }
-        // camera only: no network ran, so do not spin the CPU; about 60 pictures a second is plenty
-        sleep(if idle { 16 } else { 0 }).await;
+        // camera only: no network ran, so do not spin the CPU; about 60 pictures a second is plenty.
+        // With networks the loop rests for a share of the time a picture took (setting Power), so the computer is not at full load all the time.
+        sleep(if idle {
+            16
+        } else {
+            (ema_f * power_rest(from_file)) as i32
+        })
+        .await;
     }
     stop_source(&stream, from_file);
     LIVE.with(|l| l.set(false));

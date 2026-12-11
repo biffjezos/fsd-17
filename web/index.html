@@ -19,6 +19,9 @@
   @keyframes splash-run { from { left: -40%; } to { left: 100%; } }
   @keyframes splash-off { to { opacity: 0; visibility: hidden; } }
   body.ready #splash { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .35s ease, visibility 0s .35s; }
+  /* nothing animates that nobody can see: the loading screen is hidden once the page is ready, and the drifting glow of the background only moves in the Quiet view */
+  body.ready #splash::before, body.ready #splash .track i { animation: none; }
+  @media (prefers-reduced-motion: reduce) { #bg::before, #splash::before, #splash .track i { animation: none !important; } }
   body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
 
   /* the picture: one canvas that fills the screen */
@@ -42,6 +45,9 @@
     background: none; }
   #stage.quiet-on #quiet { display: flex; }
   @keyframes q-drift { from { transform: translate(-9vmax, -3vmax) scale(.9); } to { transform: translate(9vmax, 4vmax) scale(1.1); } }
+  /* declared after the shorthand above, which would reset it */
+  #bg::before { animation-play-state: paused; }
+  body:has(#stage.quiet-on) #bg::before { animation-play-state: running; }
   #q-time { position: relative; font-size: clamp(4rem, 24vmin, 13rem); font-weight: 200; letter-spacing: -.04em; line-height: 1; color: #f2f5fb; font-variant-numeric: tabular-nums; text-shadow: 0 0 60px rgba(62, 106, 225, .35); }
   #q-date { position: relative; font-size: clamp(.8rem, 3vmin, 1.4rem); letter-spacing: .2em; text-transform: uppercase; color: #8896ad; }
   #q-player { position: relative; display: flex; align-items: center; gap: clamp(.5rem, 2vmin, 1rem); padding: .55rem .9rem; border-radius: 99px; margin-top: clamp(.4rem, 3vmin, 1.6rem); }
@@ -257,6 +263,12 @@
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-fs" role="switch" id="sw-ui-fs"><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-build" role="switch" id="sw-ui-build"><label class="form-check-label" for="sw-ui-build">Build number</label></div>
             </div>
+            <div class="setting"><h2>Power</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="power" data-value="full">Full</button>
+              <button class="btn btn-outline-primary" data-group="power" data-value="balanced">Balanced</button>
+              <button class="btn btn-outline-primary" data-group="power" data-value="saving">Saving</button>
+            </div></div>
             <div class="setting"><h2>Speed units</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>

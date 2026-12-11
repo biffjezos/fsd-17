@@ -141,7 +141,7 @@ thread_local! {
 
 /// Whether the net takes training steps now: development mode and "Enable training" on, not paused, and for a camera also "Train on the
 /// live camera". Patches are collected whenever training is enabled, paused or not.
-fn training_now(from_file: bool) -> bool {
+pub(crate) fn training_now(from_file: bool) -> bool {
     enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
 }
 
