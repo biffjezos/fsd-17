@@ -221,6 +221,7 @@ pub fn integrate(
     pose: (M3, V3),
     gravity: bool,
     t_s: f32,
+    rgb: Option<&[u8]>,
 ) {
     let (r, p) = pose;
     let cam_h = camera_height();
@@ -261,13 +262,25 @@ pub fn integrate(
         d.z.iter_mut().for_each(|v| *v *= k);
         let ps = mem.advance(p, k, t_s);
         mem.grid
-            .integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
+            .integrate_rgb(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
         mem.movers
             .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         // where the camera looks, in the ground plane (right positive)
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
     });
+}
+
+/// Runs `f` on the memory's grid and the rider's position; None when there is no memory yet.
+pub fn with_grid<R>(f: impl FnOnce(&Grid, [f64; 3]) -> R) -> Option<R> {
+    MEM.with(|m| m.borrow().as_ref().map(|mem| f(&mem.grid, mem.pos)))
+}
+
+/// Draws the Render view again now (when it is shown).
+pub fn redraw_now() {
+    if ON.with(Cell::get) {
+        redraw();
+    }
 }
 
 /// The camera now (the pose moves between pictures): keeps the arrow and the fading current.
@@ -598,8 +611,39 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                     mem.pos,
                     mem.yaw_deg,
                     mem.grid.cell as f64,
-                    mem.grid
-                        .seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, radius as f32),
+                    {
+                        let mode = crate::learn::gview();
+                        let mut cells = mem.grid.seen_cells(
+                            mem.pos[0] as f32,
+                            mem.pos[2] as f32,
+                            radius as f32,
+                        );
+                        // ground colours from the camera (what was seen close up, else far) or from the learned net, per cell
+                        let cols: Vec<Option<[u8; 3]>> = cells
+                            .iter()
+                            .map(|&(x, z, v)| {
+                                if !matches!(v.class, 0 | 1 | 9) || mode == "classes" {
+                                    return None;
+                                }
+                                let tag = mem.grid.lattice_of(x, z);
+                                if mode == "learned" {
+                                    return crate::learn::paint(tag);
+                                }
+                                mem.grid.sample(tag).and_then(|s| {
+                                    s.near
+                                        .filter(|_| s.near_w >= 2.0)
+                                        .or(s.far.filter(|_| s.far_w >= 2.0))
+                                        .map(|c| c.map(|v| v as u8))
+                                })
+                            })
+                            .collect();
+                        cells.shrink_to_fit();
+                        cells
+                            .into_iter()
+                            .zip(cols)
+                            .map(|((x, z, v), c)| (x, z, v, c))
+                            .collect::<Vec<_>>()
+                    },
                     mem.movers.alive(mem.grid.now),
                 )
             })
@@ -619,7 +663,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     // flat cells, batched by colour
     let mut flat: Flat = std::collections::HashMap::new();
     let mut tall: Vec<(f64, f64, f64, CellView, f64)> = Vec::new();
-    for &(x, z, v) in &cells {
+    for &(x, z, v, own) in &cells {
         let (x, z) = (x as f64, z as f64);
         let ground = matches!(v.class, 0 | 1 | 9);
         if ground || v.height < 0.6 {
@@ -631,7 +675,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             ];
             if let [Some(a), Some(b), Some(c), Some(d)] = q {
                 // colours are quantised so that one path can hold many cells
-                let mut col = shade(&v, 1.0);
+                let mut col = match own {
+                    Some(c) => c,
+                    None => shade(&v, 1.0),
+                };
                 for c in col.iter_mut() {
                     *c = (*c / 12) * 12;
                 }

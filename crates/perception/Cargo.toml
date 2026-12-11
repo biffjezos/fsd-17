@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 birdseye-core = { path = "../core" }
-burn = { version = "0.22", default-features = false, features = ["std", "flex"] }
+burn = { version = "0.22", default-features = false, features = ["std", "flex", "autodiff", "optim"] }
 burn-store = "0.22"
 # CPU threads in the browser (needs nightly + build-std + cross-origin isolation, see tools/build_perception.sh)
 burn-flex = { version = "0.22", default-features = false, features = ["std", "simd"], optional = true }

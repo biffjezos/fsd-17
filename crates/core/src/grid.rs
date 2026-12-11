@@ -25,7 +25,18 @@ struct Cell {
     sum: f32,
     /// time of the last update, seconds
     t: f32,
+    /// summed picture colour (0..255 x weight) of what was seen far away (>= `FAR_MIN` m from the camera) and near (<= `NEAR_MAX` m), with the weights
+    far: [f32; 3],
+    far_w: f32,
+    near: [f32; 3],
+    near_w: f32,
 }
+
+/// Ground seen from at least this far counts as the far view, from at most `NEAR_MAX` as the near view (metres on the ground from the camera).
+pub const FAR_MIN: f32 = 8.0;
+pub const NEAR_MAX: f32 = 4.0;
+/// The weight a cell's colour sums are capped to, so that new views still move them.
+const COLOUR_CAP: f32 = 24.0;
 
 impl Cell {
     fn empty(tag: (i32, i32)) -> Self {
@@ -35,12 +46,44 @@ impl Cell {
             hmax: 0.0,
             sum: 0.0,
             t: 0.0,
+            far: [0.0; 3],
+            far_w: 0.0,
+            near: [0.0; 3],
+            near_w: 0.0,
+        }
+    }
+    fn add_colour(&mut self, rgb: [u8; 3], dist: f32) {
+        let (sum, w) = if dist >= FAR_MIN {
+            (&mut self.far, &mut self.far_w)
+        } else if dist <= NEAR_MAX {
+            (&mut self.near, &mut self.near_w)
+        } else {
+            return;
+        };
+        for k in 0..3 {
+            sum[k] += rgb[k] as f32;
+        }
+        *w += 1.0;
+        if *w > COLOUR_CAP {
+            let k = COLOUR_CAP / *w;
+            sum.iter_mut().for_each(|v| *v *= k);
+            *w = COLOUR_CAP;
         }
     }
 }
 
-/// One usable pixel lifted into the world: x, y (up), z, class, vote weight.
-type WorldPoint = (f32, f32, f32, u8, f32);
+/// What the memory knows about one cell, for the learned ground renderer: the majority class and the far and near colours (0..255) with their weights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellSample {
+    pub class: u8,
+    pub far: Option<[f32; 3]>,
+    pub far_w: f32,
+    pub near: Option<[f32; 3]>,
+    pub near_w: f32,
+}
+
+/// One usable pixel lifted into the world: x, y (up), z, class, vote weight, picture colour, ground distance from the camera.
+type WorldPoint = (f32, f32, f32, u8, f32, [u8; 3], f32);
 
 /// What the memory says about one place.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -354,10 +397,26 @@ impl Grid {
         (j.rem_euclid(n) as usize) * self.n + i.rem_euclid(n) as usize
     }
 
+    /// Adds one picture without colours.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrate(
+        &mut self,
+        depth: &Depth,
+        labels: &[u8],
+        lab_size: (usize, usize),
+        hfov_deg: f64,
+        pic: (f64, f64),
+        r: &M3,
+        p: &V3,
+        t: f32,
+    ) {
+        self.integrate_rgb(depth, labels, lab_size, hfov_deg, pic, r, p, t, None);
+    }
+
     /// Adds one picture. `labels` has `lw` x `lh` classes (`DYNAMIC` or `SKY` pixels are skipped); `hfov_deg` is the field of view of the
     /// picture width and `pic` the picture's width and height in any unit (the depth map may be squashed to another shape).
     #[allow(clippy::too_many_arguments)]
-    pub fn integrate(
+    pub fn integrate_rgb(
         &mut self,
         depth: &Depth,
         labels: &[u8],
@@ -367,6 +426,7 @@ impl Grid {
         r: &M3,
         p: &V3,
         t: f32,
+        rgb: Option<&[u8]>,
     ) {
         self.now = t;
         if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
@@ -404,7 +464,23 @@ impl Grid {
                 }
                 // nearer points are better measured
                 let vote = 1.0 / (1.0 + (z / 8.0) * (z / 8.0));
-                pts[vi * cols + ui] = Some((w[0] as f32, w[1] as f32, w[2] as f32, cl, vote));
+                let col = match rgb {
+                    Some(c) if c.len() >= (v * depth.w + u) * 3 + 3 => {
+                        let o = (v * depth.w + u) * 3;
+                        [c[o], c[o + 1], c[o + 2]]
+                    }
+                    _ => [0, 0, 0],
+                };
+                let dist = ((w[0] - p[0]).powi(2) + (w[2] - p[2]).powi(2)).sqrt() as f32;
+                pts[vi * cols + ui] = Some((
+                    w[0] as f32,
+                    w[1] as f32,
+                    w[2] as f32,
+                    cl,
+                    vote,
+                    col,
+                    if rgb.is_some() { dist } else { -1.0 },
+                ));
             }
         }
         if ground_ys.len() >= 20 {
@@ -458,12 +534,39 @@ impl Grid {
                         }
                         c.w[q.3 as usize] += q.4;
                         c.sum += q.4;
+                        if q.6 >= 0.0 && is_ground(q.3) {
+                            c.add_colour(q.5, q.6);
+                        }
                         c.hmax = c.hmax.max(ymax - self.ground_y);
                         c.t = t;
                     }
                 }
             }
         }
+    }
+
+    /// The lattice position (cell column, row) of a world position.
+    pub fn lattice_of(&self, x: f32, z: f32) -> (i32, i32) {
+        self.lattice(x, z)
+    }
+
+    /// The colours and class of the cell at a lattice position; `None` when it holds nothing (or another place, scrolled over).
+    pub fn sample(&self, tag: (i32, i32)) -> Option<CellSample> {
+        let c = &self.cells[self.index(tag)];
+        if c.tag != tag || c.sum <= 0.0 {
+            return None;
+        }
+        let best = (0..CLASSES)
+            .max_by(|&a, &b| c.w[a].total_cmp(&c.w[b]))
+            .unwrap_or(0) as u8;
+        let mean = |s: [f32; 3], w: f32| (w > 0.0).then(|| s.map(|v| v / w));
+        Some(CellSample {
+            class: best,
+            far: mean(c.far, c.far_w),
+            far_w: c.far_w,
+            near: mean(c.near, c.near_w),
+            near_w: c.near_w,
+        })
     }
 
     /// The memory at a world position, `None` when nothing was ever seen there (or too long ago to matter).

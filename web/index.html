@@ -321,28 +321,51 @@
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
             <div id="dev-body" class="d-none">
             <h2>Training</h2>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train" disabled><label class="form-check-label" for="sw-train">Enable training</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train-cam" disabled><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train-cam"><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
             <div class="setting"><h2>Where</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local" disabled>This phone</button>
+              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="remote" disabled>Server</button>
             </div></div>
             <div class="setting"><h2>Segment to learn</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="ground" disabled>Street and sidewalk</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="ground">Street and sidewalk</button>
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="houses" disabled>Houses</button>
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="signs" disabled>Signs</button>
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="green" disabled>Greens and trees</button>
             </div></div>
             <div class="setting"><h2>Model size</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny" disabled>Tiny</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small" disabled>Small</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium" disabled>Medium</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small">Small</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium">Medium</button>
+            </div></div>
+            <div class="setting"><h2>Ground in the Render view</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="gview" data-value="classes">Classes</button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours</button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
             </div></div>
             <div class="setting"><h2>Clip</h2>
-            <button id="train-clip" class="btn btn-primary w-100" disabled><i class="bi bi-mortarboard me-2"></i>Train on this clip</button></div>
+            <button id="train-clip" class="btn btn-primary w-100 mb-2"><i class="bi bi-mortarboard me-2"></i>Train on this clip</button>
+            <button id="train-more" class="btn btn-outline-primary w-100 mb-2">Train more on the collected data</button>
+            <button id="train-control" class="btn btn-outline-primary w-100 mb-2">Check with shuffled targets</button>
+            <button id="train-clear" class="btn btn-outline-danger w-100">Forget the collected patches</button></div>
+            <div class="setting"><h2>Model file</h2>
+            <div id="train-model" class="mb-2 small"></div>
+            <div class="d-flex flex-wrap gap-2">
+              <button id="ground-save" class="btn btn-outline-primary btn-sm">Save</button>
+              <button id="ground-load" class="btn btn-outline-primary btn-sm">Load saved</button>
+              <button id="ground-export" class="btn btn-outline-primary btn-sm">Export file</button>
+              <button id="ground-import" class="btn btn-outline-primary btn-sm">Import file</button>
+              <button id="ground-server" class="btn btn-outline-primary btn-sm">Latest from server</button>
+              <button id="ground-reset" class="btn btn-outline-danger btn-sm">Reset to random</button>
+              <input type="file" id="ground-file" class="d-none">
+            </div></div>
+            <div class="setting"><h2>Training result</h2>
+            <pre id="train-out">Nothing trained yet.</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
             <h2>Experiments</h2>
 <div class="setting"><h2>Motion (experimental)</h2>
             <div class="seg" role="group">

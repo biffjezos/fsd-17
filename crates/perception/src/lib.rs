@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod gravity;
+mod learn;
 mod map;
 mod motion;
 mod quiet;
@@ -215,6 +216,9 @@ fn group_value(g: &str) -> String {
         "camheight" => format!("{}", render::camera_height()),
         "mapsize" => render::map_size().to_string(),
         "segsize" => seg::tier().to_string(),
+        "trainsize" | "gview" | "trainwhere" | "trainseg" => {
+            learn::group_value(g).unwrap_or_default()
+        }
         "livenets" => if LIVE_BOTH.with(Cell::get) {
             "both"
         } else {
@@ -355,6 +359,8 @@ fn choose(group: &str, value: &str) {
         "source" => SOURCE.with(|x| x.set(u8::from(value == "file"))),
         "units" => MPH.with(|m| m.set(value == "mph")),
         "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
+        "trainsize" => learn::set_size(value),
+        "gview" => learn::set_gview(value),
         "threads" => {
             if let Some(st) = storage() {
                 let _ = st.set_item(THREADS_KEY, value);
@@ -934,6 +940,7 @@ pub fn main() {
     map::init();
     render::init();
     quiet::init();
+    learn::init();
     init_fullscreen();
     let pick = Closure::<dyn FnMut()>::new(|| {
         let is_video = el::<HtmlInputElement>("pc-file")
@@ -1539,6 +1546,14 @@ async fn start_video() -> Result<JsValue, JsValue> {
     Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into())
 }
 
+/// True when a video file is chosen in the file picker.
+fn video_picked() -> bool {
+    el::<HtmlInputElement>("pc-file")
+        .files()
+        .and_then(|f| f.get(0))
+        .is_some_and(|f| f.type_().starts_with("video"))
+}
+
 fn stop_source(token: &JsValue, from_file: bool) {
     if from_file {
         let v: web_sys::HtmlVideoElement = el("pc-video");
@@ -1643,6 +1658,7 @@ async fn live() -> Result<(), JsValue> {
     LIVE.with(|l| l.set(true));
     motion::reset();
     render::reset();
+    learn::on_run_start();
     gravity::start();
     wasm_bindgen_futures::spawn_local(motion_loop());
     update_gps();
@@ -1723,6 +1739,15 @@ async fn live() -> Result<(), JsValue> {
                 if let (Some(pose), Some(depth), Some((label, lw, lh))) =
                     (snap, depth_keep, label_keep)
                 {
+                    // the picture's colours at the depth map's size, for the ground memory (far and near views)
+                    let ds = depth_size();
+                    let planar = birdseye_core::resize::rgba_to_planar_area(w, h, &rgba, ds, ds);
+                    let mut rgb = vec![0u8; ds * ds * 3];
+                    for k in 0..ds * ds {
+                        for c in 0..3 {
+                            rgb[k * 3 + c] = (planar[c * ds * ds + k] * 255.0) as u8;
+                        }
+                    }
                     render::integrate(
                         &depth,
                         depth_size(),
@@ -1733,7 +1758,10 @@ async fn live() -> Result<(), JsValue> {
                         pose,
                         motion::uses_gravity(),
                         (now() / 1000.0) as f32,
+                        Some(&rgb),
                     );
+                    // the ground trainer: a quarter of the time of a picture, never less than 80 ms
+                    learn::tick(from_file, (ema_f * 0.25).clamp(80.0, 600.0));
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
@@ -1813,6 +1841,10 @@ async fn live() -> Result<(), JsValue> {
     });
     set_live_button(false);
     show_speed();
+    if result.is_ok() && finished && learn::clip_requested() {
+        learn::finish_clip().await;
+    }
+    learn::request_clip(false);
     if result.is_ok() {
         status("", false);
         out(&format!(
