@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the perception page's wasm to web/pkg-perception and the gzipped weights next to it.
-# Needs tools/prepare_models.sh to have run, the wasm32 target, and a wasm-bindgen CLI matching crates/perception/Cargo.lock.
+# Builds the perception page's wasm to web/pkg-perception and puts the network files (ONNX) and their manifest next to it.
+# Needs tools/prepare_models.sh to have run (the segmentation model), the wasm32 target, and a wasm-bindgen CLI matching crates/perception/Cargo.lock.
 set -euo pipefail
 cd "$(dirname "$0")/../crates/perception"
 FSD_COMMIT="$(git rev-parse --short=7 HEAD)"
@@ -34,7 +34,7 @@ build_mt() {
     return 0
   fi
   local MT_TARGET="${CARGO_TARGET_DIR:-target}-mt"
-  local MT_FLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=2147483648 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base"
+  local MT_FLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=2147483648 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base"
   CARGO_TARGET_DIR="$MT_TARGET" RUSTFLAGS="$MT_FLAGS" cargo "+${FSD_NIGHTLY:-nightly}" build --release --target wasm32-unknown-unknown --no-default-features --features threads -Z build-std=std,panic_abort
   local MT_OUT=../../web/pkg-mt
   rm -rf "$MT_OUT"; mkdir -p "$MT_OUT"
@@ -64,25 +64,10 @@ fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
 [ "$fail" = 0 ] || { echo "a wasm build failed"; exit 1; }
 
-# --- the weights the page downloads: the files the build script wrote, compressed side by side (level 6: 1.5 % bigger than level 9 and
-# twice as fast; a file takes about 17 s and the four cores take four files at once) ---
-find_bpk() { local f; f=$(find "$REL" -name "$1" | head -1); [ -n "$f" ] || { echo "weights file $1 not found" >&2; return 1; }; echo "$f"; }
-# the four segmentation networks share one set of weights: ship one file. They differ only in the header (per-tensor ids,
-# the first 26 KB); the tensor data after it must be identical, or the build fails
-SEG=$(find_bpk seg_cs_192x384.bpk)
-for n in 384x192 384x768 768x384; do cmp -i 32768 "$SEG" "$(dirname "$SEG")/seg_cs_$n.bpk" || { echo "segmentation weights differ between sizes ($n)"; exit 3; }; done
-pids=()
-for n in 196 266; do
-  for scene in outdoor indoor; do
-    src=$(find_bpk "metric_${scene}_$n.bpk")
-    gzip -6 -n -c "$src" > "$OUT/depth_${scene}_$n.bpk.gz" & pids+=($!)
-  done
-done
-gzip -6 -n -c "$SEG" > "$OUT/seg_cityscapes_b0.bpk.gz" & pids+=($!)
-fail=0
-for p in "${pids[@]}"; do wait "$p" || fail=1; done
-[ "$fail" = 0 ] || { echo "compressing the weights failed"; exit 4; }
-# the page keeps the downloaded weights in the browser and downloads again only when this list says the file changed
-# (gzip -n: no file name or time in the header, so the same weights give the same bytes)
-( cd "$OUT" && { echo "{"; sha256sum *.bpk.gz | awk '{printf "%s  \"%s\": \"%s\"", (NR>1?",\n":""), $2, $1}'; echo; echo "}"; } > weights.json )
+# --- the networks the page downloads: the ONNX files themselves (the page reads and plans them; fp16 weights are widened to fp32 when they
+# are loaded, so no conversion step exists), and a manifest with their sha256 so the page keeps them in the browser and downloads again
+# only when the file changed ---
+cp ../../web/models/metric_outdoor_196.onnx ../../web/models/metric_outdoor_266.onnx ../../web/models/metric_indoor_196.onnx ../../web/models/metric_indoor_266.onnx "$OUT/"
+cp model/segformer_cityscapes_b0.onnx "$OUT/"
+( cd "$OUT" && { echo "{"; sha256sum *.onnx | awk '{printf "%s  \"%s\": \"%s\"", (NR>1?",\n":""), $2, $1}'; echo; echo "}"; } > weights.json )
 ls -la "$OUT"

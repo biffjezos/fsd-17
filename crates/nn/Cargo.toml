@@ -6,3 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rayon = { version = "1", optional = true }
+
+[features]
+# parallel row blocks in the matrix product and the convolutions (the page's multi-threaded build)
+rayon = ["dep:rayon"]

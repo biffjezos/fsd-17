@@ -93,9 +93,8 @@ clock; replay measures image motion from a video and compares it with the logged
 
 ```sh
 rustup target add wasm32-unknown-unknown
-pip install onnx numpy
-./tools/prepare_models.sh        # fp32 copies of the depth models, downloads the segmentation model (not committed)
-./tools/build_perception.sh      # builds both wasm packages and the weight files into web/ (not committed)
+./tools/prepare_models.sh        # downloads the segmentation model (not committed)
+./tools/build_perception.sh      # builds the wasm packages and puts the network files into web/pkg-perception (not committed)
 ./tools/build_web.sh             # recorder and replay
 cargo test --workspace
 ```

@@ -1,27 +1,24 @@
 [package]
 name = "birdseye-perception"
-description = "Vision network (depth) in Rust with burn: CPU and WebGPU in the browser"
+description = "Vision networks (depth, segmentation) in Rust: own ONNX engine, CPU and WebGPU in the browser; burn only for the small ground trainer"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
-build = "build.rs"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 birdseye-core = { path = "../core" }
+fsd-nn = { path = "../nn" }
 burn = { version = "0.22", default-features = false, features = ["std", "flex", "autodiff", "optim"] }
 burn-store = "0.22"
 # CPU threads in the browser (needs nightly + build-std + cross-origin isolation, see tools/build_perception.sh)
 burn-flex = { version = "0.22", default-features = false, features = ["std", "simd"], optional = true }
 wasm-bindgen-rayon = { version = "1.3", optional = true }
 rayon = { version = "1", optional = true }
-# WebGPU used directly by the GPU trainer (gpu_train.rs); the same crate the depth network's backend already links
-# the runtime configuration of the depth network's GPU backend (autotune budget, see make_device in lib.rs)
-cubecl = { version = "0.11", default-features = false, optional = true }
+# WebGPU, used directly by the networks (gpu_nn.rs) and the trainer (gpu_train.rs)
 wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl", "std", "fragile-send-sync-non-atomic-wasm"], optional = true }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
@@ -38,13 +35,13 @@ web-sys = { version = "0.3", features = [
 [features]
 default = ["gpu", "simd"]
 simd = ["dep:burn-flex", "burn-flex/simd"]
-gpu = ["burn/wgpu", "burn/webgpu", "dep:wgpu", "dep:cubecl"]
-threads = ["simd", "dep:wasm-bindgen-rayon", "dep:rayon", "burn-flex/rayon"]
+gpu = ["dep:wgpu"]
+threads = ["simd", "dep:wasm-bindgen-rayon", "dep:rayon", "burn-flex/rayon", "fsd-nn/rayon"]
 
-[build-dependencies]
-burn-onnx = "0.22"
+# the page's size is mostly the generated trainer and the browser glue; the network engine's loops are the speed
+[profile.release.package.fsd-nn]
+opt-level = 3
 
-# the generated network is large: keep the wasm as small as possible
 [profile.release]
 opt-level = "s"
 lto = true

@@ -27,7 +27,7 @@ const page = await ctx.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
-await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const t0 = Date.now();
 const result = await page.evaluate(async ([n, t, w, x]) => {
   const m = await import('./pkg-perception/birdseye_perception.js');

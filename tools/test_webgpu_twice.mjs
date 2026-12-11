@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const [file] = process.argv.slice(2);
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/octet-stream' };
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/octet-stream', '.onnx': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => { if (e) { r.statusCode = 404; r.end(); return; } r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream'); r.end(d); });
@@ -24,7 +24,7 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
-await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 let fails = 0;
 const check = (name, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (info ? ' (' + String(info).slice(0, 200) + ')' : '')); if (!ok) fails++; };

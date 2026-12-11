@@ -40,8 +40,7 @@ enum Slot {
     Value(usize),
 }
 
-struct Planner<'m> {
-    model: &'m Model,
+struct Planner {
     consts: Vec<Tensor>,
     slots: HashMap<String, Slot>,
     steps: Vec<Step>,
@@ -75,7 +74,7 @@ fn axis(a: i64, rank: usize) -> usize {
     }
 }
 
-impl<'m> Planner<'m> {
+impl Planner {
     fn tensor(&self, name: &str) -> Result<Option<&Tensor>, String> {
         Ok(match self.slots.get(name) {
             Some(Slot::Const(i)) => Some(&self.consts[*i]),
@@ -419,9 +418,31 @@ impl<'m> Planner<'m> {
     }
 }
 
+impl Step {
+    /// The operator's name (for messages).
+    pub fn op_name(&self) -> String {
+        let n = format!("{:?}", self.op);
+        n.split(['{', '(']).next().unwrap_or("").trim().to_string()
+    }
+}
+
 impl Plan {
-    /// Plans a model for one input shape (the model must have a single input).
+    /// Plans a model for one input shape (the model must have a single input); the weights are copied.
     pub fn new(model: &Model, input_shape: &[usize]) -> Result<Self, String> {
+        Self::plan(model, model.initializers.clone(), input_shape)
+    }
+
+    /// The same, taking the weights out of the model (no second copy of them is made).
+    pub fn from_model(mut model: Model, input_shape: &[usize]) -> Result<Self, String> {
+        let inits = std::mem::take(&mut model.initializers);
+        Self::plan(&model, inits, input_shape)
+    }
+
+    fn plan(
+        model: &Model,
+        initializers: std::collections::HashMap<String, Tensor>,
+        input_shape: &[usize],
+    ) -> Result<Self, String> {
         let [(input_name, _)] = model.inputs.as_slice() else {
             return Err(format!(
                 "the model has {} inputs, one is expected",
@@ -429,19 +450,17 @@ impl Plan {
             ));
         };
         let mut p = Planner {
-            model,
             consts: vec![],
             slots: HashMap::new(),
             steps: vec![],
             value_shapes: vec![input_shape.to_vec()],
         };
         p.slots.insert(input_name.clone(), Slot::Value(0));
-        let mut names: Vec<&String> = p.model.initializers.keys().collect();
-        names.sort();
-        for name in names {
-            p.consts.push(p.model.initializers[name].clone());
-            p.slots
-                .insert(name.clone(), Slot::Const(p.consts.len() - 1));
+        let mut inits: Vec<(String, Tensor)> = initializers.into_iter().collect();
+        inits.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, t) in inits {
+            p.consts.push(t);
+            p.slots.insert(name, Slot::Const(p.consts.len() - 1));
         }
         for n in &model.nodes {
             p.add(n)?;
@@ -491,44 +510,87 @@ impl Plan {
 
     /// The network on the CPU. Returns the output tensor.
     pub fn run(&self, input: &[f32]) -> Result<Tensor, String> {
+        self.run_timed(input, &|| 0.0, &mut |_, _| {})
+    }
+
+    /// Like `run`, and tells `report(step, seconds)` how long every step took by the given clock (seconds; the library has none of its
+    /// own: a browser build has no `Instant`).
+    pub fn run_timed(
+        &self,
+        input: &[f32],
+        clock: &dyn Fn() -> f64,
+        report: &mut dyn FnMut(&Step, f64),
+    ) -> Result<Tensor, String> {
         let mut values: Vec<Option<Tensor>> = vec![None; self.value_shapes.len()];
         values[0] = Some(Tensor::float(self.value_shapes[0].clone(), input.to_vec()));
+        // a value is dropped after its last reader, so the activations that are alive at once stay few
+        let mut last = vec![0usize; values.len()];
         for (k, s) in self.steps.iter().enumerate() {
-            let ins: Vec<&Tensor> = s
-                .inputs
-                .iter()
-                .map(|i| match i {
-                    Src::Const(c) => Ok(&self.consts[*c]),
-                    Src::Value(v) => values[*v]
-                        .as_ref()
-                        .ok_or_else(|| "a value was dropped before use".to_string()),
-                })
-                .collect::<Result<_, _>>()?;
-            let out = ops::eval(&s.op, &ins)
-                .map_err(|e| format!("step {k} ({:?}): {e}", std::mem::discriminant(&s.op)))?;
+            for i in &s.inputs {
+                if let Src::Value(v) = i {
+                    last[*v] = k;
+                }
+            }
+        }
+        for (k, s) in self.steps.iter().enumerate() {
+            let out = {
+                let ins: Vec<&Tensor> = s
+                    .inputs
+                    .iter()
+                    .map(|i| match i {
+                        Src::Const(c) => Ok(&self.consts[*c]),
+                        Src::Value(v) => values[*v]
+                            .as_ref()
+                            .ok_or_else(|| "a value was dropped before use".to_string()),
+                    })
+                    .collect::<Result<_, _>>()?;
+                let t = clock();
+                let out = ops::eval(&s.op, &ins)
+                    .map_err(|e| format!("step {k} ({}): {e}", s.op_name()))?;
+                report(s, clock() - t);
+                out
+            };
             values[s.out] = Some(out);
+            for i in &s.inputs {
+                if let Src::Value(v) = i {
+                    if last[*v] == k && *v != self.output {
+                        values[*v] = None;
+                    }
+                }
+            }
         }
         values[self.output]
             .take()
             .ok_or_else(|| "no output".to_string())
     }
 
+    /// Multiply-adds of every step.
+    fn step_work(&self, s: &Step) -> f64 {
+        let shapes: Vec<&[usize]> = s
+            .inputs
+            .iter()
+            .map(|i| match i {
+                Src::Const(c) => self.consts[*c].shape.as_slice(),
+                Src::Value(v) => self.value_shapes[*v].as_slice(),
+            })
+            .collect();
+        ops::cost(&s.op, &shapes, &s.out_shape)
+    }
+
     /// Multiply-adds of the whole network (about).
     pub fn work(&self) -> f64 {
-        self.steps
-            .iter()
-            .map(|s| {
-                let shapes: Vec<&[usize]> = s
-                    .inputs
-                    .iter()
-                    .map(|i| match i {
-                        Src::Const(c) => self.consts[*c].shape.as_slice(),
-                        Src::Value(v) => self.value_shapes[*v].as_slice(),
-                    })
-                    .collect();
-                ops::cost(&s.op, &shapes, &s.out_shape)
-            })
-            .sum()
+        self.steps.iter().map(|s| self.step_work(s)).sum()
+    }
+
+    /// Multiply-adds and count per operator name.
+    pub fn work_by_op(&self) -> std::collections::BTreeMap<String, (usize, f64)> {
+        let mut m = std::collections::BTreeMap::new();
+        for s in &self.steps {
+            let e = m.entry(s.op_name()).or_insert((0, 0.0));
+            e.0 += 1;
+            e.1 += self.step_work(s);
+        }
+        m
     }
 }
 

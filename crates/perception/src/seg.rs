@@ -1,25 +1,11 @@
-//! Segmentation on the Perception page: SegFormer-B0 trained on Cityscapes (19 street classes), run in Rust with burn on
-//! the CPU or WebGPU. Two size tiers (Phone, Standard), each with a landscape and a portrait network of the same weights.
+//! Segmentation on the Perception page: SegFormer-B0 trained on Cityscapes (19 street classes), run by the page's own network engine
+//! (`net`) on the CPU or WebGPU. Two size tiers (Phone, Standard), each for landscape and portrait pictures: one ONNX file, planned
+//! for each input size.
 
 use crate::*;
 use std::collections::HashMap;
 
-mod nets {
-    pub mod l_phone {
-        include!(concat!(env!("OUT_DIR"), "/model/seg_cs_192x384.rs"));
-    }
-    pub mod p_phone {
-        include!(concat!(env!("OUT_DIR"), "/model/seg_cs_384x192.rs"));
-    }
-    pub mod l_std {
-        include!(concat!(env!("OUT_DIR"), "/model/seg_cs_384x768.rs"));
-    }
-    pub mod p_std {
-        include!(concat!(env!("OUT_DIR"), "/model/seg_cs_768x384.rs"));
-    }
-}
-
-const WEIGHTS: &str = "pkg-perception/seg_cityscapes_b0.bpk.gz";
+const WEIGHTS: &str = "segformer_cityscapes_b0.onnx";
 
 /// (name, landscape height, landscape width) of the size tiers. The portrait network is the same size turned around.
 const TIERS: [(&str, usize, usize); 2] =
@@ -70,38 +56,10 @@ const COLOURS: [[u8; 3]; 19] = [
     [119, 11, 32],
 ];
 
-enum Net {
-    LPhone(nets::l_phone::Model),
-    PPhone(nets::p_phone::Model),
-    LStd(nets::l_std::Model),
-    PStd(nets::p_std::Model),
-}
-
-impl Net {
-    fn build(tier: usize, portrait: bool, raw: &[u8], device: &Device) -> Net {
-        let b = || Bytes::from_bytes_vec(raw.to_vec());
-        match (tier, portrait) {
-            (0, false) => Net::LPhone(nets::l_phone::Model::from_bytes(b(), device)),
-            (0, true) => Net::PPhone(nets::p_phone::Model::from_bytes(b(), device)),
-            (_, false) => Net::LStd(nets::l_std::Model::from_bytes(b(), device)),
-            (_, true) => Net::PStd(nets::p_std::Model::from_bytes(b(), device)),
-        }
-    }
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        match self {
-            Net::LPhone(m) => m.forward(x),
-            Net::PPhone(m) => m.forward(x),
-            Net::LStd(m) => m.forward(x),
-            Net::PStd(m) => m.forward(x),
-        }
-    }
-}
-
 struct SegState {
     gpu: bool,
-    device: Device,
-    raw: Vec<u8>,
-    nets: HashMap<(usize, bool), std::sync::Arc<Net>>,
+    model: std::sync::Arc<fsd_nn::onnx::Model>,
+    nets: HashMap<(usize, bool), std::sync::Arc<crate::net::Net>>,
 }
 
 thread_local! {
@@ -146,34 +104,17 @@ async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
 
 async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
     let t0 = now();
-    segout(&format!("Starting the {} backend…", backend_name()));
-    let device: Device = crate::make_device(want_gpu).await?;
-    segout("Downloading the segmentation network (about 14 MB)…");
-    let gz = crate::fetch_weights(WEIGHTS).await?;
-    let mut raw = Vec::with_capacity(gz.len() * 2);
-    {
-        use std::io::Read;
-        flate2::read::GzDecoder::new(&gz[..])
-            .read_to_end(&mut raw)
-            .map_err(|e| JsValue::from_str(&format!("could not unpack the weights: {e}")))?;
-    }
+    segout("Downloading the segmentation network (about 15 MB)…");
+    let model = crate::net::fetch_model(WEIGHTS).await?;
     segout(&format!(
-        "Segmentation weights ready ({:.0} MB, {:.0} ms).",
-        raw.len() as f64 / 1e6,
+        "Segmentation network read ({:.0} ms).",
         now() - t0
     ));
-    stats::with(|s| {
-        s.seg_load = format!(
-            "{:.0} ms ({:.0} MB unpacked)",
-            now() - t0,
-            raw.len() as f64 / 1e6
-        )
-    });
+    stats::with(|s| s.seg_load = format!("{:.0} ms", now() - t0));
     SEG.with(|s| {
         *s.borrow_mut() = Some(SegState {
             gpu: want_gpu,
-            device,
-            raw,
+            model,
             nets: HashMap::new(),
         })
     });
@@ -213,18 +154,23 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
     // build the network for this tier and orientation once
     let t_build = now();
-    let built = SEG.with(|s| {
-        let mut s = s.borrow_mut();
-        let st = s.as_mut().ok_or("segmentation weights are not loaded")?;
-        if let std::collections::hash_map::Entry::Vacant(e) = st.nets.entry((tier, portrait)) {
-            e.insert(std::sync::Arc::new(Net::build(
-                tier, portrait, &st.raw, &st.device,
-            )));
-            Ok::<bool, JsValue>(true)
-        } else {
-            Ok(false)
-        }
+    let model = SEG.with(|s| {
+        let s = s.borrow();
+        let st = s.as_ref().ok_or("segmentation weights are not loaded")?;
+        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.model.clone()))
     })?;
+    let built = model.is_some();
+    if let Some(model) = model {
+        let plan = crate::net::plan(model, vec![1, 3, ih, iw], false)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
+        let net = crate::net::Net::new(plan, crate::webgpu()).await?;
+        SEG.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.nets.insert((tier, portrait), net);
+            }
+        });
+    }
     let build_ms = if built { now() - t_build } else { 0.0 };
     let mut input_chw = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, iw, ih);
     for c in 0..3 {
@@ -233,38 +179,14 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
         }
     }
     let t0 = now();
-    #[cfg(feature = "threads")]
-    let logits = {
-        let (net, device) = SEG.with(|s| {
-            let s = s.borrow();
-            let st = s.as_ref().expect("loaded");
-            (st.nets[&(tier, portrait)].clone(), st.device.clone())
-        });
-        crate::off_main(move || {
-            let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &device);
-            net.forward(x)
-                .into_data()
-                .try_to_vec::<f32>()
-                .map_err(|e| format!("{e:?}"))
+    let net = SEG
+        .with(|s| {
+            s.borrow()
+                .as_ref()
+                .and_then(|st| st.nets.get(&(tier, portrait)).cloned())
         })
-        .await
-        .map_err(|e| JsValue::from_str(&e))?
-    };
-    #[cfg(not(feature = "threads"))]
-    let logits = {
-        let tensor = SEG.with(|s| {
-            let s = s.borrow();
-            let st = s.as_ref().expect("loaded");
-            let x = Tensor::<4>::from_data(TensorData::new(input_chw, [1, 3, ih, iw]), &st.device);
-            st.nets[&(tier, portrait)].forward(x)
-        });
-        let data = tensor
-            .into_data_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        data.try_to_vec::<f32>()
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?
-    };
+        .ok_or("the segmentation network was reset while it ran")?;
+    let logits = net.run(input_chw).await?;
     let ms = now() - t0;
     stats::with(|s| {
         s.seg.add(ms);

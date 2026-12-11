@@ -36,7 +36,7 @@ await page.addInitScript((g) => { window.__gpu = g; }, !!process.env.GPU);
 await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-trainsize', s); localStorage.setItem('fsd-trainarch', a); if (window.__gpu) localStorage.setItem('fsd-compute', 'gpu'); }, [size, arch]);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
-await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 await page.setInputFiles('#patches-file', process.env.PATCHES);
 await page.waitForFunction(() => /Patch set loaded|not a patch set/.test(document.getElementById('pc-out').textContent), null, { timeout: 20000 });

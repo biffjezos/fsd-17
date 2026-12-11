@@ -39,6 +39,13 @@ impl Tensor {
             Data::I(_) => Err("a float tensor was expected".into()),
         }
     }
+    /// The float values, moved out.
+    pub fn into_floats(self) -> Result<Vec<f32>, String> {
+        match self.data {
+            Data::F(v) => Ok(v),
+            Data::I(_) => Err("the tensor holds integers, floats were expected".into()),
+        }
+    }
     pub fn i(&self) -> Result<&[i64], String> {
         match &self.data {
             Data::I(v) => Ok(v),

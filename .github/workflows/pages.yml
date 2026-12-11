@@ -47,9 +47,8 @@ jobs:
           curl -sL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-x86_64-unknown-linux-musl.tar.gz" | tar xz
           echo "WASM_BINDGEN=$PWD/wasm-bindgen-$V-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
       - run: ./tools/build_web.sh
-      - name: Perception page (depth network, fp32 model copy, burn codegen, wasm, gzipped weights)
+      - name: Perception page (wasm builds, network files)
         run: |
-          pip install onnx numpy
           V1=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | cut -d'"' -f2)
           V2=$(grep -A1 'name = "wasm-bindgen"' crates/perception/Cargo.lock | grep version | cut -d'"' -f2)
           [ "$V1" = "$V2" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V2 (perception)"; exit 1; }

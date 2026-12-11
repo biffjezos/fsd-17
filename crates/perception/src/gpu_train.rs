@@ -218,15 +218,15 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {{
 
 /// A one-shot signal a callback sets and a task awaits.
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     done: Option<Result<(), String>>,
     waker: Option<Waker>,
 }
 #[derive(Clone, Default)]
-struct Signal(Arc<Mutex<Shared>>);
+pub(crate) struct Signal(Arc<Mutex<Shared>>);
 
 impl Signal {
-    fn fire(&self, r: Result<(), String>) {
+    pub(crate) fn fire(&self, r: Result<(), String>) {
         let mut s = self.0.lock().expect("signal");
         s.done = Some(r);
         if let Some(w) = s.waker.take() {

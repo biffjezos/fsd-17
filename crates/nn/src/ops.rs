@@ -1,6 +1,7 @@
 //! The operators: what each one is (`Op`, with its attributes and constant parameters resolved), the shape it gives, and its CPU
 //! evaluation. The CPU evaluation is the reference the WebGPU kernels are compared with, and it is also what folds the constant parts of a
 //! graph (casts of weights, the arithmetic on shapes) when a network is loaded.
+use crate::gemm::{for_chunks, pack_strided, sgemm};
 use crate::tensor::{broadcast, strides, Data, Tensor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +176,7 @@ fn unravel(mut i: usize, shape: &[usize], idx: &mut [usize]) {
 }
 
 /// Strides of an operand as seen from the broadcast output shape (0 where it is repeated).
-fn bstrides(shape: &[usize], out: &[usize]) -> Vec<usize> {
+pub fn bstrides(shape: &[usize], out: &[usize]) -> Vec<usize> {
     let st = strides(shape);
     let off = out.len() - shape.len();
     (0..out.len())
@@ -209,40 +210,83 @@ pub fn erf(x: f32) -> f32 {
     }
 }
 
+/// Elements per parallel task of a cheap element-wise loop.
+const CHUNK: usize = 16384;
+
+/// out = f(a, b) with broadcasting: rows of the output's last axis are walked with the two operands' strides (0 or 1 there).
+fn bin_loop<F: Fn(f32, f32) -> f32 + Sync + Send>(
+    out: &mut [f32],
+    shape: &[usize],
+    (x, sa): (&[f32], &[usize]),
+    (y, sb): (&[f32], &[usize]),
+    f: F,
+) {
+    let nd = shape.len();
+    let len = shape[nd - 1];
+    let (ia, ib) = (sa[nd - 1], sb[nd - 1]);
+    let rows_per = (CHUNK / len.max(1)).max(1);
+    for_chunks(out, rows_per * len, |t, dst| {
+        let mut idx = vec![0usize; nd - 1];
+        unravel(t * rows_per, &shape[..nd - 1], &mut idx);
+        for row in dst.chunks_mut(len) {
+            let oa: usize = idx.iter().zip(sa).map(|(i, s)| i * s).sum();
+            let ob: usize = idx.iter().zip(sb).map(|(i, s)| i * s).sum();
+            match (ia, ib) {
+                (1, 1) => {
+                    for ((o, &p), &q) in row.iter_mut().zip(&x[oa..oa + len]).zip(&y[ob..ob + len])
+                    {
+                        *o = f(p, q);
+                    }
+                }
+                (1, _) => {
+                    let q = y[ob];
+                    for (o, &p) in row.iter_mut().zip(&x[oa..oa + len]) {
+                        *o = f(p, q);
+                    }
+                }
+                (_, 1) => {
+                    let p = x[oa];
+                    for (o, &q) in row.iter_mut().zip(&y[ob..ob + len]) {
+                        *o = f(p, q);
+                    }
+                }
+                _ => row.fill(f(x[oa], y[ob])),
+            }
+            // next row: count up the leading axes
+            for k in (0..idx.len()).rev() {
+                idx[k] += 1;
+                if idx[k] < shape[k] {
+                    break;
+                }
+                idx[k] = 0;
+            }
+        }
+    });
+}
+
 fn float_binary(kind: Bin, a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     let (x, y) = (a.f()?, b.f()?);
     let out = broadcast(&a.shape, &b.shape)?;
-    let f = |p: f32, q: f32| match kind {
-        Bin::Add => p + q,
-        Bin::Sub => p - q,
-        Bin::Mul => p * q,
-        Bin::Div => p / q,
-        Bin::Pow => p.powf(q),
-    };
     let n: usize = out.iter().product();
-    let data: Vec<f32> = if a.shape == b.shape {
-        x.iter().zip(y).map(|(&p, &q)| f(p, q)).collect()
-    } else if y.len() == 1 && out == a.shape {
-        x.iter().map(|&p| f(p, y[0])).collect()
-    } else if a.shape == out && b.shape.last() == out.last() && y.len() == *out.last().unwrap_or(&1)
-    {
-        // a vector along the last axis (bias, scale)
-        let w = y.len();
-        x.iter().enumerate().map(|(i, &p)| f(p, y[i % w])).collect()
-    } else {
+    let mut data = vec![0.0f32; n];
+    if n > 0 {
         let (sa, sb) = (bstrides(&a.shape, &out), bstrides(&b.shape, &out));
-        let mut idx = vec![0; out.len()];
-        (0..n)
-            .map(|i| {
-                unravel(i, &out, &mut idx);
-                let (ia, ib) = idx
-                    .iter()
-                    .enumerate()
-                    .fold((0, 0), |(p, q), (k, &v)| (p + v * sa[k], q + v * sb[k]));
-                f(x[ia], y[ib])
-            })
-            .collect()
-    };
+        let (xa, yb) = ((x, sa.as_slice()), (y, sb.as_slice()));
+        // a rank-0 result has no axis to walk: treat it as one element
+        let shape: Vec<usize> = if out.is_empty() { vec![1] } else { out.clone() };
+        let (xa, yb) = if out.is_empty() {
+            ((x, &[0usize][..]), (y, &[0usize][..]))
+        } else {
+            (xa, yb)
+        };
+        match kind {
+            Bin::Add => bin_loop(&mut data, &shape, xa, yb, |p, q| p + q),
+            Bin::Sub => bin_loop(&mut data, &shape, xa, yb, |p, q| p - q),
+            Bin::Mul => bin_loop(&mut data, &shape, xa, yb, |p, q| p * q),
+            Bin::Div => bin_loop(&mut data, &shape, xa, yb, |p, q| p / q),
+            Bin::Pow => bin_loop(&mut data, &shape, xa, yb, |p, q| p.powf(q)),
+        }
+    }
     Ok(Tensor::float(out, data))
 }
 
@@ -271,22 +315,6 @@ fn int_binary(kind: Bin, a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     Ok(Tensor::int(out, data))
 }
 
-fn matmul_into(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
-    for i in 0..m {
-        let row = &mut c[i * n..(i + 1) * n];
-        for p in 0..k {
-            let av = a[i * k + p];
-            if av == 0.0 {
-                continue;
-            }
-            let brow = &b[p * n..(p + 1) * n];
-            for (o, &bv) in row.iter_mut().zip(brow) {
-                *o += av * bv;
-            }
-        }
-    }
-}
-
 fn conv(
     x: &Tensor,
     w: &Tensor,
@@ -311,37 +339,60 @@ fn conv(
     let (oh, ow) = (out_shape[2], out_shape[3]);
     let (xd, wdat) = (x.f()?, w.f()?);
     let bias = bias.map(|b| b.f()).transpose()?;
+    if group == 1 {
+        return Ok(Tensor::float(
+            out_shape,
+            conv_gemm(
+                xd,
+                wdat,
+                bias,
+                [n, cin, h, wd],
+                [cout, kh, kw],
+                [oh, ow],
+                stride,
+                pad,
+                dil,
+            ),
+        ));
+    }
+    // grouped (depthwise) convolution: one task per output plane
     let per_group_out = cout / group;
     let mut out = vec![0.0f32; n * cout * oh * ow];
-    for b in 0..n {
-        for oc in 0..cout {
-            let g = oc / per_group_out;
-            for oy in 0..oh {
-                let row = &mut out[((b * cout + oc) * oh + oy) * ow..][..ow];
-                if let Some(bv) = bias {
-                    row.fill(bv[oc]);
-                }
-                for icg in 0..cg {
-                    let ic = g * cg + icg;
-                    for ky in 0..kh {
-                        let iy = (oy * stride[0] + ky * dil[0]) as isize - pad[0] as isize;
-                        if iy < 0 || iy >= h as isize {
-                            continue;
-                        }
-                        let src = &xd[((b * cin + ic) * h + iy as usize) * wd..][..wd];
-                        for kx in 0..kw {
-                            let wv = wdat[((oc * cg + icg) * kh + ky) * kw + kx];
-                            let off = (kx * dil[1]) as isize - pad[1] as isize;
-                            // the output columns whose input column is inside the picture
-                            let lo = if off >= 0 {
-                                0
-                            } else {
-                                ((-off) as usize).div_ceil(stride[1])
-                            };
-                            let hi = ow.min(
-                                ((wd as isize - off + stride[1] as isize - 1) / stride[1] as isize)
-                                    .max(0) as usize,
-                            );
+    for_chunks(&mut out, oh * ow, |plane, dst| {
+        let (b, oc) = (plane / cout, plane % cout);
+        let g = oc / per_group_out;
+        for oy in 0..oh {
+            let row = &mut dst[oy * ow..(oy + 1) * ow];
+            if let Some(bv) = bias {
+                row.fill(bv[oc]);
+            }
+            for icg in 0..cg {
+                let ic = g * cg + icg;
+                for ky in 0..kh {
+                    let iy = (oy * stride[0] + ky * dil[0]) as isize - pad[0] as isize;
+                    if iy < 0 || iy >= h as isize {
+                        continue;
+                    }
+                    let src = &xd[((b * cin + ic) * h + iy as usize) * wd..][..wd];
+                    for kx in 0..kw {
+                        let wv = wdat[((oc * cg + icg) * kh + ky) * kw + kx];
+                        let off = (kx * dil[1]) as isize - pad[1] as isize;
+                        // the output columns whose input column is inside the picture
+                        let lo = if off >= 0 {
+                            0
+                        } else {
+                            ((-off) as usize).div_ceil(stride[1])
+                        };
+                        let hi = ow.min(
+                            ((wd as isize - off + stride[1] as isize - 1) / stride[1] as isize)
+                                .max(0) as usize,
+                        );
+                        if stride[1] == 1 && hi > lo {
+                            let s0 = (lo as isize + off) as usize;
+                            for (o, &sv) in row[lo..hi].iter_mut().zip(&src[s0..s0 + (hi - lo)]) {
+                                *o += wv * sv;
+                            }
+                        } else {
                             for ox in lo..hi {
                                 row[ox] += wv * src[((ox * stride[1]) as isize + off) as usize];
                             }
@@ -350,8 +401,63 @@ fn conv(
                 }
             }
         }
-    }
+    });
     Ok(Tensor::float(out_shape, out))
+}
+
+/// Ordinary convolution as a matrix product: the patches under every output pixel are one row (im2col, a band of image rows at a time so the
+/// copy stays small), the weights are the right matrix.
+#[allow(clippy::too_many_arguments)]
+fn conv_gemm(
+    xd: &[f32],
+    wdat: &[f32],
+    bias: Option<&[f32]>,
+    [n, cin, h, wd]: [usize; 4],
+    [cout, kh, kw]: [usize; 3],
+    [oh, ow]: [usize; 2],
+    stride: [usize; 2],
+    pad: [usize; 4],
+    dil: [usize; 2],
+) -> Vec<f32> {
+    let k = cin * kh * kw;
+    let packed = pack_strided(k, cout, wdat, 1, k);
+    let band = (2_000_000 / (k * ow).max(1)).clamp(1, oh);
+    let mut out = vec![0.0f32; n * cout * oh * ow];
+    let mut col = vec![0.0f32; band * ow * k];
+    let mut c = vec![0.0f32; band * ow * cout];
+    for b in 0..n {
+        for oy0 in (0..oh).step_by(band) {
+            let px = band.min(oh - oy0) * ow;
+            for_chunks(&mut col[..px * k], k, |pi, dst| {
+                let (oy, ox) = (oy0 + pi / ow, pi % ow);
+                let mut at = 0;
+                for ic in 0..cin {
+                    let plane = &xd[(b * cin + ic) * h * wd..][..h * wd];
+                    for ky in 0..kh {
+                        let iy = (oy * stride[0] + ky * dil[0]) as isize - pad[0] as isize;
+                        for kx in 0..kw {
+                            let ix = (ox * stride[1] + kx * dil[1]) as isize - pad[1] as isize;
+                            dst[at] = if iy < 0 || iy >= h as isize || ix < 0 || ix >= wd as isize {
+                                0.0
+                            } else {
+                                plane[iy as usize * wd + ix as usize]
+                            };
+                            at += 1;
+                        }
+                    }
+                }
+            });
+            sgemm(px, cout, k, &col[..px * k], k, &packed, &mut c[..px * cout]);
+            for oc in 0..cout {
+                let dst = &mut out[(b * cout + oc) * oh * ow + oy0 * ow..][..px];
+                let bv = bias.map_or(0.0, |v| v[oc]);
+                for (pi, o) in dst.iter_mut().enumerate() {
+                    *o = c[pi * cout + oc] + bv;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn conv_transpose(
@@ -399,16 +505,68 @@ fn transpose(x: &Tensor, perm: &[usize]) -> Result<Tensor, String> {
     let shape: Vec<usize> = perm.iter().map(|&p| x.shape[p]).collect();
     let st = strides(&x.shape);
     let pst: Vec<usize> = perm.iter().map(|&p| st[p]).collect();
-    let n = x.len();
-    let mut idx = vec![0; shape.len()];
-    let src = |i: usize, idx: &mut [usize]| {
-        unravel(i, &shape, idx);
-        idx.iter().zip(&pst).map(|(a, b)| a * b).sum::<usize>()
-    };
     Ok(match &x.data {
-        Data::F(v) => Tensor::float(shape.clone(), (0..n).map(|i| v[src(i, &mut idx)]).collect()),
-        Data::I(v) => Tensor::int(shape.clone(), (0..n).map(|i| v[src(i, &mut idx)]).collect()),
+        Data::F(v) => Tensor::float(shape.clone(), permute(v, &shape, &pst)),
+        Data::I(v) => Tensor::int(shape.clone(), permute(v, &shape, &pst)),
     })
+}
+
+/// out[i0, i1, ...] = src[sum(ik * pst[k])]. Rows along the last output axis are copied when they are contiguous in the source; when
+/// the last two axes are swapped the plane is moved in small tiles so both sides stay in cache.
+fn permute<T: Copy + Default + Send + Sync>(src: &[T], shape: &[usize], pst: &[usize]) -> Vec<T> {
+    let n: usize = shape.iter().product();
+    let mut out = vec![T::default(); n];
+    let nd = shape.len();
+    if n == 0 || nd == 0 {
+        if n == 1 {
+            out[0] = src[0];
+        }
+        return out;
+    }
+    let cols = shape[nd - 1];
+    if nd >= 2 && pst[nd - 1] != 1 && pst[nd - 2] == 1 {
+        const TILE: usize = 16;
+        let (rows, sc) = (shape[nd - 2], pst[nd - 1]);
+        for_chunks(&mut out, rows * cols, |plane, dst| {
+            let mut idx = vec![0usize; nd - 2];
+            unravel(plane, &shape[..nd - 2], &mut idx);
+            let base: usize = idx.iter().zip(pst).map(|(i, s)| i * s).sum();
+            for r0 in (0..rows).step_by(TILE) {
+                for c0 in (0..cols).step_by(TILE) {
+                    for c in c0..(c0 + TILE).min(cols) {
+                        for r in r0..(r0 + TILE).min(rows) {
+                            dst[r * cols + c] = src[base + r + c * sc];
+                        }
+                    }
+                }
+            }
+        });
+        return out;
+    }
+    let rows_per = (CHUNK / cols.max(1)).max(1);
+    let sc = pst[nd - 1];
+    for_chunks(&mut out, rows_per * cols, |t, dst| {
+        let mut idx = vec![0usize; nd - 1];
+        unravel(t * rows_per, &shape[..nd - 1], &mut idx);
+        for row in dst.chunks_mut(cols) {
+            let base: usize = idx.iter().zip(pst).map(|(i, s)| i * s).sum();
+            if sc == 1 {
+                row.copy_from_slice(&src[base..base + cols]);
+            } else {
+                for (c, o) in row.iter_mut().enumerate() {
+                    *o = src[base + c * sc];
+                }
+            }
+            for k in (0..idx.len()).rev() {
+                idx[k] += 1;
+                if idx[k] < shape[k] {
+                    break;
+                }
+                idx[k] = 0;
+            }
+        }
+    });
+    out
 }
 
 fn concat(ins: &[&Tensor], axis: usize) -> Result<Tensor, String> {
@@ -478,23 +636,32 @@ fn resize(x: &Tensor, h: usize, w: usize, align: bool) -> Result<Tensor, String>
             ((o as f32 + 0.5) * isz as f32 / osz as f32 - 0.5).max(0.0)
         }
     };
+    // per output column and row: the two source indices and the weight of the second
+    let axis = |osz: usize, isz: usize| -> Vec<(usize, usize, f32)> {
+        (0..osz)
+            .map(|o| {
+                let s = src(o, osz, isz);
+                let i0 = (s.floor() as usize).min(isz - 1);
+                (i0, (i0 + 1).min(isz - 1), s - s.floor())
+            })
+            .collect()
+    };
+    let (cols, rows) = (axis(w, iw), axis(h, ih));
     let mut out = vec![0.0f32; n * c * h * w];
-    for p in 0..n * c {
+    for_chunks(&mut out, h * w, |p, dst| {
         let plane = &xd[p * ih * iw..(p + 1) * ih * iw];
-        for oy in 0..h {
-            let sy = src(oy, h, ih);
-            let (y0, fy) = ((sy.floor() as usize).min(ih - 1), sy - sy.floor());
-            let y1 = (y0 + 1).min(ih - 1);
-            for ox in 0..w {
-                let sx = src(ox, w, iw);
-                let (x0, fx) = ((sx.floor() as usize).min(iw - 1), sx - sx.floor());
-                let x1 = (x0 + 1).min(iw - 1);
-                let top = plane[y0 * iw + x0] * (1.0 - fx) + plane[y0 * iw + x1] * fx;
-                let bot = plane[y1 * iw + x0] * (1.0 - fx) + plane[y1 * iw + x1] * fx;
-                out[(p * h + oy) * w + ox] = top * (1.0 - fy) + bot * fy;
+        for (oy, &(y0, y1, fy)) in rows.iter().enumerate() {
+            let (r0, r1) = (
+                &plane[y0 * iw..(y0 + 1) * iw],
+                &plane[y1 * iw..(y1 + 1) * iw],
+            );
+            for (o, &(x0, x1, fx)) in dst[oy * w..(oy + 1) * w].iter_mut().zip(&cols) {
+                let top = r0[x0] * (1.0 - fx) + r0[x1] * fx;
+                let bot = r1[x0] * (1.0 - fx) + r1[x1] * fx;
+                *o = top * (1.0 - fy) + bot * fy;
             }
         }
-    }
+    });
     Ok(Tensor::float(vec![n, c, h, w], out))
 }
 
@@ -536,13 +703,14 @@ pub fn eval(op: &Op, ins: &[&Tensor]) -> Result<Tensor, String> {
             } else {
                 ins[0].clone()
             };
-            let b = if *trans_b {
-                transpose(ins[1], &[1, 0])?
+            let bd = ins[1].f()?;
+            let packed = if *trans_b {
+                pack_strided(k, n, bd, 1, k)
             } else {
-                ins[1].clone()
+                pack_strided(k, n, bd, n, 1)
             };
             let mut c = vec![0.0f32; m * n];
-            matmul_into(a.f()?, b.f()?, &mut c, m, k, n);
+            sgemm(m, n, k, a.f()?, k, &packed, &mut c);
             for v in c.iter_mut() {
                 *v *= alpha;
             }
@@ -582,13 +750,15 @@ pub fn eval(op: &Op, ins: &[&Tensor]) -> Result<Tensor, String> {
                     .iter()
                     .enumerate()
                     .fold((0, 0), |(p, q), (d, &v)| (p + v * sa[d], q + v * sb[d]));
-                matmul_into(
-                    &a.f()?[ia * m * k..(ia + 1) * m * k],
-                    &b.f()?[ib * k * n..(ib + 1) * k * n],
-                    &mut out[i * m * n..(i + 1) * m * n],
+                let packed = pack_strided(k, n, &b.f()?[ib * k * n..(ib + 1) * k * n], n, 1);
+                sgemm(
                     m,
-                    k,
                     n,
+                    k,
+                    &a.f()?[ia * m * k..(ia + 1) * m * k],
+                    k,
+                    &packed,
+                    &mut out[i * m * n..(i + 1) * m * n],
                 );
             }
             Tensor::float(shape, out)
@@ -612,30 +782,51 @@ pub fn eval(op: &Op, ins: &[&Tensor]) -> Result<Tensor, String> {
                 Un::Relu => |v| v.max(0.0),
                 Un::Sigmoid => |v| 1.0 / (1.0 + (-v).exp()),
             };
-            Tensor::float(
-                ins[0].shape.clone(),
-                ins[0].f()?.iter().map(|&v| f(v)).collect(),
-            )
+            let x = ins[0].f()?;
+            let mut out = vec![0.0f32; x.len()];
+            for_chunks(&mut out, CHUNK, |t, dst| {
+                for (o, &v) in dst.iter_mut().zip(&x[t * CHUNK..]) {
+                    *o = f(v);
+                }
+            });
+            Tensor::float(ins[0].shape.clone(), out)
         }
         Op::Softmax { axis } => {
             let x = ins[0];
-            let (outer, len): (usize, usize) = (x.shape[..*axis].iter().product(), x.shape[*axis]);
+            let len = x.shape[*axis];
             let inner: usize = x.shape[axis + 1..].iter().product();
             let mut out = x.f()?.to_vec();
-            for o in 0..outer {
-                for i in 0..inner {
-                    let at = |j: usize| (o * len + j) * inner + i;
-                    let m = (0..len)
-                        .map(|j| out[at(j)])
-                        .fold(f32::NEG_INFINITY, f32::max);
-                    let mut s = 0.0;
-                    for j in 0..len {
-                        let e = (out[at(j)] - m).exp();
-                        out[at(j)] = e;
-                        s += e;
+            if inner == 1 {
+                for_chunks(&mut out, len * (CHUNK / len.max(1)).max(1), |_, block| {
+                    for row in block.chunks_mut(len) {
+                        let m = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                        let mut s = 0.0;
+                        for v in row.iter_mut() {
+                            *v = (*v - m).exp();
+                            s += *v;
+                        }
+                        for v in row.iter_mut() {
+                            *v /= s;
+                        }
                     }
-                    for j in 0..len {
-                        out[at(j)] /= s;
+                });
+            } else {
+                let outer: usize = x.shape[..*axis].iter().product();
+                for o in 0..outer {
+                    for i in 0..inner {
+                        let at = |j: usize| (o * len + j) * inner + i;
+                        let m = (0..len)
+                            .map(|j| out[at(j)])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let mut s = 0.0;
+                        for j in 0..len {
+                            let e = (out[at(j)] - m).exp();
+                            out[at(j)] = e;
+                            s += e;
+                        }
+                        for j in 0..len {
+                            out[at(j)] /= s;
+                        }
                     }
                 }
             }
@@ -646,19 +837,35 @@ pub fn eval(op: &Op, ins: &[&Tensor]) -> Result<Tensor, String> {
             let d = *x.shape.last().ok_or("LayerNorm of a scalar")?;
             let (scale, bias) = (ins[1].f()?, ins.get(2).map(|b| b.f()).transpose()?);
             let mut out = x.f()?.to_vec();
-            for row in out.chunks_mut(d) {
-                let mean = row.iter().sum::<f32>() / d as f32;
-                let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
-                let inv = 1.0 / (var + eps).sqrt();
-                for (j, v) in row.iter_mut().enumerate() {
-                    *v = (*v - mean) * inv * scale[j] + bias.map_or(0.0, |b| b[j]);
+            for_chunks(&mut out, d * (CHUNK / d.max(1)).max(1), |_, block| {
+                for row in block.chunks_mut(d) {
+                    let mean = row.iter().sum::<f32>() / d as f32;
+                    let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+                    let inv = 1.0 / (var + eps).sqrt();
+                    for (j, v) in row.iter_mut().enumerate() {
+                        *v = (*v - mean) * inv * scale[j] + bias.map_or(0.0, |b| b[j]);
+                    }
                 }
-            }
+            });
             Tensor::float(x.shape.clone(), out)
         }
         Op::ReduceMean { axes, keep } => {
             let x = ins[0];
             let shape = out_shape(op, &[&x.shape])?;
+            let _ = keep;
+            let xd = x.f()?;
+            if axes.as_slice() == [x.shape.len() - 1] {
+                // the common case, the last axis: one contiguous row per output value
+                let d = x.shape[x.shape.len() - 1];
+                let mut out = vec![0.0f32; xd.len() / d.max(1)];
+                for_chunks(&mut out, CHUNK, |t, dst| {
+                    for (k, o) in dst.iter_mut().enumerate() {
+                        let row = &xd[(t * CHUNK + k) * d..(t * CHUNK + k + 1) * d];
+                        *o = row.iter().sum::<f32>() / d as f32;
+                    }
+                });
+                return Ok(Tensor::float(shape, out));
+            }
             let kept: Vec<usize> = x
                 .shape
                 .iter()
@@ -669,14 +876,13 @@ pub fn eval(op: &Op, ins: &[&Tensor]) -> Result<Tensor, String> {
             let so = bstrides(&kept, &x.shape);
             let mut out = vec![0.0f32; kept.iter().product()];
             let mut idx = vec![0; x.shape.len()];
-            for (i, &v) in x.f()?.iter().enumerate() {
+            for (i, &v) in xd.iter().enumerate() {
                 unravel(i, &x.shape, &mut idx);
                 out[idx.iter().zip(&so).map(|(a, b)| a * b).sum::<usize>()] += v;
             }
             for v in out.iter_mut() {
                 *v /= count as f32;
             }
-            let _ = keep;
             Tensor::float(shape, out)
         }
         Op::Resize {

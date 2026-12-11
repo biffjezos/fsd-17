@@ -3,13 +3,14 @@
 //! including the download, the decompression, the network and the drawing, is Rust.
 
 use birdseye_core::bars::Bars;
-use burn::tensor::{Bytes, Device, Tensor, TensorData};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+#[cfg(feature = "gpu")]
+mod gpu_nn;
 #[cfg(feature = "gpu")]
 mod gpu_train;
 #[cfg(not(feature = "gpu"))]
@@ -20,73 +21,27 @@ mod keep;
 mod learn;
 mod map;
 mod motion;
+mod net;
 mod quiet;
 mod render;
 mod seg;
 mod settings;
 mod stats;
 
-mod net196 {
-    include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_196.rs"));
-}
-mod net266 {
-    include!(concat!(env!("OUT_DIR"), "/model/metric_outdoor_266.rs"));
-}
-mod net196_in {
-    include!(concat!(env!("OUT_DIR"), "/model/metric_indoor_196.rs"));
-}
-mod net266_in {
-    include!(concat!(env!("OUT_DIR"), "/model/metric_indoor_266.rs"));
-}
-
 /// Depth networks: name, square input size, weights file. Index = 2 x (indoor) + (Standard size). The outdoor and indoor networks
 /// have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor, 20 m indoor).
 const DEPTH_TIERS: [(&str, usize, &str); 4] = [
-    (
-        "Outdoor Phone 196",
-        196,
-        "pkg-perception/depth_outdoor_196.bpk.gz",
-    ),
-    (
-        "Outdoor Standard 266",
-        266,
-        "pkg-perception/depth_outdoor_266.bpk.gz",
-    ),
-    (
-        "Indoor Phone 196",
-        196,
-        "pkg-perception/depth_indoor_196.bpk.gz",
-    ),
-    (
-        "Indoor Standard 266",
-        266,
-        "pkg-perception/depth_indoor_266.bpk.gz",
-    ),
+    ("Outdoor Phone 196", 196, "metric_outdoor_196.onnx"),
+    ("Outdoor Standard 266", 266, "metric_outdoor_266.onnx"),
+    ("Indoor Phone 196", 196, "metric_indoor_196.onnx"),
+    ("Indoor Standard 266", 266, "metric_indoor_266.onnx"),
 ];
 
-enum DepthNet {
-    Phone(net196::Model),
-    Standard(net266::Model),
-    PhoneIndoor(net196_in::Model),
-    StandardIndoor(net266_in::Model),
-}
-
-impl DepthNet {
-    fn forward(&self, x: Tensor<4>) -> Tensor<3> {
-        match self {
-            DepthNet::Phone(m) => m.forward(x),
-            DepthNet::Standard(m) => m.forward(x),
-            DepthNet::PhoneIndoor(m) => m.forward(x),
-            DepthNet::StandardIndoor(m) => m.forward(x),
-        }
-    }
-}
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 struct Loaded {
-    device: Device,
-    model: std::sync::Arc<DepthNet>,
+    net: std::sync::Arc<net::Net>,
     tier: usize,
     backend: &'static str,
 }
@@ -1327,56 +1282,6 @@ pub(crate) fn image_data(px: &[u8], w: u32, h: u32) -> Result<web_sys::ImageData
     web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&a, w, h)
 }
 
-/// Compute kernels that go to the graphics card in one submission (the library default is 32).
-#[cfg(feature = "gpu")]
-const GPU_TASKS_PER_SUBMIT: usize = 4;
-
-thread_local! {
-    /// The WebGPU device, started once per page: a second `init_async` for the same default device fails with
-    /// "A server is still registered for device ..." (depth network, then segmentation, or a second depth load).
-    static GPU_DEVICE: std::cell::RefCell<Option<Device>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The library chooses each convolution and matrix product by running every candidate kernel on the user's card; in the browser it runs
-/// all of them three times to warm up and ten times to measure, one after the other without waiting, so a card that is reset after about
-/// two seconds of work is reset ("the device is poisoned"). One measured run per candidate keeps that burst to a third.
-#[cfg(feature = "gpu")]
-fn limit_autotune() {
-    use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
-    let mut c = CubeClRuntimeConfig::default();
-    c.autotune.bench.min_samples = 1;
-    c.autotune.bench.max_samples = 1;
-    // false only when the configuration was already set: it is set here, once, before the first device
-    let _ = CubeClRuntimeConfig::try_set(c);
-}
-
-/// The compute device: the CPU backend, or WebGPU in a build that has it (the threaded CPU build has not: wgpu types are not Send with atomics).
-pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
-    if gpu {
-        #[cfg(feature = "gpu")]
-        {
-            if let Some(d) = GPU_DEVICE.with(|g| g.borrow().clone()) {
-                return Ok(d);
-            }
-            // few kernels per submission: Windows resets a graphics card that works on one submission for about 2 s ("device hung",
-            // "the device is poisoned"), and a card that is never free also leaves the browser unresponsive
-            limit_autotune();
-            let d = Device::wgpu_options()
-                .tasks_max(GPU_TASKS_PER_SUBMIT)
-                .init_async()
-                .await
-                .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?;
-            GPU_DEVICE.with(|g| *g.borrow_mut() = Some(d.clone()));
-            return Ok(d);
-        }
-        #[cfg(not(feature = "gpu"))]
-        return Err(JsValue::from_str(
-            "this build has no WebGPU (it is the multi-threaded CPU build)",
-        ));
-    }
-    Ok(Device::flex())
-}
-
 /// What the browser says about the graphics adapter it hands to WebGPU (the same question the networks ask), as lines of text.
 async fn adapter_report() -> Result<String, JsValue> {
     let gpu = get(&win().navigator().into(), "gpu");
@@ -1408,25 +1313,58 @@ async fn adapter_report() -> Result<String, JsValue> {
 /// Button "Test WebGPU": which adapter, and how fast the card multiplies matrices, in steps that stay far below the 2 s after which
 /// Windows resets a graphics card. Stops before a step that would take longer than about 1 s.
 async fn gpu_probe() -> Result<(), JsValue> {
+    #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
     let mut report = adapter_report().await?;
     out(&report);
     status("Testing WebGPU…", false);
-    let device = make_device(true).await?;
+    if !cfg!(feature = "gpu") {
+        return Err(JsValue::from_str(
+            "this build has no WebGPU (it is the multi-threaded CPU build)",
+        ));
+    }
+    #[cfg(feature = "gpu")]
+    gpu_matrix_probe(&mut report).await?;
+    out(&report);
+    status(
+        "WebGPU test finished (see Diagnostics: latest message)",
+        false,
+    );
+    Ok(())
+}
+
+/// The matrix products of the Test WebGPU button, with the page's own kernel (appends to `report`).
+#[cfg(feature = "gpu")]
+async fn gpu_matrix_probe(report: &mut String) -> Result<(), JsValue> {
+    use fsd_nn::ops::Op;
+    use fsd_nn::plan::{Plan, Src, Step};
+    use fsd_nn::tensor::Tensor;
+    let card = net::card().await?;
     for n in [128usize, 256, 512, 1024, 2048] {
-        // the first run of a size also compiles (and tunes) the kernels, the second one is the card's speed
+        // one matrix product of the page's own kernel: the first run of a size also compiles it, the second one is the card's speed
+        let plan = Plan {
+            consts: vec![Tensor::float(vec![n, n], vec![0.5; n * n])],
+            steps: vec![Step {
+                op: Op::MatMul,
+                inputs: vec![Src::Value(0), Src::Const(0)],
+                out: 1,
+                out_shape: vec![n, n],
+            }],
+            value_shapes: vec![vec![n, n], vec![n, n]],
+            output: 1,
+        };
+        let runner =
+            gpu_nn::GpuRunner::new(card.clone(), &plan).map_err(|e| JsValue::from_str(&e))?;
+        let input = vec![0.5f32; n * n];
         let mut times = [0.0f64; 2];
         let mut first_value = 0.0f32;
         for t in &mut times {
-            let a = Tensor::<2>::from_data(TensorData::new(vec![0.5f32; n * n], [n, n]), &device);
             let t0 = now();
-            let data = a
-                .clone()
-                .matmul(a)
-                .into_data_async()
+            let data = runner
+                .run(&input)
                 .await
-                .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+                .map_err(|e| JsValue::from_str(&e))?;
             *t = now() - t0;
-            first_value = data.as_slice::<f32>().map(|v| v[0]).unwrap_or(0.0);
+            first_value = data[0];
             if *t > 1500.0 {
                 break;
             }
@@ -1444,17 +1382,12 @@ async fn gpu_probe() -> Result<(), JsValue> {
                 2.0 * (n as f64).powi(3) / (times[1] / 1000.0) / 1e9
             ));
         }
-        out(&report);
+        out(report);
         if times[1] > 120.0 || times[0] > 1500.0 {
             report.push_str("\nstopped here: the next size would take about 8x longer");
             break;
         }
     }
-    out(&report);
-    status(
-        "WebGPU test finished (see Diagnostics: latest message)",
-        false,
-    );
     Ok(())
 }
 
@@ -1499,60 +1432,48 @@ async fn load_now() -> Result<(), JsValue> {
     let want_gpu = webgpu();
     let tier = depth_tier();
     let t0 = now();
-    out(&format!("Starting the {} backend…", backend_name()));
-    let device: Device = crate::make_device(want_gpu).await?;
-    let t1 = now();
-    out("Downloading the network (about 50 MB)…");
-    let gz = fetch_weights(DEPTH_TIERS[tier].2).await?;
-    let t2 = now();
-    out(&format!("Unpacking {:.0} MB…", gz.len() as f64 / 1e6));
-    let mut raw = Vec::with_capacity(gz.len() * 2);
-    {
-        use std::io::Read;
-        flate2::read::GzDecoder::new(&gz[..])
-            .read_to_end(&mut raw)
-            .map_err(|e| JsValue::from_str(&format!("could not unpack the weights: {e}")))?;
-    }
-    drop(gz);
-    let t3 = now();
     out(&format!(
-        "Building the network from {:.0} MB of weights…",
-        raw.len() as f64 / 1e6
+        "Downloading the network (about 50 MB) for {}…",
+        backend_name()
     ));
-    // let the page repaint before the long, blocking step
+    let model = net::fetch_model(DEPTH_TIERS[tier].2).await?;
+    let t1 = now();
+    out("Planning the network…");
+    let size = DEPTH_TIERS[tier].1;
+    let plan = net::plan(model, vec![1, 3, size, size], true)
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{}: {}", DEPTH_TIERS[tier].2, err_text(&e))))?;
+    let t2 = now();
+    out(&format!(
+        "Building the network on {} ({:.1} GMAC per picture)…",
+        backend_name(),
+        plan.work() / 1e9
+    ));
     sleep(30).await;
-    let bytes = Bytes::from_bytes_vec(raw);
-    let model = match tier {
-        0 => DepthNet::Phone(net196::Model::from_bytes(bytes, &device)),
-        1 => DepthNet::Standard(net266::Model::from_bytes(bytes, &device)),
-        2 => DepthNet::PhoneIndoor(net196_in::Model::from_bytes(bytes, &device)),
-        _ => DepthNet::StandardIndoor(net266_in::Model::from_bytes(bytes, &device)),
-    };
-    let t4 = now();
+    let net = net::Net::new(plan, want_gpu).await?;
+    let t3 = now();
     LOADED.with(|l| {
         *l.borrow_mut() = Some(Loaded {
-            device,
-            model: std::sync::Arc::new(model),
+            net,
             tier,
             backend: backend_name(),
         })
     });
     stats::with(|s| {
         s.depth_load = format!(
-            "{:.0} ms ({:.0} download, {:.0} unpack, {:.0} build)",
-            t4 - t0,
+            "{:.0} ms ({:.0} download and read, {:.0} plan, {:.0} build)",
+            t3 - t0,
+            t1 - t0,
             t2 - t1,
-            t3 - t2,
-            t4 - t3
+            t3 - t2
         )
     });
     out(&format!(
-        "Network loaded on {}.\nbackend start {:.0} ms, download {:.0} ms, unpack {:.0} ms, build {:.0} ms\nNow pick an image or a video and press Run.",
+        "Network loaded on {}.\ndownload and read {:.0} ms, plan {:.0} ms, build {:.0} ms\nNow pick an image or a video and press Run.",
         backend_name(),
         t1 - t0,
         t2 - t1,
-        t3 - t2,
-        t4 - t3
+        t3 - t2
     ));
     Ok(())
 }
@@ -1744,45 +1665,13 @@ fn colour(t: f32) -> [u8; 3] {
 /// One depth pass on a prepared input (196x196 planar). Returns metres per pixel and the time in ms.
 async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     let t0 = now();
-    let size = depth_size();
-    #[cfg(feature = "threads")]
-    let depth = {
-        // the forward pass runs on a pool thread: the page keeps drawing and tracking while the network works
-        let (model, device) = LOADED.with(|l| {
-            let b = l.borrow();
-            let l = b.as_ref().ok_or("Press Load network first.")?;
-            Ok::<_, JsValue>((l.model.clone(), l.device.clone()))
-        })?;
-        let input = input.to_vec();
-        off_main(move || {
-            let x = Tensor::<4>::from_data(TensorData::new(input, [1, 3, size, size]), &device);
-            model
-                .forward(x)
-                .into_data()
-                .try_to_vec::<f32>()
-                .map_err(|e| format!("{e:?}"))
-        })
-        .await
-        .map_err(|e| JsValue::from_str(&e))?
-    };
-    #[cfg(not(feature = "threads"))]
-    let depth = {
-        let tensor = LOADED.with(|l| {
-            let b = l.borrow();
-            let l = b.as_ref().ok_or("Press Load network first.")?;
-            let x = Tensor::<4>::from_data(
-                TensorData::new(input.to_vec(), [1, 3, size, size]),
-                &l.device,
-            );
-            Ok::<_, JsValue>(l.model.forward(x))
-        })?;
-        let data = tensor
-            .into_data_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
-        data.try_to_vec::<f32>()
-            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?
-    };
+    let net = LOADED.with(|l| {
+        l.borrow()
+            .as_ref()
+            .map(|l| l.net.clone())
+            .ok_or("Press Load network first.")
+    })?;
+    let depth = net.run(input.to_vec()).await?;
     let ms = now() - t0;
     stats::with(|s| s.depth.add(ms));
     Ok((depth, ms))
@@ -2269,4 +2158,78 @@ pub async fn gpu_selftest(
     gpu_train::self_test(steps as usize, tolerance, width as usize, extra as usize)
         .await
         .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Browser test of the new network engine (`fsd-nn`): the ONNX file in `model`, run on the input (NCHW floats) by the CPU operators and by
+/// the WebGPU kernels. Returns a JSON text with the times and how far the two outputs are apart.
+#[cfg(feature = "gpu")]
+#[wasm_bindgen]
+pub async fn nn_selftest(
+    model: Vec<u8>,
+    input: Vec<f32>,
+    shape: Vec<u32>,
+    with_cpu: bool,
+) -> Result<String, JsValue> {
+    let fail = |e: String| JsValue::from_str(&e);
+    let shape: Vec<usize> = shape.iter().map(|&v| v as usize).collect();
+    let t0 = now();
+    let m = fsd_nn::onnx::Model::from_bytes(&model).map_err(fail)?;
+    let plan = fsd_nn::plan::Plan::new(&m, &shape).map_err(fail)?;
+    let t_plan = now() - t0;
+    let cpu = if with_cpu {
+        let t = now();
+        let out = plan.run(&input).map_err(fail)?;
+        Some((out, now() - t))
+    } else {
+        None
+    };
+    let t = now();
+    let gpu = std::sync::Arc::new(gpu_nn::Gpu::start().await.map_err(fail)?);
+    let t_start = now() - t;
+    let t = now();
+    let runner = gpu_nn::GpuRunner::new(gpu.clone(), &plan).map_err(fail)?;
+    let t_build = now() - t;
+    let (passes, submissions) = runner.counts();
+    let mut runs = vec![];
+    let mut out = vec![];
+    for _ in 0..2 {
+        let t = now();
+        out = runner.run(&input).await.map_err(fail)?;
+        runs.push(now() - t);
+    }
+    let (maxdiff, lo, hi) = match &cpu {
+        Some((c, _)) => (
+            c.f()
+                .map_err(fail)?
+                .iter()
+                .zip(&out)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max),
+            out.iter().cloned().fold(f32::MAX, f32::min),
+            out.iter().cloned().fold(f32::MIN, f32::max),
+        ),
+        None => (
+            f32::NAN,
+            out.iter().cloned().fold(f32::MAX, f32::min),
+            out.iter().cloned().fold(f32::MIN, f32::max),
+        ),
+    };
+    Ok(format!(
+        "{{\"adapter\":\"{}\",\"steps\":{},\"passes\":{},\"submissions\":{},\"weight_floats\":{},\"activation_floats\":{},\"plan_ms\":{:.0},\"cpu_ms\":{},\"gpu_start_ms\":{:.0},\"gpu_build_ms\":{:.0},\"gpu_run_ms\":[{:.0},{:.0}],\"max_abs_diff\":{},\"min\":{},\"max\":{}}}",
+        gpu.adapter,
+        plan.steps.len(),
+        passes,
+        submissions,
+        runner.weight_floats,
+        runner.activation_floats,
+        t_plan,
+        cpu.as_ref().map_or("null".to_string(), |c| format!("{:.0}", c.1)),
+        t_start,
+        t_build,
+        runs[0],
+        runs[1],
+        if maxdiff.is_nan() { "null".to_string() } else { format!("{maxdiff:e}") },
+        lo,
+        hi
+    ))
 }

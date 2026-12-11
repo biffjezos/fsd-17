@@ -56,7 +56,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   await page.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: STUB }));
   await page.addInitScript(() => { window.__log = []; addEventListener('message', (e) => { if (typeof e.data === 'string' && e.data.includes('test-log')) window.__log.push(JSON.parse(e.data)); }); });
   await page.goto('http://localhost:' + server.address().port + '/');
-  await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
   // the loading screen covers the page until the app is ready (the first visit reloads once)
   await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 60000 });
   const click = (sel) => page.dispatchEvent(sel, 'click');

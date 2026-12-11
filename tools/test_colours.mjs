@@ -38,7 +38,7 @@ if (process.env.MAP) await page.addInitScript((v) => localStorage.setItem('fsd-m
 if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
-await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 await tap('[data-group=source][data-value=file]');
 await page.setInputFiles('#pc-file', video);

@@ -1,0 +1,4 @@
+# The network engine's matrix kernels are written so the compiler vectorises them: with 128-bit SIMD in the wasm they run about
+# four times as fast (every browser the page supports has it).
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

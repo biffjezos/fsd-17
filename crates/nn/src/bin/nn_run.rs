@@ -27,8 +27,34 @@ fn main() -> Result<(), String> {
         plan.consts.len(),
         plan.work() / 1e9
     );
+    if std::env::var("OPS").is_ok() {
+        for (k, (n, w)) in plan.work_by_op() {
+            eprintln!("{k:>14} {n:4} steps {:8.1} MMAC", w / 1e6);
+        }
+    }
     let t = Instant::now();
-    let out = plan.run(&input)?;
+    let mut per_op: std::collections::BTreeMap<String, f64> = Default::default();
+    let mut each: Vec<(f64, String)> = vec![];
+    let start = Instant::now();
+    let out = plan.run_timed(&input, &|| start.elapsed().as_secs_f64(), &mut |s, sec| {
+        *per_op.entry(s.op_name()).or_default() += sec;
+        each.push((sec, format!("{:?} -> {:?}", s.op, s.out_shape)));
+    })?;
+    if std::env::var("TOP").is_ok() {
+        each.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (t, d) in each.iter().take(14) {
+            eprintln!(
+                "{:7.1} ms  {}",
+                t * 1e3,
+                d.chars().take(150).collect::<String>()
+            );
+        }
+    }
+    if std::env::var("OPS").is_ok() {
+        for (k, v) in &per_op {
+            eprintln!("{k:>14} {:7.1} ms", v * 1e3);
+        }
+    }
     eprintln!("ran in {:?}, output {:?}", t.elapsed(), out.shape);
     let bytes: Vec<u8> = out.f()?.iter().flat_map(|v| v.to_le_bytes()).collect();
     std::fs::write(&a[4], bytes).map_err(|e| e.to_string())
