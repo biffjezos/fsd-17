@@ -16,6 +16,7 @@ mod gpu_train;
 #[cfg(not(feature = "gpu"))]
 #[path = "gpu_train_none.rs"]
 mod gpu_train;
+mod cpu_worker;
 mod gravity;
 mod keep;
 mod learn;
@@ -102,11 +103,21 @@ fn out(text: &str) {
         status(text.lines().next().unwrap_or(""), false);
     }
 }
-/// WebGPU is in use: chosen in Settings, in a build that has it, on a browser that offers it.
+/// The graphics card is one of the places for the networks: Compute is WebGPU only, or Auto and the browser offers WebGPU. (Compute =
+/// WebGPU only on a browser without it is not "no card": the card is asked for and its start fails with the error.)
 pub(crate) fn webgpu() -> bool {
     cfg!(feature = "gpu")
-        && settings::is("compute", "gpu")
-        && !get(&win().navigator().into(), "gpu").is_undefined()
+        && match settings::get("compute").as_str() {
+            "cpu" => false,
+            "gpu" => true,
+            _ => !get(&win().navigator().into(), "gpu").is_undefined(),
+        }
+}
+
+/// The CPU worker is one of the places for the networks: Compute is CPU only, or Auto. (Without cross-origin isolation it cannot start,
+/// which is an error for CPU only and for Auto.)
+pub(crate) fn cpu_place() -> bool {
+    !settings::is("compute", "gpu")
 }
 
 /// For the statistics: where each network's passes go and what each place measured.
@@ -114,18 +125,36 @@ pub(crate) fn placement_text() -> String {
     let depth = LOADED.with(|l| l.borrow().as_ref().map(|x| x.net.describe()));
     let seg = seg::placement();
     format!(
-        "depth: {}\nsegmentation: {}\nthe rest (tracker, memory, drawing, painting) runs on the CPU",
+        "places: {}\ndepth: {}\nsegmentation: {}\nthe rest (tracker, memory, drawing, painting) runs on the page's own thread",
+        match (webgpu(), cpu_place()) {
+            (true, true) => format!("card and CPU worker ({} threads)", cpu_worker::threads()),
+            (true, false) => "card only".to_string(),
+            _ => format!("CPU worker only ({} threads)", cpu_worker::threads()),
+        },
         depth.unwrap_or_else(|| "not loaded".into()),
         seg.unwrap_or_else(|| "not loaded".into())
     )
 }
 
 fn backend_name() -> &'static str {
-    if webgpu() {
-        "WebGPU"
-    } else {
-        "CPU"
+    match (webgpu(), cpu_place()) {
+        (true, true) => "WebGPU + CPU",
+        (true, false) => "WebGPU",
+        _ => "CPU",
     }
+}
+
+/// Starts what the setting Compute asks for and nothing else: the CPU worker (its thread pool) when the CPU is a place. A failure is the
+/// error of the caller, never a reason to use the other place.
+async fn ensure_engines() -> Result<(), JsValue> {
+    if cpu_place() {
+        cpu_worker::start().await?;
+    }
+    #[cfg(feature = "gpu")]
+    if webgpu() {
+        net::card().await?;
+    }
+    Ok(())
 }
 
 thread_local! {
@@ -394,12 +423,12 @@ fn choose(group: &str, value: &str) {
 /// What has to happen after a setting changed, from a button or from a switch. True when the page reloads (nothing else is to be done then).
 fn apply(key: &str) -> bool {
     match key {
-        "compute" | "threads" if reload_needed(key, &settings::get(key)) => {
+        "threads" if reload_needed(key, &settings::get(key)) => {
             reload_with_notice(key);
             return true;
         }
         "compute" => {
-            // networks loaded for the other backend are dropped
+            // networks made for the other places are dropped and made again (no reload: both places live in the page)
             LOADED.with(|l| *l.borrow_mut() = None);
             seg::reset();
             preload();
@@ -751,8 +780,6 @@ fn stop_gps() {
     GPS_NOTE.with(|n| n.borrow_mut().clear());
 }
 
-thread_local! { static THREADS: Cell<usize> = const { Cell::new(1) }; }
-
 /// Index into `DEPTH_TIERS` of the chosen scene and size.
 fn depth_tier() -> usize {
     settings::index("depthsize")
@@ -864,12 +891,10 @@ fn is_isolated() -> bool {
 /// The page loads one of two builds, so a change of Compute or CPU threads reloads it. Says so first, and after the reload says what is
 /// running now (the settings window opens again on the same pane).
 fn reload_with_notice(key: &str) {
-    let what = match key {
-        "compute" if settings::is("compute", "gpu") => {
-            "Compute: WebGPU. The page reloaded to load the build with WebGPU."
-        }
-        "compute" => "Compute: CPU. The page reloaded to load the multi-threaded CPU build.",
-        _ => "CPU threads changed. The page reloaded to start the thread pool again.",
+    let what = if key == "threads" {
+        "CPU threads changed. The page reloaded to start the thread pool again."
+    } else {
+        "The page reloaded."
     };
     if let Some(s) = win().session_storage().ok().flatten() {
         if let Err(e) = s.set_item("fsd-notice", what) {
@@ -924,6 +949,12 @@ fn preload() {
         loop {
             PRELOAD_AGAIN.with(|a| a.set(false));
             let r: Result<(), JsValue> = async {
+                // the places for the networks first: the CPU worker (its thread pool) and/or the card, as the setting Compute says
+                while !ISOLATION_DONE.with(Cell::get) {
+                    sleep(50).await;
+                }
+                status("Starting the compute places…", false);
+                ensure_engines().await?;
                 if LOADED.with(|l| l.borrow().is_none()) {
                     status("Loading the depth network…", false);
                     load().await?;
@@ -977,13 +1008,9 @@ async fn need_networks(depth: bool, seg_net: bool) -> Result<(), JsValue> {
 /// Whether choosing this value for a setting reloads the page. The page loads one of two builds (the one-line loader in index.html looks
 /// at the setting `fsd-compute`): the multi-threaded CPU build, or the build with WebGPU (wgpu cannot be combined with shared-memory
 /// threads); the thread pool is made once per load.
-fn reload_needed(group: &str, value: &str) -> bool {
-    match group {
-        "compute" if value == "gpu" => !cfg!(feature = "gpu"),
-        "compute" => cfg!(feature = "gpu") && is_isolated(),
-        "threads" => threads() > 1 || cfg!(feature = "threads"),
-        _ => false,
-    }
+fn reload_needed(group: &str, _value: &str) -> bool {
+    // the CPU worker's thread pool is made once per page
+    group == "threads" && cpu_worker::remote().is_some()
 }
 
 /// A page that is not cross-origin isolated cannot use threads. The service worker (sw.js, written in Rust, crates/sw) adds the two
@@ -1025,38 +1052,17 @@ async fn start_isolation() -> bool {
     win().location().reload().is_ok()
 }
 
-/// How many CPU threads the compute uses (1 when the page is not cross-origin isolated or the build has no threads).
-pub(crate) fn threads() -> usize {
-    THREADS.with(Cell::get)
+thread_local! {
+    /// The first-visit check for cross-origin isolation is over (the page is not about to reload): the CPU worker may start.
+    static ISOLATION_DONE: Cell<bool> = const { Cell::new(false) };
 }
-
-#[cfg(feature = "threads")]
-async fn start_threads() {
-    if !is_isolated() {
-        return;
-    }
-    let cores = get(&win().navigator().into(), "hardwareConcurrency")
-        .as_f64()
-        .unwrap_or(2.0) as usize;
-    let n = if settings::is("threads", "half") {
-        cores / 2
-    } else {
-        cores
-    }
-    .clamp(1, 8);
-    if JsFuture::from(wasm_bindgen_rayon::init_thread_pool(n))
-        .await
-        .is_ok()
-    {
-        THREADS.with(|t| t.set(n));
-        stats::refresh();
-    }
-}
-#[cfg(not(feature = "threads"))]
-async fn start_threads() {}
 
 #[wasm_bindgen(start)]
 pub fn main() {
+    // the CPU worker loads this same package; its own entry point is `cpu_worker_start`, and it has no page to mount
+    if web_sys::window().is_none() {
+        return;
+    }
     settings::init();
     // safety: a browser that never answers the service worker registration (blocked, private mode) must not keep the loading screen up
     wasm_bindgen_futures::spawn_local(async {
@@ -1070,7 +1076,7 @@ pub fn main() {
         }
         // the page is hidden by CSS until now (index.html), with a timer-free fallback if this never runs
         let _ = doc().body().map(|b| b.class_list().add_1("ready"));
-        start_threads().await;
+        ISOLATION_DONE.with(|d| d.set(true));
     });
     console_error_panic_hook::set_once();
     let on = |id: &str, f: Box<dyn FnMut()>| {
@@ -1449,29 +1455,23 @@ async fn load() -> Result<(), JsValue> {
 }
 
 async fn load_now() -> Result<(), JsValue> {
-    let want_gpu = webgpu();
+    let (want_gpu, want_cpu) = (webgpu(), cpu_place());
     let tier = depth_tier();
     let t0 = now();
     out(&format!(
         "Downloading the network (about 50 MB) for {}…",
         backend_name()
     ));
-    let model = net::fetch_model(DEPTH_TIERS[tier].2).await?;
+    let weights = net::fetch_model(DEPTH_TIERS[tier].2).await?;
     let t1 = now();
-    out("Planning the network…");
     let size = DEPTH_TIERS[tier].1;
-    let plan = net::plan(model, vec![1, 3, size, size], true)
-        .await
-        .map_err(|e| JsValue::from_str(&format!("{}: {}", DEPTH_TIERS[tier].2, err_text(&e))))?;
-    let t2 = now();
     out(&format!(
-        "Building the network on {} ({:.1} GMAC per picture)…",
-        backend_name(),
-        plan.work() / 1e9
+        "Planning and building the network on {}…",
+        backend_name()
     ));
     sleep(30).await;
-    let net = net::Net::new(plan, want_gpu).await?;
-    let t3 = now();
+    let net = net::Net::new(&weights, vec![1, 3, size, size], want_gpu, want_cpu).await?;
+    let t2 = now();
     LOADED.with(|l| {
         *l.borrow_mut() = Some(Loaded {
             net,
@@ -1481,19 +1481,17 @@ async fn load_now() -> Result<(), JsValue> {
     });
     stats::with(|s| {
         s.depth_load = format!(
-            "{:.0} ms ({:.0} download and read, {:.0} plan, {:.0} build)",
-            t3 - t0,
+            "{:.0} ms ({:.0} download and read, {:.0} plan and build on each place)",
+            t2 - t0,
             t1 - t0,
-            t2 - t1,
-            t3 - t2
+            t2 - t1
         )
     });
     out(&format!(
-        "Network loaded on {}.\ndownload and read {:.0} ms, plan {:.0} ms, build {:.0} ms\nNow pick an image or a video and press Run.",
+        "Network loaded on {}.\ndownload and read {:.0} ms, plan and build {:.0} ms\nNow pick an image or a video and press Run.",
         backend_name(),
         t1 - t0,
-        t2 - t1,
-        t3 - t2
+        t2 - t1
     ));
     Ok(())
 }
@@ -1697,31 +1695,11 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
     Ok((depth, ms))
 }
 
-/// Runs `f` where it does not block the page: on a pool thread in the threaded build (the caller polls for the answer,
-/// the main thread never waits on a lock), inline in the other builds.
-#[cfg(feature = "threads")]
-pub(crate) async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
-    let slot: Arc<(AtomicBool, Mutex<Option<T>>)> =
-        Arc::new((AtomicBool::new(false), Mutex::new(None)));
-    let s2 = slot.clone();
-    rayon::spawn(move || {
-        let v = f();
-        *s2.1.lock().unwrap() = Some(v);
-        s2.0.store(true, Ordering::Release);
-    });
-    while !slot.0.load(Ordering::Acquire) {
-        sleep(3).await;
-    }
-    let v = slot.1.lock().unwrap().take();
-    v.expect("the pool task stored its result")
-}
-
 /// For measurements (tools/dump_net_depth.mjs): the depth network's metres for one RGBA picture, `depth_size()` squared values.
 /// The network must be loaded (Model -> Load the depth network now).
 #[wasm_bindgen]
 pub async fn depth_dump(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<f32>, JsValue> {
+    ensure_engines().await?;
     load().await?; // loads the network the first time
     let input = preprocess(w as usize, h as usize, &rgba, depth_size());
     Ok(depth_infer(&input).await?.0)
@@ -2009,9 +1987,26 @@ async fn live() -> Result<(), JsValue> {
             let mut compact: Vec<String> = vec![];
             let mut depth_keep: Option<Vec<f32>> = None;
             let mut label_keep: Option<(Vec<u8>, usize, usize)> = None;
+            // both networks at once: each pass goes to the place the scheduler picks (net.rs), so with a card and the CPU worker the two
+            // can run side by side
+            let depth_pass = async {
+                if use_depth {
+                    let input = preprocess(w, h, &rgba, depth_size());
+                    Some(depth_infer(&input).await)
+                } else {
+                    None
+                }
+            };
+            let seg_pass = async {
+                if use_seg {
+                    Some(seg::infer(w, h, &rgba).await)
+                } else {
+                    None
+                }
+            };
+            let (depth_res, seg_res) = net::join(depth_pass, seg_pass).await;
             if use_depth {
-                let input = preprocess(w, h, &rgba, depth_size());
-                let (depth, ms) = depth_infer(&input).await?;
+                let (depth, ms) = depth_res.expect("the depth pass was made")?;
                 motion::set_depth(&depth, depth_size());
                 let (lo, med, _p98, _hi) = draw_depth(&depth)?;
                 ema_d = if ema_d == 0.0 { ms } else { ema_d * 0.8 + ms * 0.2 };
@@ -2022,7 +2017,7 @@ async fn live() -> Result<(), JsValue> {
                 }
             }
             if use_seg {
-                let r = seg::infer(w, h, &rgba).await?;
+                let r = seg_res.expect("the segmentation pass was made")?;
                 ema_s = if ema_s == 0.0 { r.ms } else { ema_s * 0.8 + r.ms * 0.2 };
                 seg::draw_overlay(&r.label, r.ow, r.oh, w, h, &rgba)?;
                 if render {

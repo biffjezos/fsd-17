@@ -12,14 +12,14 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 for (const scene of ['indoor', 'outdoor']) for (const size of [0, 1]) {
   const ctx = await browser.newContext(); const page = await ctx.newPage();
-  await page.addInitScript((s) => localStorage.setItem('fsd-scene', s), scene);
+  await page.addInitScript((s) => { localStorage.setItem('fsd-scene', s); localStorage.setItem('fsd-compute', 'cpu'); }, scene);
   await page.goto('http://localhost:' + server.address().port + '/');
   await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
   await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
   await page.waitForTimeout(1000);
   await page.dispatchEvent('[data-group="depthsize"][data-value="' + size + '"]', 'click'); // the network loads itself on the first picture
     const res = await page.evaluate(async (frames) => {
-    const mod = await import(self.crossOriginIsolated ? './pkg-mt/birdseye_perception.js' : './pkg-perception/birdseye_perception.js');
+    const mod = await import('./pkg-perception/birdseye_perception.js');
     const out = [];
     for (const f of frames) {
       const bmp = await createImageBitmap(await (await fetch('/clips/' + f + '.png')).blob());

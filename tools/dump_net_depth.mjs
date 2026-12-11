@@ -27,6 +27,7 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const page = await (await browser.newContext()).newPage();
 page.on('pageerror', (e) => console.log('[pageerror]', e.message));
+await page.addInitScript(() => localStorage.setItem('fsd-compute', 'cpu')); // the CPU worker, no card needed
 if (process.env.SCENE) await page.addInitScript((v) => localStorage.setItem('fsd-scene', v), process.env.SCENE); // indoor | outdoor
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
@@ -40,7 +41,7 @@ for (const name of clips) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json')));
   const t0 = Date.now();
   const b64 = await page.evaluate(async ({ name, meta }) => {
-    const mod = await import(document.querySelector('script[type=module]') ? (self.crossOriginIsolated ? './pkg-mt/birdseye_perception.js' : './pkg-perception/birdseye_perception.js') : '');
+    const mod = await import('./pkg-perception/birdseye_perception.js');
     const buf = new Uint8Array(await (await fetch('/clips/' + name + '/gray.u8')).arrayBuffer());
     const fsz = meta.w * meta.h;
     const out = [];

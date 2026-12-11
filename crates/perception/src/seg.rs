@@ -57,8 +57,9 @@ const COLOURS: [[u8; 3]; 19] = [
 ];
 
 struct SegState {
-    gpu: bool,
-    model: std::sync::Arc<fsd_nn::onnx::Model>,
+    /// the places the networks were made for (`backend_name`)
+    backend: &'static str,
+    weights: std::rc::Rc<crate::net::Weights>,
     nets: HashMap<(usize, bool), std::sync::Arc<crate::net::Net>>,
 }
 
@@ -111,20 +112,20 @@ fn segout(text: &str) {
 }
 
 /// Loads the weights once: a second caller waits for the load that is running instead of downloading again.
-async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
+async fn load_weights() -> Result<(), JsValue> {
     while LOADING.with(Cell::get) {
         crate::sleep(100).await;
     }
-    if SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.gpu == want_gpu)) {
+    if loaded() {
         return Ok(());
     }
     LOADING.with(|b| b.set(true));
-    let r = load_weights_now(want_gpu).await;
+    let r = load_weights_now().await;
     LOADING.with(|b| b.set(false));
     r
 }
 
-async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
+async fn load_weights_now() -> Result<(), JsValue> {
     let t0 = now();
     segout("Downloading the segmentation network (about 15 MB)…");
     let model = crate::net::fetch_model(WEIGHTS).await?;
@@ -135,8 +136,8 @@ async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
     stats::with(|s| s.seg_load = format!("{:.0} ms", now() - t0));
     SEG.with(|s| {
         *s.borrow_mut() = Some(SegState {
-            gpu: want_gpu,
-            model,
+            backend: crate::backend_name(),
+            weights: std::rc::Rc::new(model),
             nets: HashMap::new(),
         })
     });
@@ -145,13 +146,13 @@ async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
 
 /// Whether the weights for the chosen backend are already loaded.
 pub fn loaded() -> bool {
-    let gpu = crate::webgpu();
-    SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.gpu == gpu))
+    let backend = crate::backend_name();
+    SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.backend == backend))
 }
 
 /// Makes sure the weights are loaded for the chosen backend.
 pub async fn ready() -> Result<(), JsValue> {
-    load_weights(crate::webgpu()).await
+    load_weights().await
 }
 
 /// One segmentation result: a class index per pixel at 1/4 of the network input.
@@ -172,18 +173,22 @@ pub struct Seg {
 async fn ensure_net(tier: usize, portrait: bool) -> Result<bool, JsValue> {
     let (lh, lw) = (TIERS[tier].1, TIERS[tier].2);
     let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
-    let model = SEG.with(|s| {
+    let weights = SEG.with(|s| {
         let s = s.borrow();
         let st = s.as_ref().ok_or("segmentation weights are not loaded")?;
-        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.model.clone()))
+        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.weights.clone()))
     })?;
-    let Some(model) = model else {
+    let Some(weights) = weights else {
         return Ok(false);
     };
-    let plan = crate::net::plan(model, vec![1, 3, ih, iw], false)
-        .await
-        .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
-    let net = crate::net::Net::new(plan, crate::webgpu()).await?;
+    let net = crate::net::Net::new(
+        &weights,
+        vec![1, 3, ih, iw],
+        crate::webgpu(),
+        crate::cpu_place(),
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
     SEG.with(|s| {
         if let Some(st) = s.borrow_mut().as_mut() {
             st.nets.insert((tier, portrait), net);

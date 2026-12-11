@@ -989,9 +989,9 @@ thread_local! {
     static GPU_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Training runs on the graphics card (Compute = WebGPU in a build that has it).
+/// Training runs on the graphics card when the card is one of the places (Compute: Auto with WebGPU in the browser, or WebGPU only).
 fn use_gpu() -> bool {
-    cfg!(feature = "gpu") && settings::is("compute", "gpu")
+    crate::webgpu()
 }
 
 /// The graphics card belongs to the trainer: Compute is WebGPU and training is running (a burst of steps is on the card, or training is on

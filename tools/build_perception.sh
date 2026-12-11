@@ -27,11 +27,11 @@ build_st() {
   fi
 }
 
-# --- the multi-threaded CPU build (nightly, build-std, shared memory, no WebGPU because wgpu types are not Send with atomics) ---
+# --- the multi-threaded CPU build: the page's CPU worker (web/cpu.js loads it). Nightly, build-std, shared memory, no WebGPU because wgpu types are not Send with atomics ---
 build_mt() {
   if ! rustup toolchain list | grep -q "^${FSD_NIGHTLY:-nightly}"; then
-    echo "no nightly toolchain: the multi-threaded build is skipped (the page then runs single threaded)"
-    return 0
+    echo "no nightly toolchain (${FSD_NIGHTLY:-nightly}): the multi-threaded build, which is the page's CPU worker, cannot be made"
+    return 1
   fi
   local MT_TARGET="${CARGO_TARGET_DIR:-target}-mt"
   local MT_FLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=2147483648 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base"

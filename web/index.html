@@ -386,8 +386,9 @@
             <h2 class="sect">Training</h2>
 <div class="setting"><h2>Compute</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
-              <button class="btn btn-outline-primary" data-group="compute" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="auto">Auto</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU only</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU only</button>
             </div>
             <button id="gpu-probe" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-speedometer2 me-1"></i>Test WebGPU (adapter and speed)</button></div>
 <div class="setting"><h2>CPU threads</h2>
@@ -487,10 +488,9 @@
 </div>
 
 <script type="module">
-  // The only script: it loads the Rust/WASM module, which wires up everything above. The multi-threaded CPU build needs a
-  // cross-origin isolated page (the Rust code gets there through sw.js and a reload) and is not the one with WebGPU.
-  const dir = self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' ? 'pkg-mt' : 'pkg-perception';
-  (await import(`./${dir}/birdseye_perception.js`)).default();
+  // The only script: it loads the Rust/WASM module, which wires up everything above. The CPU side of the networks is a Web Worker
+  // (cpu.js) that runs the multi-threaded build; the page itself is always the build with WebGPU.
+  (await import('./pkg-perception/birdseye_perception.js')).default();
 </script>
 </body>
 </html>

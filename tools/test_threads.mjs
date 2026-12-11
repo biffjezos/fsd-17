@@ -1,6 +1,12 @@
-// The multi-threaded CPU build and the service worker that makes it possible, in headless Chromium on a PLAIN static server
-// (no COOP/COEP headers: the page has to get them from sw.js itself).
+// The CPU worker (the multi-threaded build in a Web Worker) and the service worker that makes it possible, in headless Chromium on a
+// PLAIN static server (no COOP/COEP headers: the page has to get them from sw.js itself). Compute is CPU only here (no card needed).
 //   node tools/test_threads.mjs <picture>
+// Limits set before the rewrite for the worker design:
+//  1. first visit: the page becomes cross-origin isolated by itself, the CPU worker starts with as many threads as cores (4), depth and
+//     segmentation of the picture work on it;
+//  2. the thread buttons reload the page (the pool is made once) and give 2 threads for Half;
+//  3. with service workers blocked the page cannot be isolated: it says so as an ERROR, does not load the networks and does not run them
+//     anywhere else (no fallback).
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -28,12 +34,13 @@ const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL
 
 async function open(ctxOpts, waitIso = false) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, ...ctxOpts });
+  await ctx.addInitScript(() => { localStorage.setItem('fsd-compute', 'cpu'); localStorage.setItem('fsd-dev', '1'); });
   const page = await ctx.newPage();
   const errs = [];
   page.on('pageerror', (e) => errs.push(e.message));
   await page.goto(url);
   if (waitIso) await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
-  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
+  await page.waitForFunction(() => /Networks loaded|failed|cannot start|did not start/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
   return { ctx, page, errs };
 }
 // the thread pool starts a moment after the page is up: read the statistics a few times until the thread count settles
@@ -45,7 +52,7 @@ const about = async (page) => {
     await page.waitForTimeout(500);
     await page.dispatchEvent('.fsd-nav[data-pane=about]', 'click');
     t = await page.textContent('#stats');
-    if (/(\d+) compute thread/.test(t) && Number(t.match(/(\d+) compute thread/)[1]) > 1) break;
+    if (/(\d+) compute thread/.test(t) && Number(t.match(/(\d+) compute thread/)[1]) > 0) break;
   }
   return t;
 };
@@ -68,52 +75,38 @@ async function runBoth(page) {
   const st = await about(page);
   const m = st.match(/(\d+) compute thread/);
   console.log('device line:', st.slice(st.indexOf('Device')));
-  check(m && Number(m[1]) > 1, 'multi-threaded build running with ' + (m ? m[1] : '?') + ' compute threads');
+  check(m && Number(m[1]) === 4, 'the CPU worker runs with ' + (m ? m[1] : '?') + ' threads (4 cores)');
   const r = await runBoth(page);
   console.log(r.d.split('\n').filter((l) => /^run|depth in/.test(l)).join(' | '));
   console.log(r.s.split('\n').filter((l) => /warm|classes/.test(l)).join(' | '));
-  check(/nearest 5\.43, median 6\.73/.test(r.d) || /depth in metres/.test(r.d), 'depth result present');
+  check(/depth in metres/.test(r.d) && /classes over/.test(r.s), 'depth and segmentation of the picture work on the worker');
   check(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.slice(0, 2).join(' | ') : ''));
   // the thread count button reloads with half of the cores, and back
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=half]', 'click')]);
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
-  await page.waitForTimeout(1500);
   const sth = await about(page);
   const nth = Number(sth.match(/(\d+) compute thread/)?.[1]);
   check(nth === 2, 'Half the cores gives 2 compute threads on 4 cores (got ' + nth + ')');
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=all]', 'click')]);
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
-  // 2. choosing WebGPU switches to the other build and chooses it again on the next load
-  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
-  const gpuOff = await page.evaluate(() => document.getElementById('btn-gpu').disabled);
-  if (!gpuOff) {
-    await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('#btn-gpu', 'click')]);
-    await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
-    const st2 = await about(page);
-    check(/1 compute thread/.test(st2), 'WebGPU choice reloaded into the single-thread build with WebGPU');
-    const backend = await page.evaluate(() => document.querySelector('[data-group=compute].active')?.dataset.value);
-    check(backend === 'gpu', 'the WebGPU button is active after the reload');
-    await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
-    await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=compute][data-value=cpu]', 'click')]);
-    await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
-    const st3 = await about(page);
-    console.log('after CPU:', st3.slice(st3.indexOf('Device')), await page.evaluate(() => JSON.stringify({ key: localStorage.getItem('fsd-compute'), iso: crossOriginIsolated, url: location.href })));
-    check(/(\d+) compute thread/.test(st3) && Number(st3.match(/(\d+) compute thread/)[1]) > 1, 'CPU choice went back to the threaded build');
-  } else console.log('(WebGPU button disabled in this browser: switch test skipped)');
   await ctx.close();
 }
-// 3. no service worker possible: the page must still work, single threaded
+// 3. no service worker possible: an error, no networks, nothing running anywhere else
 {
   const { ctx, page, errs } = await open({ serviceWorkers: 'block' });
   const iso = await page.evaluate(() => crossOriginIsolated);
   check(!iso, 'with service workers blocked the page is not isolated');
-  const st = await about(page);
-  check(/1 compute thread/.test(st), 'single-thread fallback runs');
-  const r = await runBoth(page);
-  check(/depth in metres/.test(r.d) && /classes over/.test(r.s), 'depth and segmentation work in the fallback');
-  check(errs.length === 0, 'no page errors in the fallback' + (errs.length ? ': ' + errs.slice(0, 2).join(' | ') : ''));
+  const msg = await page.textContent('#fsd-status-t');
+  console.log('status:', msg);
+  check(/CPU worker cannot start/.test(msg), 'the page says the CPU worker cannot start');
+  await page.dispatchEvent('#menu-btn', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=about]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
+  const where = await page.evaluate(() => { const dt = [...document.querySelectorAll('#stats dt')].find((d) => d.textContent === 'Where the networks run'); return dt ? dt.nextElementSibling.innerText : ''; });
+  check(/not loaded/.test(where), 'no network was loaded (nothing runs on another place)');
+  check(errs.length === 0, 'no uncaught page errors' + (errs.length ? ': ' + errs.slice(0, 2).join(' | ') : ''));
   await ctx.close();
 }
 await browser.close(); server.close();

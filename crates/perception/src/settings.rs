@@ -57,7 +57,7 @@ const SEGMENT_NAMES: &[&str] = &["ground", "houses", "signs", "green", "vehicles
 /// Every setting. The page's `data-group="<key>"` buttons and `data-setting="<key>"` switches are bound to these keys.
 pub static DEFS: &[Def] = &[
     // compute
-    choice("compute", "cpu", &["cpu", "gpu"]),
+    choice("compute", "auto", &["auto", "cpu", "gpu"]),
     choice("threads", "all", &["all", "half"]),
     // where the picture comes from: the camera or a video file
     choice("source", "cam", &["cam", "file"]),

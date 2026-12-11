@@ -9,4 +9,5 @@ pub mod log;
 pub mod orient;
 pub mod report;
 pub mod resize;
+pub mod sched;
 pub mod vo;

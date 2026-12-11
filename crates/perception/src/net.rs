@@ -1,11 +1,26 @@
-//! A network of the page: an ONNX file (`fsd_nn`), planned for one input size, run by the CPU operators or on the graphics card
-//! (`gpu_nn`). Depth and segmentation both use it. The choice of the backend is the user's (setting Compute) and is never changed here:
-//! a card that cannot be started is an error, not a reason to run on the CPU.
+//! A network of the page: an ONNX file (`fsd_nn`), planned for one input size, that can run in two places: on the graphics card
+//! (`gpu_nn`, on the page's thread) and on the CPU (`cpu_worker`: a Web Worker with its own threads). Depth and segmentation both use it.
+//!
+//! WHERE A PASS RUNS (the scheduler, one place for the rules):
+//! * Default mapping: a network goes to the card when the page has one, else to the CPU worker. Everything else (tracker, memory, drawing,
+//!   painting, the trainer's CPU steps) stays on the page's thread and is not scheduled here.
+//! * Only a measurement changes that: a pass goes to the other place when (waiting for the default place + the pass time there) is more than
+//!   25 % longer than (waiting for the other place + the pass time there), and the other place's pass time has been measured. So when the
+//!   default place is busy with another network the pass overflows to the other one, even if that is slower, instead of waiting; and the
+//!   next pass looks again, so it is back on the default as soon as that is free.
+//! * The card is the trainer's while GPU training runs (`learn::gpu_reserved`): every pass goes to the CPU.
+//! * Measuring: every real pass updates the time of the place it ran on (moving average). A background test with a made-up picture fills a
+//!   place that has no time yet, and renews one that has not been used for five minutes, only when that place is free. Failures are shown.
+//!
+//! The user's setting Compute (auto / CPU only / WebGPU only) decides which places exist; a place that cannot start is an error, never a
+//! reason to run somewhere else.
 use crate::*;
+#[cfg(feature = "gpu")]
 use fsd_nn::onnx::Model;
+#[cfg(feature = "gpu")]
 use fsd_nn::plan::Plan;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
 
 /// Where a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,37 +33,70 @@ impl Place {
     fn ix(self) -> usize {
         self as usize
     }
-    fn from_u8(v: u8) -> Place {
-        if v == 0 {
-            Place::Cpu
-        } else {
-            Place::Gpu
-        }
-    }
     pub(crate) fn name(self) -> &'static str {
         match self {
             Place::Cpu => "CPU",
             Place::Gpu => "GPU",
         }
     }
+    fn other(self) -> Place {
+        match self {
+            Place::Cpu => Place::Gpu,
+            Place::Gpu => Place::Cpu,
+        }
+    }
 }
 
-/// A network of the page. In the build with WebGPU (Compute = WebGPU) it can run on the card AND on the CPU, and each pass goes where
-/// `place` says; in the CPU build there is only the CPU.
-pub(crate) struct Net {
-    cpu: Arc<Plan>,
-    #[cfg(feature = "gpu")]
-    gpu: Option<gpu_nn::GpuRunner>,
-    /// a pass is running (one at a time: the card's buffers and the page's thread are shared)
-    busy: AtomicBool,
-    /// mean time of a pass on each place in ms (CPU, GPU), from real passes and from the background test; passes counted, the first of each is
-    /// not averaged (the card compiles its shaders on it)
-    ms: [AtomicU64; 2],
-    runs: [AtomicU32; 2],
-    /// where the last pass was decided to go, and the pick made of the measurements
-    last: AtomicU8,
-    pick: AtomicU8,
-    input_len: usize,
+/// A pass is timed on a place after this many runs there (the first one is dropped: the card compiles its shaders on it).
+const MEASURED: u32 = 2;
+/// The other place takes a pass only when its total time (wait + pass) is below this share of the default place's.
+const MARGIN: f64 = 0.8;
+/// A place that has not run this network for this long is timed again by the background test (ms).
+const RENEW_MS: f64 = 300_000.0;
+/// What a pass with no measured time is assumed to occupy its place for (ms), so others do not queue behind it for ever.
+const UNKNOWN_MS: f64 = 5_000.0;
+
+thread_local! {
+    /// One pass at a time per place: the card's buffers and the worker's threads are shared by all networks. `until` is when the running
+    /// pass is expected to end (ms on the page clock).
+    static BUSY: [Cell<bool>; 2] = const { [Cell::new(false), Cell::new(false)] };
+    static UNTIL: [Cell<f64>; 2] = const { [Cell::new(0.0), Cell::new(0.0)] };
+}
+
+fn busy(p: Place) -> bool {
+    BUSY.with(|b| b[p.ix()].get())
+}
+fn take(p: Place, expected_ms: f64) {
+    BUSY.with(|b| b[p.ix()].set(true));
+    UNTIL.with(|u| u[p.ix()].set(now() + expected_ms));
+}
+fn release(p: Place) {
+    BUSY.with(|b| b[p.ix()].set(false));
+}
+/// How long a pass that wants `p` waits for it (ms): the rest of the pass running there.
+fn wait_ms(p: Place) -> f64 {
+    if busy(p) {
+        (UNTIL.with(|u| u[p.ix()].get()) - now()).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// The weights of a network: the ONNX file's bytes (kept in the browser, see `fetch_weights`). Each place parses them into its own plan.
+pub(crate) struct Weights {
+    pub bytes: Vec<u8>,
+    pub name: String,
+}
+
+/// The ONNX file `name` from the page's package directory.
+pub(crate) async fn fetch_model(name: &str) -> Result<Weights, JsValue> {
+    let bytes = fetch_weights(&format!("pkg-perception/{name}")).await?;
+    // let the page repaint before the long, blocking steps that follow
+    sleep(30).await;
+    Ok(Weights {
+        bytes,
+        name: name.to_string(),
+    })
 }
 
 #[cfg(feature = "gpu")]
@@ -72,85 +120,163 @@ pub(crate) async fn card() -> Result<Arc<gpu_nn::Gpu>, JsValue> {
     Ok(g)
 }
 
-/// The ONNX file `name` from the page's package directory (kept in this browser, see `fetch_weights`), parsed.
-pub(crate) async fn fetch_model(name: &str) -> Result<Arc<Model>, JsValue> {
-    let bytes = fetch_weights(&format!("pkg-perception/{name}")).await?;
-    // let the page repaint before the long, blocking step
-    sleep(30).await;
-    Model::from_bytes(&bytes)
-        .map(Arc::new)
-        .map_err(|e| JsValue::from_str(&format!("{name}: {e}")))
+/// A network of the page, on the places the setting Compute allows.
+pub(crate) struct Net {
+    #[cfg(feature = "gpu")]
+    gpu: Option<gpu_nn::GpuRunner>,
+    /// the network's number in the CPU worker
+    cpu: Option<u32>,
+    /// mean time of a pass on each place in ms (CPU, GPU) and passes timed there; when each place last ran this network (page clock ms)
+    ms: [AtomicU64; 2],
+    runs: [AtomicU32; 2],
+    last_ms: [AtomicU64; 2],
+    /// real passes per place, and how many of them were not on the default place
+    passes: [AtomicU32; 2],
+    overflow: AtomicU32,
+    input_len: usize,
 }
 
-/// Plans a model for an input shape. The planner computes the constant parts of the graph with the same operators the network runs, and in
-/// the threaded build those split their work over the pool, which the page's own thread must not wait for: there the plan is made on a pool
-/// thread.
-pub(crate) async fn plan(
-    model: Arc<Model>,
-    shape: Vec<usize>,
-    own_weights: bool,
-) -> Result<Plan, JsValue> {
-    let make = move || match Arc::try_unwrap(model) {
-        Ok(m) if own_weights => Plan::from_model(m, &shape),
-        Ok(m) => Plan::new(&m, &shape),
-        Err(shared) => Plan::new(&shared, &shape),
-    };
-    #[cfg(feature = "threads")]
-    let planned = off_main(make).await;
-    #[cfg(not(feature = "threads"))]
-    let planned = make();
-    planned.map_err(|e| JsValue::from_str(&e))
+impl Drop for Net {
+    fn drop(&mut self) {
+        if let (Some(id), Some(r)) = (self.cpu, cpu_worker::remote()) {
+            r.drop_net(id);
+        }
+    }
 }
 
-/// A pass is timed on a place after this many runs there (the first one is dropped).
-const MEASURED: u32 = 2;
-/// The other place must be this much faster before a network moves (no flapping on noise).
-const MARGIN: f64 = 0.8;
+/// Runs two futures at the same time on the page's thread and returns both results.
+pub(crate) async fn join<A: std::future::Future, B: std::future::Future>(
+    a: A,
+    b: B,
+) -> (A::Output, B::Output) {
+    use std::task::Poll;
+    let (mut a, mut b) = (Box::pin(a), Box::pin(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none() {
+            if let Poll::Ready(v) = a.as_mut().poll(cx) {
+                ra = Some(v);
+            }
+        }
+        if rb.is_none() {
+            if let Poll::Ready(v) = b.as_mut().poll(cx) {
+                rb = Some(v);
+            }
+        }
+        if ra.is_some() && rb.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (
+        ra.expect("first future finished"),
+        rb.expect("second future finished"),
+    )
+}
 
 impl Net {
-    /// Builds the network. `gpu`: the build has WebGPU and the user chose it (Compute): the weights are uploaded to the card AND kept for the
-    /// CPU, so the page can run a pass on either side (memory: the weights twice).
-    pub(crate) async fn new(plan: Plan, gpu: bool) -> Result<Arc<Net>, JsValue> {
-        let input_len = plan.value_shapes[0].iter().product();
-        #[cfg(feature = "gpu")]
-        let runner =
-            if gpu {
-                let card = card().await?;
-                Some(gpu_nn::GpuRunner::new(card.clone(), &plan).map_err(|e| {
-                    JsValue::from_str(&card.explain(format!("WebGPU network: {e}")))
-                })?)
-            } else {
-                None
-            };
-        #[cfg(not(feature = "gpu"))]
-        if gpu {
-            return Err(JsValue::from_str(
-                "this build has no WebGPU (it is the multi-threaded CPU build)",
-            ));
+    /// Builds the network on the places that exist: `gpu` = the card (the weights are parsed, planned and uploaded here), `cpu` = the CPU
+    /// worker (it parses and plans its own copy while the page does the card's part). Memory: the weights are held once per place.
+    pub(crate) async fn new(
+        w: &Weights,
+        shape: Vec<usize>,
+        gpu: bool,
+        cpu: bool,
+    ) -> Result<Arc<Net>, JsValue> {
+        if !gpu && !cpu {
+            return Err("no place to run the network: neither the card nor the CPU worker is available".into());
         }
-        let first = if gpu { Place::Gpu } else { Place::Cpu };
+        let input_len = shape.iter().product();
+        let cpu_part = async {
+            if !cpu {
+                return Ok(None);
+            }
+            let r = cpu_worker::remote().ok_or("the CPU worker is not running")?;
+            r.load(&w.bytes, &shape, &w.name)
+                .await
+                .map(|(id, _work)| Some(id))
+                .map_err(|e| JsValue::from_str(&format!("{} on the CPU worker: {}", w.name, err_text(&e))))
+        };
+        #[cfg(feature = "gpu")]
+        let gpu_part = async {
+            if !gpu {
+                return Ok(None);
+            }
+            let card = card().await?;
+            // let the CPU worker's message go out before this thread is busy planning
+            sleep(0).await;
+            let model = Model::from_bytes(&w.bytes)
+                .map_err(|e| JsValue::from_str(&format!("{}: {e}", w.name)))?;
+            let plan = Plan::from_model(model, &shape)
+                .map_err(|e| JsValue::from_str(&format!("{}: {e}", w.name)))?;
+            gpu_nn::GpuRunner::new(card.clone(), &plan)
+                .map(Some)
+                .map_err(|e| JsValue::from_str(&card.explain(format!("WebGPU network: {e}"))))
+        };
+        #[cfg(not(feature = "gpu"))]
+        let gpu_part = async {
+            if gpu {
+                Err(JsValue::from_str("this build has no WebGPU"))
+            } else {
+                Ok(None::<()>)
+            }
+        };
+        let (c, g) = join(cpu_part, gpu_part).await;
+        let (c, g) = match (c, g) {
+            (Ok(c), Ok(g)) => (c, g),
+            (c, g) => {
+                // one place failed: do not leave the other one holding a copy
+                if let (Ok(Some(id)), Some(r)) = (&c, cpu_worker::remote()) {
+                    r.drop_net(*id);
+                }
+                return Err(g.err().or(c.err()).expect("one of the two failed"));
+            }
+        };
+        #[cfg(not(feature = "gpu"))]
+        let _ = g;
         let net = Arc::new(Net {
-            cpu: Arc::new(plan),
             #[cfg(feature = "gpu")]
-            gpu: runner,
-            busy: Default::default(),
+            gpu: g,
+            cpu: c,
             ms: Default::default(),
             runs: Default::default(),
-            last: AtomicU8::new(first as u8),
-            pick: AtomicU8::new(first as u8),
+            last_ms: Default::default(),
+            passes: Default::default(),
+            overflow: Default::default(),
             input_len,
         });
-        if gpu {
-            net.clone().test_in_background();
+        if gpu && cpu {
+            Arc::downgrade(&net).test_in_background();
         }
         Ok(net)
     }
 
-    fn has_gpu(&self) -> bool {
-        #[cfg(feature = "gpu")]
-        return self.gpu.is_some();
-        #[cfg(not(feature = "gpu"))]
-        false
+    fn has(&self, p: Place) -> bool {
+        match p {
+            Place::Cpu => self.cpu.is_some(),
+            Place::Gpu => {
+                #[cfg(feature = "gpu")]
+                return self.gpu.is_some();
+                #[cfg(not(feature = "gpu"))]
+                false
+            }
+        }
+    }
+
+    /// The default place: the card when this network has one, else the CPU worker.
+    fn default_place(&self) -> Place {
+        if self.has(Place::Gpu) {
+            Place::Gpu
+        } else {
+            Place::Cpu
+        }
+    }
+
+    /// The places a pass may use right now (the card is not one while the trainer has it).
+    fn usable(&self, p: Place) -> bool {
+        self.has(p) && !(p == Place::Gpu && crate::learn::gpu_reserved())
     }
 
     fn known(&self, p: Place) -> Option<f64> {
@@ -158,58 +284,55 @@ impl Net {
             .then(|| f64::from_bits(self.ms[p.ix()].load(Relaxed)))
     }
 
-    /// Where the next pass goes. The rules, in this order:
-    /// 1. no card in this build or this network: the CPU;
-    /// 2. the card is reserved for training (`learn::gpu_reserved`): the CPU, so the trainer has the whole card;
-    /// 3. both places measured: the faster one (the other must be 20 % faster to take over from the one used so far);
-    /// 4. not measured yet: the card, as chosen with Compute = WebGPU, until the background test has timed both.
+    /// Where the next pass goes, by the rules at the top of this file (the rule itself is `birdseye_core::sched::pick_other`, unit tested).
     pub(crate) fn place(&self) -> Place {
-        if !self.has_gpu() {
-            return Place::Cpu;
+        let def = self.default_place();
+        let alt = def.other();
+        let state = |p: Place| birdseye_core::sched::PlaceState {
+            usable: self.usable(p),
+            known_ms: self.known(p),
+            wait_ms: wait_ms(p),
+        };
+        if birdseye_core::sched::pick_other(state(def), state(alt), MARGIN) {
+            alt
+        } else {
+            def
         }
-        if crate::learn::gpu_reserved() {
-            return Place::Cpu;
-        }
-        if let (Some(c), Some(g)) = (self.known(Place::Cpu), self.known(Place::Gpu)) {
-            let now = Place::from_u8(self.pick.load(Relaxed));
-            let (mine, other) = if now == Place::Cpu { (c, g) } else { (g, c) };
-            if other < mine * MARGIN {
-                self.pick.store(
-                    if now == Place::Cpu {
-                        Place::Gpu
-                    } else {
-                        Place::Cpu
-                    } as u8,
-                    Relaxed,
-                );
-            }
-        }
-        Place::from_u8(self.pick.load(Relaxed))
     }
 
-    /// One line for the statistics: the times on each place and where passes go now.
+    /// Statistics: what each place measured, where passes go now and how often the default was left.
     pub(crate) fn describe(&self) -> String {
         let t = |p: Place| {
             self.known(p)
                 .map_or("not measured".to_string(), |ms| format!("{ms:.0} ms"))
         };
-        if !self.has_gpu() {
-            return format!("CPU only · {}", t(Place::Cpu));
+        let (n_cpu, n_gpu) = (
+            self.passes[Place::Cpu.ix()].load(Relaxed),
+            self.passes[Place::Gpu.ix()].load(Relaxed),
+        );
+        match (self.has(Place::Gpu), self.has(Place::Cpu)) {
+            (true, true) => format!(
+                "default GPU · GPU {} · CPU {} · {} · passes: {n_gpu} on the GPU, {n_cpu} on the CPU ({} left the default because it was busy or slower)",
+                t(Place::Gpu),
+                t(Place::Cpu),
+                if crate::learn::gpu_reserved() {
+                    "card reserved for training: CPU".to_string()
+                } else {
+                    format!("next pass goes to the {}", self.place().name())
+                },
+                self.overflow.load(Relaxed)
+            ),
+            (true, false) => format!("GPU only · {} · {n_gpu} passes", t(Place::Gpu)),
+            _ => format!(
+                "CPU only ({} threads) · {} · {n_cpu} passes",
+                cpu_worker::threads(),
+                t(Place::Cpu)
+            ),
         }
-        format!(
-            "last pass on {} · GPU {} · CPU {} · {}",
-            Place::from_u8(self.last.load(Relaxed)).name(),
-            t(Place::Gpu),
-            t(Place::Cpu),
-            if crate::learn::gpu_reserved() {
-                "card reserved for training: CPU".to_string()
-            } else {
-                format!("goes to {}", self.place().name())
-            }
-        )
     }
 
     fn record(&self, p: Place, ms: f64) {
+        self.last_ms[p.ix()].store(now().to_bits(), Relaxed);
         let n = self.runs[p.ix()].fetch_add(1, Relaxed);
         let mean = f64::from_bits(self.ms[p.ix()].load(Relaxed));
         let new = match n {
@@ -220,47 +343,45 @@ impl Net {
         self.ms[p.ix()].store(new.to_bits(), Relaxed);
     }
 
-    /// One forward pass on a flat NCHW input, where `place` says. In the threaded build the CPU pass runs on a pool thread, the page goes on
-    /// meanwhile; in the build with WebGPU it blocks the page for its duration.
+    /// One forward pass on a flat NCHW input, on the place the scheduler picks when the pass starts. Passes of different networks that
+    /// pick different places run at the same time.
     pub(crate) async fn run(self: &Arc<Self>, input: Vec<f32>) -> Result<Vec<f32>, JsValue> {
-        self.lock().await;
-        let p = self.place();
-        let r = self.run_on(p, input).await;
-        self.busy.store(false, Relaxed);
+        let p = self.acquire().await;
+        let def = self.default_place();
+        self.passes[p.ix()].fetch_add(1, Relaxed);
+        if p != def {
+            self.overflow.fetch_add(1, Relaxed);
+        }
+        let r = self.run_on(p, &input).await;
+        release(p);
         r
     }
 
-    async fn lock(&self) {
-        while self.busy.swap(true, Relaxed) {
-            sleep(5).await;
+    /// Picks the place and waits until it is free (looking again every few ms: the choice can change while waiting).
+    async fn acquire(&self) -> Place {
+        loop {
+            let p = self.place();
+            if !busy(p) {
+                take(p, self.known(p).unwrap_or(UNKNOWN_MS));
+                return p;
+            }
+            sleep(4).await;
         }
     }
 
-    /// A timed pass on `p` (the caller holds the lock).
-    async fn run_on(self: &Arc<Self>, p: Place, input: Vec<f32>) -> Result<Vec<f32>, JsValue> {
+    /// A timed pass on `p` (the caller holds the place).
+    async fn run_on(self: &Arc<Self>, p: Place, input: &[f32]) -> Result<Vec<f32>, JsValue> {
         let t0 = now();
         let r = match p {
-            Place::Cpu => {
-                #[cfg(feature = "threads")]
-                {
-                    let plan = self.cpu.clone();
-                    off_main(move || plan.run(&input).and_then(|t| t.into_floats()))
-                        .await
-                        .map_err(|e| JsValue::from_str(&e))
-                }
-                #[cfg(not(feature = "threads"))]
-                {
-                    self.cpu
-                        .run(&input)
-                        .and_then(|t| t.into_floats())
-                        .map_err(|e| JsValue::from_str(&e))
-                }
-            }
+            Place::Cpu => match (self.cpu, cpu_worker::remote()) {
+                (Some(id), Some(r)) => r.run(id, input).await,
+                _ => Err(JsValue::from_str("the CPU worker is not running")),
+            },
             Place::Gpu => {
                 #[cfg(feature = "gpu")]
                 {
                     match &self.gpu {
-                        Some(g) => g.run(&input).await.map_err(|e| JsValue::from_str(&e)),
+                        Some(g) => g.run(input).await.map_err(|e| JsValue::from_str(&e)),
                         None => Err(JsValue::from_str("this network is not on the card")),
                     }
                 }
@@ -269,29 +390,38 @@ impl Net {
             }
         };
         if r.is_ok() {
-            self.last.store(p as u8, Relaxed);
             self.record(p, now() - t0);
         }
         r
     }
+}
 
-    /// The background test (Compute = WebGPU only): times the place that real passes have not measured yet, with a made-up picture, so
-    /// "what is faster here" is known without anyone running a clip. It waits for a quiet moment (the card is not reserved for training and no
-    /// pass is running) and an error is shown like any other, never swallowed. A CPU pass in this build blocks the page for its duration,
-    /// which is why it runs once per network and not continuously.
-    fn test_in_background(self: Arc<Self>) {
-        wasm_bindgen_futures::spawn_local(async move {
-            for p in [Place::Gpu, Place::Cpu] {
-                while self.runs[p.ix()].load(Relaxed) < MEASURED {
-                    while crate::learn::gpu_reserved() || self.busy.load(Relaxed) {
-                        sleep(500).await;
+/// The background test (needs both places): times a place that has no time yet, or none for five minutes, with a made-up picture, but only
+/// while that place is free and not reserved. One task per place, so the card's slow first passes do not hold up the CPU's test. It holds
+/// only a weak reference: a network that was replaced ends its tests.
+trait Test {
+    fn test_in_background(self);
+}
+
+impl Test for Weak<Net> {
+    fn test_in_background(self) {
+        for p in [Place::Gpu, Place::Cpu] {
+            let weak = self.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    sleep(1500).await;
+                    let Some(net) = weak.upgrade() else { return };
+                    let last = f64::from_bits(net.last_ms[p.ix()].load(Relaxed));
+                    let stale = net.runs[p.ix()].load(Relaxed) < MEASURED || now() - last > RENEW_MS;
+                    if !stale || busy(p) || !net.usable(p) {
+                        continue;
                     }
-                    self.lock().await;
-                    let input: Vec<f32> = (0..self.input_len)
+                    take(p, net.known(p).unwrap_or(UNKNOWN_MS));
+                    let input: Vec<f32> = (0..net.input_len)
                         .map(|i| ((i % 251) as f32 / 251.0 - 0.5) * 2.0)
                         .collect();
-                    let r = self.run_on(p, input).await;
-                    self.busy.store(false, Relaxed);
+                    let r = net.run_on(p, &input).await;
+                    release(p);
                     if let Err(e) = r {
                         let m = format!(
                             "Background test of a network on the {} failed: {}",
@@ -300,12 +430,10 @@ impl Net {
                         );
                         crate::out(&m);
                         crate::status(&m, true);
-                        break;
+                        return; // shown once; this place's test of this network ends
                     }
-                    // the page gets a turn between two passes
-                    sleep(50).await;
                 }
-            }
-        });
+            });
+        }
     }
 }

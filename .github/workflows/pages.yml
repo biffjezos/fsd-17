@@ -60,7 +60,7 @@ jobs:
         run: |
           mkdir -p _site/web
           cp index.html .nojekyll _site/
-          cp web/*.html web/sw.js web/icons.css web/icons.woff2 _site/web/
+          cp web/*.html web/sw.js web/cpu.js web/icons.css web/icons.woff2 _site/web/
           cp -r web/pkg web/pkg-perception web/pkg-mt web/pkg-sw web/vendor _site/web/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

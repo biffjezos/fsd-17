@@ -209,7 +209,7 @@ fn rows() -> Vec<(&'static str, String)> {
             "{} cores{} · {} compute thread(s) · screen {}×{} at {:.1}×",
             cores.map_or("?".into(), |c| format!("{c:.0}")),
             dev_mem.map_or(String::new(), |m| format!(" · about {m:.0} GB memory")),
-            crate::threads(),
+            crate::cpu_worker::threads(),
             w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
             w.inner_height()
                 .ok()
