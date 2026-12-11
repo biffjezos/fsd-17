@@ -445,3 +445,11 @@ Training runs on the CPU backend (`Device::flex().autodiff()`) in the page; GPU 
 - Stronger baselines on the test patches: B (copy far), B2 (constant: mean near colour of the training patches), B3 (per channel gain and offset of the far colour fitted on the training patches). S = the best (lowest) of the three.
 - Clips: walks 151957, 153841, 153323, 144013 as training, 153710 as the test clip (all 720x1280). Sizes Tiny and Small.
 - L0' random weights score worse than S; L1' (needs >= 20 test patches) trained <= 0.90 x S; L2' control with shuffled targets >= 0.98 x S.
+**Round 2 results (11 Dec 2026, five walk clips, newest = test clip, regression, 600-step phases, mirror augmentation; the page's own report; `tools/test_train.mjs`):**
+| size | parameters | test patches | copy / constant / gain+offset (S) | random | trained | L0 | L1 (<= 0.90 S) | control (shuffled, 600 steps) | L2 |
+|---|---|---|---|---|---|---|---|---|---|
+| Tiny | 1,243 | 36 | 42.80 / 29.42 / **13.74** | 43.28 | 15.07 (+10 %) | pass | **FAIL** | 39.91 | pass |
+| Small | 3,635 | 36 | 40.55 / 30.85 / **14.67** | 49.71 | 18.27 (+25 %) | pass | **FAIL** | 35.75 | pass |
+| Medium | 11,875 | 25 | 44.81 / 29.86 / **17.01** | 47.97 | 17.02 (+0 %) | pass | **FAIL** | 26.26 | pass |
+Step cost in the sandbox: 3 / 6 / 15 ms. Reading: nearly all of the far-to-near difference is a global colour shift that a per-channel gain and offset removes (13.7-17.0); a regression net of any of the three sizes does not beat it, it only matches it. The learned view is therefore a smoothed colour shift, not road content. Caveats: the control got 600 steps while the real nets got 6-14k (not like for like; L2 passing is weak evidence), the clips are walks of one person in a few places, Medium has only 25 test patches. Save, export, import and load of the weights worked (6 KB for Tiny), no page errors.
+Biff's decisions (11 Dec 2026): keep this regression model as it is after the tests, merged so he can try it himself; ADD a diffusion model and a Development setting "Architecture" (Regression / Diffusion) that picks which one trains. Regression was a stand-in he had not asked for (he asked for a small diffusion model); it stays as the baseline for comparison.
