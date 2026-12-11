@@ -50,7 +50,7 @@ const about = async (page) => {
   return t;
 };
 async function runBoth(page) {
-  await page.dispatchEvent('.fsd-nav[data-pane=input]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await page.setInputFiles('#pc-file', picture);
   await page.dispatchEvent('#pc-run', 'click');
   await page.waitForFunction(() => /depth in metres|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 300000 });
@@ -75,18 +75,18 @@ async function runBoth(page) {
   check(/nearest 5\.43, median 6\.73/.test(r.d) || /depth in metres/.test(r.d), 'depth result present');
   check(errs.length === 0, 'no page errors' + (errs.length ? ': ' + errs.slice(0, 2).join(' | ') : ''));
   // the thread count button reloads with half of the cores, and back
-  await page.dispatchEvent('.fsd-nav[data-pane=model]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=half]', 'click')]);
   await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
   await page.waitForTimeout(1500);
   const sth = await about(page);
   const nth = Number(sth.match(/(\d+) compute thread/)?.[1]);
   check(nth === 2, 'Half the cores gives 2 compute threads on 4 cores (got ' + nth + ')');
-  await page.dispatchEvent('.fsd-nav[data-pane=model]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=all]', 'click')]);
   await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
   // 2. choosing WebGPU switches to the other build and chooses it again on the next load
-  await page.dispatchEvent('.fsd-nav[data-pane=model]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   const gpuOff = await page.evaluate(() => document.getElementById('btn-gpu').disabled);
   if (!gpuOff) {
     await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('#btn-gpu', 'click')]);
@@ -95,7 +95,7 @@ async function runBoth(page) {
     check(/1 compute thread/.test(st2), 'WebGPU choice reloaded into the single-thread build with WebGPU');
     const backend = await page.evaluate(() => document.querySelector('[data-group=compute].active')?.dataset.value);
     check(backend === 'gpu', 'the WebGPU button is active after the reload');
-    await page.dispatchEvent('.fsd-nav[data-pane=model]', 'click');
+    await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
     await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=compute][data-value=cpu]', 'click')]);
     await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
     const st3 = await about(page);

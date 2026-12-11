@@ -122,25 +122,38 @@ check('1 houses shows classes, green shows camera', a1 === 'classes' && a2 === '
 // 5: stored per segment
 const keys = await page.evaluate(() => ({ green: localStorage.getItem('fsd-colour-green'), houses: localStorage.getItem('fsd-colour-houses'), ground: localStorage.getItem('fsd-colour-ground') }));
 check('5 stored per segment', keys.green === 'camera' && keys.houses === 'classes' && keys.ground === 'classes', JSON.stringify(keys));
-// 6: where the controls live (view settings in Display, training settings in the Training tab, which exists only in development mode)
+// 6: where the controls live: colours, map size and camera height in Views; input, networks, compute, training and diagnostics in Development
 const where = await page.evaluate(() => {
   const inP = (sel, pane) => !!document.querySelector('#pane-' + pane + ' ' + sel);
-  const vis = (id) => { const e = document.getElementById(id); return !!e && !e.classList.contains('d-none'); };
-  const trainSeg = [...document.querySelectorAll('#pane-train [data-group=trainseg]')].map((e) => e.dataset.value + (e.disabled ? ':off' : ':on')).join(' ');
-  return { colInView: inP('[data-group=gview]', 'view') && inP('[data-group=colseg]', 'view') && inP('#sw-reuse', 'view'), colNotInTrain: !inP('[data-group=gview]', 'train') && !inP('[data-group=colseg]', 'train'), trainInTrain: inP('#sw-train', 'train') && inP('[data-group=trainarch]', 'train') && inP('#train-out', 'train') && inP('#ground-save', 'train'), trainNotInDev: !inP('#sw-train', 'dev') && !inP('[data-group=trainarch]', 'dev'), devKeeps: inP('#stats', 'dev') && inP('[data-group=motion]', 'dev') && inP('#sw-dev', 'dev'), tabOn: vis('nav-train'), trainSeg };
+  const sect = [...document.querySelectorAll('#pane-dev h2.sect')].map((e) => e.textContent);
+  // the section a control sits in: the last h2.sect before it
+  const sectionOf = (sel) => { const e = document.querySelector('#pane-dev ' + sel); if (!e) return null; let h = null; for (const x of document.querySelectorAll('#pane-dev h2.sect, #pane-dev ' + sel)) { if (x === e) return h; h = x.textContent; } return null; };
+  const trainSeg = [...document.querySelectorAll('#pane-dev [data-group=trainseg]')].map((e) => e.dataset.value + (e.disabled ? ':off' : ':on')).join(' ');
+  return {
+    sect, trainSeg,
+    colInView: inP('[data-group=gview]', 'view') && inP('[data-group=colseg]', 'view') && inP('#sw-reuse', 'view'),
+    colNotInDev: !inP('[data-group=gview]', 'dev') && !inP('[data-group=colseg]', 'dev'),
+    renderSettings: inP('[data-group=camheight]', 'view') && inP('[data-group=mapsize]', 'view') && !inP('[data-group=camheight]', 'dev') && !inP('[data-group=mapsize]', 'dev'),
+    camHeightInRender: !!document.querySelector('.vset[data-view=render] [data-group=camheight]'),
+    where: { compute: sectionOf('[data-group=compute]'), threads: sectionOf('[data-group=threads]'), enable: sectionOf('#sw-train'), arch: sectionOf('[data-group=trainarch]'), source: sectionOf('[data-group=source]'), file: sectionOf('#pc-file'), scene: sectionOf('[data-group=scene]'), depth: sectionOf('[data-group=depthsize]'), stats: sectionOf('#stats'), motion: sectionOf('[data-group=motion]') },
+    oldTabs: ['model', 'input', 'train'].filter((p) => document.querySelector('.fsd-nav[data-pane=' + p + ']') || document.getElementById('pane-' + p)),
+    devKeeps: inP('#sw-dev', 'dev') && inP('#stats', 'dev'),
+  };
 });
-check('6 colours are in Display, not in Training', where.colInView && where.colNotInTrain);
-check('6 training controls are in Training, not in Development', where.trainInTrain && where.trainNotInDev);
-check('6 Development keeps switch, experiments, statistics', where.devKeeps);
-check('6 Training tab shown with development mode on', where.tabOn);
-const tabs = () => page.evaluate(() => ['train', 'input', 'model', 'view', 'dev', 'about'].map((p) => p + ':' + (document.querySelector('.fsd-nav[data-pane=' + p + ']').classList.contains('d-none') ? 'hidden' : 'shown')).join(' '));
-const tabsOn = await tabs();
-check('6 development mode shows Training, Input and Model', /train:shown input:shown model:shown/.test(tabsOn), tabsOn);
+check('6 colours are in Views, not in Development', where.colInView && where.colNotInDev);
+check('6 map size and camera height are Render view settings (Views), not in Development', where.renderSettings && where.camHeightInRender);
+check('6 Development has the sections Input source, Networks, Training, Diagnostics', JSON.stringify(where.sect) === JSON.stringify(['Input source', 'Networks', 'Training', 'Diagnostics']), where.sect.join(','));
+const W = where.where;
+check('6 source and file are under Input source', W.source === 'Input source' && W.file === 'Input source', JSON.stringify(W));
+check('6 compute (backend) and CPU threads are under Training', W.compute === 'Training' && W.threads === 'Training' && W.enable === 'Training' && W.arch === 'Training');
+check('6 scene, depth size and motion are under Networks, statistics under Diagnostics', W.scene === 'Networks' && W.depth === 'Networks' && W.motion === 'Networks' && W.stats === 'Diagnostics');
+check('6 there are no Model, Input or Training tabs any more', where.oldTabs.length === 0, where.oldTabs.join(','));
 check('6 only the ground can be trained', /ground:on/.test(where.trainSeg) && !/(houses|signs|green|vehicles|people):on/.test(where.trainSeg), where.trainSeg);
+const devShown = () => page.evaluate(() => !document.getElementById('dev-body').classList.contains('d-none'));
+check('6 development mode on shows the sections', await devShown());
 await page.evaluate(() => document.getElementById('sw-dev').click());
 await page.waitForTimeout(300);
-const tabsOff = await tabs();
-check('6 development mode off hides Training, Input and Model and keeps the others', /train:hidden input:hidden model:hidden view:shown dev:shown about:shown/.test(tabsOff), tabsOff);
+check('6 development mode off hides them and keeps the switch', !(await devShown()) && (await page.evaluate(() => !!document.getElementById('sw-dev'))));
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
 console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
 console.log(fails ? fails + ' CHECKS FAILED' : 'all checks passed');

@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
 mod gravity;
+mod keep;
 mod learn;
 mod map;
 mod motion;
@@ -807,15 +808,11 @@ fn bind_switches() {
 fn apply_dev() {
     let on = settings::on("dev");
     set_class("dev-body", "d-none", !on);
-    // Training, Input and Model are development-mode tabs
-    for id in ["nav-train", "nav-input", "nav-model"] {
-        set_class(id, "d-none", !on);
-    }
     learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
-        // a video file chosen as the source cannot be changed back without the Input tab: back to the camera
+        // a video file chosen as the source cannot be changed back without the Development tab: back to the camera
         if SOURCE.with(Cell::get) == 1 && !LIVE.with(Cell::get) {
             choose("source", "cam");
             sync_groups();
@@ -960,9 +957,27 @@ pub fn main() {
             sync_groups();
             show_speed();
         }
+        // keep the file for the next visit
+        if let Some(f) = el::<HtmlInputElement>("pc-file")
+            .files()
+            .and_then(|f| f.get(0))
+        {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = keep::save(&f).await;
+            });
+        }
     });
     el::<HtmlInputElement>("pc-file").set_onchange(Some(pick.as_ref().unchecked_ref()));
     pick.forget();
+    // the file picked in the last visit comes back
+    wasm_bindgen_futures::spawn_local(async {
+        if let Ok(Some(f)) = keep::load().await {
+            let input = el::<HtmlInputElement>("pc-file");
+            if input.files().is_none_or(|l| l.length() == 0) {
+                let _ = keep::fill(&input, &f);
+            }
+        }
+    });
     on("stats-reset", Box::new(stats::reset));
     each("[data-copy]", |e| {
         let id = e.get_attribute("data-copy").unwrap_or_default();
@@ -1040,8 +1055,13 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
             if msg.contains("poisoned")
                 || msg.contains("DEVICE_HUNG")
                 || msg.contains("device is lost")
+                || msg.contains("WebGPU could not start")
             {
-                msg.push_str(" — the graphics card stopped answering and was reset. Reload the page, then choose Power: Saving or the phone-size networks, or CPU.");
+                // a card that stopped answering stays unusable until the page (and often the browser's GPU process) restarts: the next
+                // start must not try it again by itself
+                settings::set("compute", "cpu");
+                sync_groups();
+                msg.push_str(" — The graphics card stopped answering and was reset. The setting is back on CPU; reload the page (close all browser windows if WebGPU still fails). Before trying WebGPU again choose Power: Saving or the Phone-size networks.");
             }
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&msg));
             status(&msg, true);

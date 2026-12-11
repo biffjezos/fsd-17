@@ -3,7 +3,7 @@
 // Limits decided before the first run:
 //  1 every choice setting (button group): pick a NON-default value in the page, reload: the button is active, localStorage fsd-<key> holds it
 //  2 every switch (data-setting): flip it away from its default, reload: the switch shows it, localStorage holds it
-//  3 the two text settings (playlist, field of view) come back
+//  3 the two text settings (playlist, field of view) and the picked file (name and bytes) come back
 //  4 old keys of earlier builds (fsd-ground-size, fsd-map, fsd-depth-tier, fsd-ui-sw-speed, fsd-playlist, ...) are read once into the new keys
 //  5 an invalid stored value falls back to the default and nothing throws
 //  6 the page keeps no storage key that is not either a setting, a trained model or the reload guard
@@ -63,6 +63,8 @@ const groupOf = (k) => (k.startsWith('colour-') ? 'gview' : k);
   await page.evaluate(() => { document.getElementById('q-list').value = 'PLabcdefghijklmnopqrstuvwxyz012345'; });
   await click(page, '#q-save');
   await page.evaluate(() => localStorage.setItem('fsd-fov-long', '77'));
+  await page.setInputFiles('#pc-file', { name: 'my-ride.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not really a video, only bytes') });
+  await page.waitForTimeout(1500); // the file is kept in the background
   CHOICES.threads = 'half'; // the thread count reloads the page, so it is chosen last
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), click(page, '[data-group=threads][data-value=half]')]);
   await page.close();
@@ -91,6 +93,8 @@ const groupOf = (k) => (k.startsWith('colour-') ? 'gview' : k);
     check('2 switch ' + k + ' stored and shown', stored === want && shown === (want === '1'), stored + '/' + shown);
   }
   check('2 switch dev stored and shown', (await ls(page, 'fsd-dev')) === '1' && (await page.evaluate(() => document.querySelector('input[data-setting=dev]').checked)));
+  const kept = await page.evaluate(async () => { for (let i = 0; i < 30; i++) { const f = document.getElementById('pc-file').files[0]; if (f) return f.name + ':' + f.size; await new Promise((r) => setTimeout(r, 200)); } return null; });
+  check('3 the picked file name and file come back after a reload', kept === 'my-ride.mp4:30', String(kept));
   // 3 text
   check('3 playlist stored', (await ls(page, 'fsd-quiet-list')) === 'PLabcdefghijklmnopqrstuvwxyz012345');
   check('3 playlist field refilled', (await page.evaluate(() => document.getElementById('q-list').value)) === 'PLabcdefghijklmnopqrstuvwxyz012345');
