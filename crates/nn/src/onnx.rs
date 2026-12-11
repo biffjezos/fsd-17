@@ -167,10 +167,9 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             1 => push_ints(&mut dims, &v)?,
             2 => dtype = v.int(),
             4 => match &v {
-                Value::Bytes(p) => floats.extend(
-                    p.chunks_exact(4)
-                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
-                ),
+                Value::Bytes(p) => {
+                    floats.extend(p.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)))
+                }
                 Value::Fixed32(x) => floats.push(f32::from_bits(*x)),
                 _ => {}
             },
@@ -187,16 +186,20 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             let data = if raw.is_empty() {
                 floats
             } else {
-                raw.chunks_exact(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
                     .collect()
             };
             Tensor::float(shape, data)
         }
         10 => {
             let data = raw
-                .chunks_exact(2)
-                .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
                 .collect();
             Tensor::float(shape, data)
         }
@@ -204,8 +207,10 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             let data = if raw.is_empty() {
                 ints
             } else {
-                raw.chunks_exact(8)
-                    .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                raw.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| i64::from_le_bytes(*c))
                     .collect()
             };
             Tensor::int(shape, data)
@@ -214,8 +219,10 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             let data = if raw.is_empty() {
                 ints
             } else {
-                raw.chunks_exact(4)
-                    .map(|c| i64::from(i32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| i64::from(i32::from_le_bytes(*c)))
                     .collect()
             };
             Tensor::int(shape, data)
@@ -246,10 +253,9 @@ fn attribute(b: &[u8]) -> Result<(String, Attr), String> {
             4 => s = v.text()?,
             5 => t = Some(tensor(v.bytes()?)?.1),
             7 => match &v {
-                Value::Bytes(p) => floats.extend(
-                    p.chunks_exact(4)
-                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
-                ),
+                Value::Bytes(p) => {
+                    floats.extend(p.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)))
+                }
                 Value::Fixed32(x) => floats.push(f32::from_bits(*x)),
                 _ => {}
             },

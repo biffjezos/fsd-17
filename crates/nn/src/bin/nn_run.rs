@@ -14,8 +14,10 @@ fn main() -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     let raw = std::fs::read(&a[2]).map_err(|e| e.to_string())?;
     let input: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let t = Instant::now();
     let model = Model::from_bytes(&bytes)?;

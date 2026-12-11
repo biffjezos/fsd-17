@@ -1088,8 +1088,10 @@ impl GpuRunner {
                 .slice(..)
                 .get_mapped_range()
                 .map_err(|e| gpu.explain(format!("{e:?}")))?;
-            view.chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            view.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect()
         };
         self.read.unmap();
