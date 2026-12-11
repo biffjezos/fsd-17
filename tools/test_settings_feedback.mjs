@@ -1,7 +1,8 @@
 // What the user sees when a setting cannot be applied, in the isolated (threaded) page, with REAL mouse clicks:
 //   1. WebGPU click: a message in the settings window, the reload, the same window open afterwards with what is running now
 //   2. a full browser storage: a setting says NOT SAVED instead of silently vanishing
-//   3. a model that an earlier build kept as text in the settings storage moves to the cache storage and frees the space
+//   3. the downloaded networks are kept in the browser: a second start downloads no weights file
+//   5. the source (camera / video file) and every element switch of the screen survive a reload
 //   4. the networks load at start-up, not from a view click
 //   node tools/test_settings_feedback.mjs
 import { createRequire } from 'node:module';
@@ -13,7 +14,9 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/gzip' };
+let weightDownloads = 0;
 const server = http.createServer((q, r) => {
+  if (q.url.includes('.bpk.gz')) weightDownloads++;
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => { if (e) { r.statusCode = 404; r.end(); return; } r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream'); r.end(d); });
 });
@@ -40,12 +43,12 @@ await page.reload(); await ready();
 await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
 check(/Networks loaded/.test(await page.textContent('#fsd-status-t')), 'networks load at start-up without a click: ' + (await page.textContent('#fsd-status-t')));
 
-// 3. an old model in the settings storage moves away
-await page.evaluate(() => { localStorage.setItem('fsd-ground-tiny', 'AAAA'.repeat(1000)); localStorage.setItem('fsd-ground-tiny-steps', '12'); });
+// 3. the weights stay in the browser
+const first = weightDownloads;
+check(first >= 2, 'first start downloaded the weights (' + first + ' files)');
 await page.reload(); await ready();
-await page.waitForFunction(() => localStorage.getItem('fsd-ground-tiny') === null, null, { timeout: 30000 }).catch(() => {});
-check(await page.evaluate(() => localStorage.getItem('fsd-ground-tiny')) === null, 'old model text left the settings storage');
-check(await page.evaluate(async () => !!(await (await caches.open('fsd-models')).match('fsd-ground-tiny'))), 'and is in the cache storage');
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
+check(weightDownloads === first, 'second start downloaded no weights file (' + (weightDownloads - first) + ' more)');
 
 // 2. full storage
 await openDev();
@@ -63,6 +66,20 @@ await page.waitForFunction(() => document.querySelector('#settings')?.classList.
 check(true, 'after the reload the window is open and says: ' + (await msg()));
 check(await page.evaluate(() => localStorage.getItem('fsd-compute')) === 'gpu', 'compute=gpu stored');
 check(await page.evaluate(() => localStorage.getItem('fsd-livenets')) === 'view', 'other setting stored');
+// 5. source and element switches
+await page.evaluate(() => localStorage.setItem('fsd-compute', 'cpu'));
+await page.reload(); await ready();
+await openDev();
+await page.click('[data-group=source][data-value=file]');
+await page.click('.fsd-nav[data-pane=view]');
+await page.click('#sw-ui-menu', { force: true });
+await page.click('#sw-ui-hint', { force: true });
+await page.reload(); await ready();
+check(await page.evaluate(() => localStorage.getItem('fsd-source')) === 'file', 'source file stored');
+check(await page.evaluate(() => document.querySelector('[data-group=source][data-value=file]').classList.contains('active')), 'source file shown active after the reload');
+check(await page.evaluate(() => getComputedStyle(document.getElementById('menu-btn')).opacity) === '0', 'menu button invisible when switched off');
+check(await page.evaluate(() => getComputedStyle(document.getElementById('hint')).display) === 'none', 'hint hidden when switched off');
+for (const k of ['ui-menu', 'ui-unit', 'ui-hint', 'ui-qclock', 'ui-qdate', 'ui-qplayer', 'ui-qtitle']) check(await page.evaluate((k) => !!document.getElementById('sw-' + k), k), 'switch for ' + k + ' exists');
 check(errs.length === 0, 'no page errors ' + errs.join('|'));
 await browser.close(); server.close();
 console.log(fails ? fails + ' FAILED' : 'all passed');

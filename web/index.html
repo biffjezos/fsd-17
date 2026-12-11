@@ -162,6 +162,7 @@
     .pane.active:not(#pane-about):not(#pane-dev):not(#pane-train) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
   }
   .ui-off { display: none !important; }
+  .ui-ghost { opacity: 0 !important; }
   .vset { display: none; }
   .vset.on { display: block; }
   .pane { display: none; }
@@ -263,6 +264,9 @@
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-viewbar" role="switch" id="sw-ui-viewbar"><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-fs" role="switch" id="sw-ui-fs"><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-build" role="switch" id="sw-ui-build"><label class="form-check-label" for="sw-ui-build">Build number</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-menu" role="switch" id="sw-ui-menu"><label class="form-check-label" for="sw-ui-menu">Menu button (invisible but still tappable when off)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-unit" role="switch" id="sw-ui-unit"><label class="form-check-label" for="sw-ui-unit">Speed unit (km/h)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-hint" role="switch" id="sw-ui-hint"><label class="form-check-label" for="sw-ui-hint">Start hint</label></div>
             </div>
             <div class="setting"><h2>Power</h2>
             <div class="seg" role="group">
@@ -319,6 +323,11 @@
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="reuse" role="switch" id="sw-reuse"><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
             </div>
             <div class="vset" data-view="quiet">
+            <div class="setting"><h2>On the screen</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-qclock" role="switch" id="sw-ui-qclock"><label class="form-check-label" for="sw-ui-qclock">Clock</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-qdate" role="switch" id="sw-ui-qdate"><label class="form-check-label" for="sw-ui-qdate">Date</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-qplayer" role="switch" id="sw-ui-qplayer"><label class="form-check-label" for="sw-ui-qplayer">Player buttons</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-qtitle" role="switch" id="sw-ui-qtitle"><label class="form-check-label" for="sw-ui-qtitle">Track title</label></div></div>
             <div class="setting"><h2>YouTube playlist</h2>
             <input class="form-control mb-2" type="text" id="q-list" placeholder="Playlist ID or link" autocomplete="off" autocapitalize="off" spellcheck="false">
             <button id="q-save" class="btn btn-primary w-100"><i class="bi bi-check2 me-1"></i>Save playlist</button></div>

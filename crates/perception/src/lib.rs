@@ -102,7 +102,7 @@ fn doc() -> web_sys::Document {
 }
 /// True while the picture comes from a video file: the phone's own sensors say nothing about where that camera pointed.
 pub(crate) fn source_is_file() -> bool {
-    SOURCE.with(Cell::get) == 1
+    settings::is("source", "file")
 }
 
 fn now() -> f64 {
@@ -163,7 +163,6 @@ thread_local! {
     /// The view whose settings the Views pane shows (same numbering as VIEW)
     static SETVIEW: Cell<usize> = const { Cell::new(0) };
     /// 0 = the camera, 1 = a video file
-    static SOURCE: Cell<u8> = const { Cell::new(0) };
     static BAR_OPEN: Cell<bool> = const { Cell::new(false) };
     static BAR_SWALLOW: Cell<bool> = const { Cell::new(false) };
     static BAR_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
@@ -251,12 +250,6 @@ fn group_value(g: &str) -> String {
     match g {
         "view" => VIEW_NAMES[VIEW.with(Cell::get)].into(),
         "setview" => VIEW_NAMES[SETVIEW.with(Cell::get)].into(),
-        "source" => if SOURCE.with(Cell::get) == 1 {
-            "file"
-        } else {
-            "cam"
-        }
-        .into(),
         _ => settings::get(&setting_key(g)),
     }
 }
@@ -282,6 +275,7 @@ fn sync_groups() {
 
 /// Switches the view (from the selector or the code), starts or stops the GPS as the map needs it.
 fn set_view(v: usize) {
+    status("", false); // a message of the last view does not follow to the next one
     VIEW.with(|x| x.set(v));
     sync_groups();
     show_view();
@@ -407,10 +401,6 @@ fn choose(group: &str, value: &str) {
             }
             SETVIEW.with(|x| x.set(v));
         }
-        "source" => {
-            SOURCE.with(|x| x.set(u8::from(value == "file")));
-            learn::update_label();
-        }
         _ => {
             let key = setting_key(group);
             if !settings::set(&key, value) || apply(&key) {
@@ -441,6 +431,7 @@ fn apply(key: &str) -> bool {
             preload();
         }
         "segsize" => preload(),
+        "source" => learn::update_label(),
         "motion" => status(
             if settings::is("motion", "on") {
                 "Motion on: it starts with the next Live (it needs the depth network)"
@@ -692,7 +683,7 @@ fn show_speed() {
     let live = LIVE.with(Cell::get);
     t(
         "spd-sub",
-        &match (SOURCE.with(Cell::get) == 1, live, note.is_empty()) {
+        &match (source_is_file(), live, note.is_empty()) {
             (false, false, _) => "Camera off".to_string(),
             (false, true, true) => "Live".to_string(),
             (false, true, false) => format!("Live · {note}"),
@@ -704,7 +695,7 @@ fn show_speed() {
 
 /// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).
 fn update_gps() {
-    let live_speed = LIVE.with(Cell::get) && SOURCE.with(Cell::get) == 0 && settings::on("speed");
+    let live_speed = LIVE.with(Cell::get) && !source_is_file() && settings::on("speed");
     if live_speed || VIEW.with(Cell::get) == 3 {
         start_gps();
     } else {
@@ -797,7 +788,7 @@ fn depth_tier() -> usize {
 /// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches):
 /// the setting that shows it and the element. A hidden element only gets the class `ui-off`, so its own logic (training label, legend,
 /// centre button) goes on.
-const UI_TOGGLES: [(&str, &str); 8] = [
+const UI_TOGGLES: [(&str, &str); 15] = [
     ("ui-live", "pc-live"),
     ("ui-train", "pc-train"),
     ("ui-status", "fsd-status"),
@@ -806,11 +797,24 @@ const UI_TOGGLES: [(&str, &str); 8] = [
     ("ui-build", "build"),
     ("ui-legend", "legend"),
     ("ui-centre", "centerbtn"),
+    ("ui-menu", "menu-btn"),
+    ("ui-unit", "spd-unit"),
+    ("ui-hint", "hint"),
+    ("ui-qclock", "q-time"),
+    ("ui-qdate", "q-date"),
+    ("ui-qplayer", "q-player"),
+    ("ui-qtitle", "q-title"),
 ];
 
 fn apply_ui(key: &str) {
     if let Some((_, target)) = UI_TOGGLES.iter().find(|(s, _)| *s == key) {
-        set_class(target, "ui-off", !settings::on(key));
+        // the menu button stays where it is and can be tapped when it is invisible: the settings must stay reachable
+        let class = if key == "ui-menu" {
+            "ui-ghost"
+        } else {
+            "ui-off"
+        };
+        set_class(target, class, !settings::on(key));
     }
 }
 
@@ -860,7 +864,7 @@ fn apply_dev() {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
         // a video file chosen as the source cannot be changed back without the Development tab: back to the camera
-        if SOURCE.with(Cell::get) == 1 && !LIVE.with(Cell::get) {
+        if source_is_file() && !LIVE.with(Cell::get) {
             choose("source", "cam");
             sync_groups();
         }
@@ -1104,7 +1108,7 @@ pub fn main() {
             .and_then(|f| f.get(0))
             .is_some_and(|f| f.type_().starts_with("video"));
         if is_video && !LIVE.with(Cell::get) {
-            SOURCE.with(|x| x.set(1));
+            let _ = settings::set("source", "file");
             sync_groups();
             show_speed();
         }
@@ -1145,7 +1149,6 @@ pub fn main() {
                 true,
             ),
         }
-        learn::restore_models().await;
         show_notice();
         preload();
     });
@@ -1235,6 +1238,61 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
         }
         BUSY.with(|b| b.set(false));
     });
+}
+
+/// A text file that is always asked from the server (never from the browser's own cache).
+async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
+    let init = js_sys::Object::new();
+    js_sys::Reflect::set(&init, &"cache".into(), &"no-store".into())?;
+    let p: js_sys::Promise =
+        call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(p).await?.dyn_into()?;
+    if !r.ok() {
+        return Err(format!("{url}: HTTP {}", r.status()).into());
+    }
+    JsFuture::from(r.text()?)
+        .await?
+        .as_string()
+        .ok_or_else(|| JsValue::from_str(&format!("{url} is not text")))
+}
+
+/// A weights file of the build (`url` is `<dir>/<name>`). The download is kept in the browser's cache storage together with its
+/// sha256 from `<dir>/weights.json`, and is used again for as long as the build still publishes that sha256: the 57 MB come over the
+/// network once, not at every start and every new build.
+pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
+    let (dir, name) = url.rsplit_once('/').unwrap_or(("", url));
+    let manifest = js_sys::JSON::parse(&fetch_text_fresh(&format!("{dir}/weights.json")).await?)?;
+    let want = get(&manifest, name)
+        .as_string()
+        .ok_or_else(|| JsValue::from_str(&format!("{dir}/weights.json has no entry for {name}")))?;
+    match keep::get_bytes("fsd-weights", name).await {
+        Ok(Some((bytes, sha))) if sha == want => {
+            out(&format!(
+                "{name}: the copy kept in this browser is current ({:.0} MB).",
+                bytes.len() as f64 / 1e6
+            ));
+            return Ok(bytes);
+        }
+        Ok(_) => {}
+        Err(e) => status(
+            &format!(
+                "The kept copy of {name} could not be read: {}",
+                err_text(&e)
+            ),
+            true,
+        ),
+    }
+    let bytes = fetch_bytes(url).await?;
+    if let Err(e) = keep::put_bytes("fsd-weights", name, &bytes, &want).await {
+        status(
+            &format!(
+                "{name} could not be kept in this browser, it downloads again next time: {}",
+                err_text(&e)
+            ),
+            true,
+        );
+    }
+    Ok(bytes)
 }
 
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
@@ -1337,7 +1395,7 @@ async fn load_now() -> Result<(), JsValue> {
     let device: Device = crate::make_device(want_gpu).await?;
     let t1 = now();
     out("Downloading the network (about 50 MB)…");
-    let gz = fetch_bytes(DEPTH_TIERS[tier].2).await?;
+    let gz = fetch_weights(DEPTH_TIERS[tier].2).await?;
     let t2 = now();
     out(&format!("Unpacking {:.0} MB…", gz.len() as f64 / 1e6));
     let mut raw = Vec::with_capacity(gz.len() * 2);
@@ -1872,7 +1930,7 @@ fn pace_video(pass_ms: Option<f64>) {
 /// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
     close_settings();
-    let from_file = SOURCE.with(Cell::get) == 1;
+    let from_file = source_is_file();
     status(
         if from_file {
             "Starting the video…"

@@ -57,6 +57,8 @@ pub static DEFS: &[Def] = &[
     // compute
     choice("compute", "cpu", &["cpu", "gpu"]),
     choice("threads", "all", &["all", "half"]),
+    // where the picture comes from: the camera or a video file
+    choice("source", "cam", &["cam", "file"]),
     // the networks
     choice("scene", "outdoor", &["outdoor", "indoor"]),
     choice("depthsize", "1", &["0", "1"]),
@@ -80,6 +82,13 @@ pub static DEFS: &[Def] = &[
     flag("ui-build", true),
     flag("ui-legend", true),
     flag("ui-centre", true),
+    flag("ui-menu", true),
+    flag("ui-unit", true),
+    flag("ui-hint", true),
+    flag("ui-qclock", true),
+    flag("ui-qdate", true),
+    flag("ui-qplayer", true),
+    flag("ui-qtitle", true),
     // colours of the Render view, one per segment
     choice("colseg", "ground", SEGMENT_NAMES),
     choice("colour-ground", "classes", COLOURS),

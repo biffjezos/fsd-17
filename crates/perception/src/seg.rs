@@ -149,7 +149,7 @@ async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
     segout(&format!("Starting the {} backend…", backend_name()));
     let device: Device = crate::make_device(want_gpu).await?;
     segout("Downloading the segmentation network (about 14 MB)…");
-    let gz = fetch_bytes(WEIGHTS).await?;
+    let gz = crate::fetch_weights(WEIGHTS).await?;
     let mut raw = Vec::with_capacity(gz.len() * 2);
     {
         use std::io::Read;
