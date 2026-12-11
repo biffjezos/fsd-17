@@ -23,7 +23,8 @@ const server = http.createServer((q, r) => {
   });
 });
 await new Promise((ok) => server.listen(0, ok));
-const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+// GPU=1: training on WebGPU (SwiftShader in the sandbox: software, slow, but the same arithmetic)
+const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', ...(process.env.GPU ? ['--enable-features=Vulkan', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [])] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
 await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
@@ -31,7 +32,8 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
-await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-trainsize', s); localStorage.setItem('fsd-trainarch', a); }, [size, arch]);
+await page.addInitScript((g) => { window.__gpu = g; }, !!process.env.GPU);
+await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-trainsize', s); localStorage.setItem('fsd-trainarch', a); if (window.__gpu) localStorage.setItem('fsd-compute', 'gpu'); }, [size, arch]);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });

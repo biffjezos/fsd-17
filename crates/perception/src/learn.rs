@@ -1,11 +1,11 @@
 //! The tiny ground trainer (Biff's plan, 11 Dec 2026): a small convolutional net that learns, from the far view of road and sidewalk cells,
-//! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`), on data the
+//! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`) or, when Compute is WebGPU, on the graphics card (the steps, the loss and the optimizer; see `gpu`), on data the
 //! memory collects while a clip or the camera runs (`birdseye_core::learn`), and is saved, loaded, exported and imported like the depth and
 //! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
 use crate::{doc, el, now, out, set_class, settings, sleep, status, storage, win};
 use birdseye_core::grid::Grid;
 use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
-use burn::module::Module;
+use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
 use burn::nn::conv::{Conv2d, Conv2dConfig};
 use burn::nn::PaddingConfig2d;
 use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
@@ -113,6 +113,9 @@ struct Learn {
     device: Device,
     net: Option<GroundNet>,
     opt: Option<ModuleOptimizer>,
+    /// the net on the graphics card with its optimizer (Compute = WebGPU); `net` stays the CPU copy that painting, scoring and saving read,
+    /// brought up to date after every burst of GPU steps. Dropped whenever the CPU net is replaced (load, reset, import, control run).
+    gpu: Option<GpuTrain>,
     /// the weights the net started from, to score "random weights" against the same test patches
     init_bytes: Vec<u8>,
     data: Dataset,
@@ -316,6 +319,44 @@ fn unb64(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 
+/// The trainable copy on the graphics card.
+struct GpuTrain {
+    net: Option<GroundNet>,
+    opt: Option<ModuleOptimizer>,
+    device: Device,
+}
+
+/// Starts reading every float parameter of a net back from the graphics card (all reads are in flight together).
+type Pending = std::pin::Pin<Box<dyn std::future::Future<Output = Result<TensorData, String>>>>;
+struct Reader(Vec<Pending>);
+impl ModuleVisitor for Reader {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+        let t = param.val();
+        self.0.push(Box::pin(async move {
+            t.into_data_async().await.map_err(|e| format!("{e:?}"))
+        }));
+    }
+}
+
+/// Puts the read data into a net of the same shape, parameter by parameter in the same order (the ids stay).
+struct Filler(std::vec::IntoIter<TensorData>, Device);
+impl ModuleMapper for Filler {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let data = self.0.next().expect("the same parameters on both sides");
+        let device = self.1.clone();
+        param.map(move |_| Tensor::<D>::from_data(data, &device))
+    }
+}
+
+/// Copies a net's parameters (read here, on the CPU) onto another device.
+struct Uploader(Device);
+impl ModuleMapper for Uploader {
+    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
+        let device = self.0.clone();
+        param.map(move |t| Tensor::<D>::from_data(t.into_data(), &device))
+    }
+}
+
 fn weights_of(net: &GroundNet) -> Vec<u8> {
     let mut store = BurnpackStore::from_bytes(None);
     net.save_into(&mut store).expect("save the ground net");
@@ -359,6 +400,7 @@ impl Learn {
             device,
             net: Some(net),
             opt: None,
+            gpu: None,
             init_bytes,
             data: Dataset::new(600, 5),
             steps,
@@ -398,9 +440,8 @@ impl Learn {
     /// One Adam step on a random batch of training patches; `shuffled`: the control run (targets of other patches).
     /// Regression: L1 between the far colour plus a correction and the near colour. Diffusion: mean squared error of the noise that was
     /// added to the near colour, given the far view and the noise level.
-    fn step(&mut self, shuffled: bool) -> Option<f32> {
+    fn step_raw(&mut self, shuffled: bool) -> Option<Tensor<1>> {
         let (xi, xt, xm) = self.data.batch(BATCH, shuffled)?;
-        let t0 = now();
         let net = self.net.take()?;
         let denom = (xm.iter().filter(|&&m| m > 0.0).count() as f32 * 3.0).max(1.0);
         let m = self.tensor(xm, [BATCH, 1, P, P]);
@@ -437,19 +478,44 @@ impl Learn {
             let d = net.eps(xt_noisy, cond, tplane) - x0;
             (d.clone() * d * m).sum().div_scalar(denom)
         };
-        let l = loss.clone().into_scalar();
+        let shown = loss.clone().detach();
         let grads = GradientsParams::from_grads(loss.backward(), &net);
         let opt = self.opt.get_or_insert_with(|| AdamConfig::new().init());
         self.net = Some(opt.step(LR, net, grads));
         self.steps += 1;
-        self.loss = l;
-        let ms = now() - t0;
+        Some(shown)
+    }
+
+    fn time_step(&mut self, ms: f64) {
         self.step_ms = if self.step_ms == 0.0 {
             ms
         } else {
             self.step_ms * 0.9 + ms * 0.1
         };
+    }
+
+    /// One step on the CPU: the loss is read at once.
+    fn step(&mut self, shuffled: bool) -> Option<f32> {
+        let t0 = now();
+        let l = self.step_raw(shuffled)?.into_scalar();
+        self.loss = l;
+        self.time_step(now() - t0);
         Some(l)
+    }
+
+    /// One step with the net and optimizer of the graphics card swapped in (one burst, no await inside); the loss is read by the caller.
+    fn step_gpu(&mut self, shuffled: bool) -> Option<Tensor<1>> {
+        let mut g = self.gpu.take()?;
+        let cpu = (self.net.take(), self.opt.take(), self.device.clone());
+        self.net = g.net.take();
+        self.opt = g.opt.take();
+        self.device = g.device.clone();
+        let r = self.step_raw(shuffled);
+        g.net = self.net.take();
+        g.opt = self.opt.take();
+        (self.net, self.opt, self.device) = cpu;
+        self.gpu = Some(g);
+        r
     }
 
     /// Colours (0..1, batch x 3 x h x w, flat) a net gives for far views `cond` (batch x CH_IN x h x w): regression is one pass; diffusion
@@ -802,6 +868,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
         return;
     }
     let train = !PAUSED.with(|p| p.get());
+    let mut gpu_wanted = false;
     let Some((grid_ok, steps)) = crate::render::with_grid(|grid, pos| {
         with(|l| {
             l.pictures += 1;
@@ -809,8 +876,10 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
             l.cover = coverage(grid, pos[0] as f32, pos[2] as f32, 14.0);
             let t0 = now();
             let mut done = 0;
-            // at least one step, then as many as fit in the budget
+            // at least one step, then as many as fit in the budget (on the graphics card: a burst after this picture)
+            gpu_wanted = train && !frozen() && l.data.n_train() > 0 && use_gpu();
             while train
+                && !use_gpu()
                 && !frozen()
                 && l.data.n_train() > 0
                 && (done == 0 || now() - t0 < budget_ms)
@@ -835,6 +904,13 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
         return;
     };
     let _ = grid_ok;
+    if gpu_wanted && !GPU_BUSY.with(Cell::get) {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = gpu_steps(usize::MAX, budget_ms, false, "").await {
+                gpu_failed(&e);
+            }
+        });
+    }
     if !FED.with(|f| f.replace(true)) {
         update_label();
     }
@@ -854,8 +930,139 @@ pub(crate) fn clip_requested() -> bool {
     enabled() && !PAUSED.with(|p| p.get())
 }
 
+thread_local! {
+    /// A burst of GPU steps is running (only one at a time: they share the net and the optimizer).
+    static GPU_BUSY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Training runs on the graphics card (Compute = WebGPU in a build that has it).
+fn use_gpu() -> bool {
+    cfg!(feature = "gpu") && settings::is("compute", "gpu")
+}
+
+/// Makes sure the graphics card holds the net: made from the CPU net the first time and after the CPU net was replaced.
+async fn gpu_ready() -> Result<(), String> {
+    if with(|l| l.gpu.is_some()) {
+        return Ok(());
+    }
+    let device = crate::make_device(true)
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .autodiff();
+    with(|l| {
+        if l.gpu.is_none() {
+            let net = l.net.clone().map(|n| n.map(&mut Uploader(device.clone())));
+            l.gpu = Some(GpuTrain {
+                net,
+                opt: None,
+                device,
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Reads the trained weights back from the graphics card into the CPU net (painting, scoring, saving and exporting read that one).
+async fn gpu_pull() -> Result<(), String> {
+    let Some(net) = with(|l| l.gpu.as_ref().and_then(|g| g.net.clone())) else {
+        return Ok(());
+    };
+    let mut reader = Reader(vec![]);
+    net.visit(&mut reader);
+    let mut data = Vec::with_capacity(reader.0.len());
+    for f in reader.0 {
+        data.push(f.await?);
+    }
+    with(|l| {
+        let Some(cpu) = l.net.take() else {
+            return Ok(());
+        };
+        let mut count = Reader(vec![]);
+        cpu.visit(&mut count);
+        if count.0.len() != data.len() {
+            let msg = format!(
+                "the net on the graphics card has {} parameter tensors, the CPU net {}",
+                data.len(),
+                count.0.len()
+            );
+            l.net = Some(cpu);
+            return Err(msg);
+        }
+        let device = l.device.clone();
+        l.net = Some(cpu.map(&mut Filler(data.into_iter(), device)));
+        Ok(())
+    })
+}
+
+/// Steps on the graphics card until `steps` are done or `max_ms` has passed (at least one step), then brings the CPU net up to date.
+/// The loss of every step is read back (asynchronously), which also keeps the card's queue short.
+async fn gpu_steps(
+    steps: usize,
+    max_ms: f64,
+    shuffled: bool,
+    label: &str,
+) -> Result<usize, String> {
+    while GPU_BUSY.with(|b| b.replace(true)) {
+        sleep(20).await;
+    }
+    let r = gpu_steps_inner(steps, max_ms, shuffled, label).await;
+    GPU_BUSY.with(|b| b.set(false));
+    r
+}
+
+async fn gpu_steps_inner(
+    steps: usize,
+    max_ms: f64,
+    shuffled: bool,
+    label: &str,
+) -> Result<usize, String> {
+    gpu_ready().await?;
+    let t0 = now();
+    let mut done = 0;
+    let mut t_status = now();
+    while done < steps && (done == 0 || now() - t0 < max_ms) {
+        let ts = now();
+        let Some(loss) = with(|l| l.step_gpu(shuffled)) else {
+            break;
+        };
+        let v = loss
+            .into_data_async()
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .try_to_vec::<f32>()
+            .map_err(|e| format!("{e:?}"))?;
+        with(|l| {
+            l.loss = v.first().copied().unwrap_or(f32::NAN);
+            l.time_step(now() - ts);
+        });
+        done += 1;
+        if !label.is_empty() && now() - t_status > 150.0 {
+            status(&format!("{label}: step {done} of {steps}"), false);
+            t_status = now();
+        }
+    }
+    gpu_pull().await?;
+    Ok(done)
+}
+
+/// A failed GPU step is said as it is: the trainer never switches to another backend by itself.
+fn gpu_failed(e: &str) {
+    let msg = format!("Training on WebGPU failed: {e}");
+    out(&msg);
+    status(&msg, true);
+}
+
 /// Trains up to `steps` steps (or `max_ms`), giving the page back to the browser every 150 ms; the status line shows the progress.
 async fn train_phase(steps: usize, max_ms: f64, shuffled: bool, label: &str) -> usize {
+    if use_gpu() {
+        return match gpu_steps(steps, max_ms, shuffled, label).await {
+            Ok(n) => n,
+            Err(e) => {
+                gpu_failed(&e);
+                0
+            }
+        };
+    }
     let t0 = now();
     let mut done = 0;
     let mut t_yield = now();
@@ -1002,11 +1209,13 @@ async fn control_run() -> Result<(), JsValue> {
     }
     // the real net and optimizer wait while the control runs
     let (net, opt, n_steps) = with(|l| (l.net.take(), l.opt.take(), l.steps));
+    let gpu = with(|l| l.gpu.take());
     with(|l| {
         let mut c = l.new_net();
         let _ = load_weights(&mut c, &l.init_bytes);
         l.net = Some(c);
         l.opt = None;
+        l.gpu = None;
     });
     // as many steps as the real net has had (the first round gave the control only 600)
     let done = train_phase(steps, 3.0 * FINAL_MS, true, "Control run").await;
@@ -1019,6 +1228,7 @@ async fn control_run() -> Result<(), JsValue> {
     with(|l| {
         l.net = net;
         l.opt = opt;
+        l.gpu = gpu;
         l.steps = n_steps;
     });
     let tr = with(|l| {
@@ -1106,6 +1316,7 @@ async fn import_file() -> Result<(), JsValue> {
             Ok(()) => {
                 l.net = Some(net);
                 l.opt = None;
+                l.gpu = None;
                 "Model imported from the file.".to_string()
             }
             Err(e) => format!("This file is not a {} ground model: {e}", NAMES[l.size]),
@@ -1213,6 +1424,7 @@ async fn load_server() -> Result<(), JsValue> {
                     Ok(()) => {
                         l.net = Some(net);
                         l.opt = None;
+                        l.gpu = None;
                         "Latest server model loaded.".to_string()
                     }
                     Err(e) => format!("The server model does not fit this size: {e}"),
@@ -1293,6 +1505,7 @@ pub(crate) fn init() {
             l.saved_steps = l.steps;
             l.net = Some(net);
             l.opt = None;
+            l.gpu = None;
             true
         });
         let m = if had {
@@ -1324,6 +1537,7 @@ pub(crate) fn init() {
             l.init_bytes = weights_of(&net);
             l.net = Some(net);
             l.opt = None;
+            l.gpu = None;
             l.steps = 0;
             l.held = None;
             l.paint.clear();
