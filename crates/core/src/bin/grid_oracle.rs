@@ -69,6 +69,86 @@ fn env_f(name: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// z of the first right-wall cell column that is tracked, and how many.
+const WALL_Z0: f64 = 4.0;
+const WALL_N: usize = 80;
+
+/// The mean grey of the wall tiles between 0.5 and 3.5 m for each cell column along the right wall (x = 3.5), None when unseen.
+fn wall_row(g: &Grid) -> Vec<Option<f32>> {
+    let cell = g.cell as f64;
+    (0..WALL_N)
+        .map(|k| {
+            let z = WALL_Z0 + (k as f64 + 0.5) * cell * (12.0 / (WALL_N as f64 * cell)).max(1.0);
+            // the wall is one cell thin: take the neighbour cell that holds tiles
+            [-1.0, 0.0, 1.0].iter().find_map(|d| {
+                let t = g.wall_tiles_of(g.lattice_of((3.5 + d * cell) as f32, z as f32));
+                let (a, b) = ((0.5 / cell) as usize, (3.5 / cell) as usize);
+                let v: Vec<f32> = t
+                    .iter()
+                    .take(b)
+                    .skip(a)
+                    .flatten()
+                    .map(|c| c[0] as f32)
+                    .collect();
+                (v.len() >= 3).then(|| v.iter().sum::<f32>() / v.len() as f32)
+            })
+        })
+        .collect()
+}
+
+fn wall_stability(
+    series: &[Vec<Option<f32>>],
+    cam_z: &[f64],
+    cell: f64,
+    g: &Grid,
+) -> (f64, f64, f64, usize) {
+    let step = (12.0 / (WALL_N as f64 * cell)).max(1.0) * cell;
+    let (mut stab, mut tv, mut n) = (0.0f64, 0.0f64, 0usize);
+    for k in 0..WALL_N {
+        // the first picture that shows the cell (a wall 3.5 m to the side leaves the view before the camera is within 4 m of it)
+        let _ = cam_z;
+        let Some(t0) = series.iter().position(|row| row[k].is_some()) else {
+            continue;
+        };
+        let (t1, last) = (t0 + 3, series.len() - 1);
+        if t1 >= last {
+            continue;
+        }
+        let (Some(a), Some(e)) = (series[t1][k], series[last][k]) else {
+            continue;
+        };
+        stab += (e - a).abs() as f64;
+        let mut prev = a;
+        for row in &series[t1 + 1..] {
+            if let Some(v) = row[k] {
+                tv += (v - prev).abs() as f64;
+                prev = v;
+            }
+        }
+        n += 1;
+    }
+    // contrast between vertically neighbouring tiles at the end, over all wall cells within the 12 m
+    let mut c = (0.0f64, 0usize);
+    for k in 0..WALL_N {
+        let z = WALL_Z0 + (k as f64 + 0.5) * step;
+        for d in [-1.0, 0.0, 1.0] {
+            let t = g.wall_tiles_of(g.lattice_of((3.5 + d * cell) as f32, z as f32));
+            for w in t.windows(2) {
+                if let (Some(a), Some(b)) = (w[0], w[1]) {
+                    c.0 += (a[0] as f64 - b[0] as f64).abs();
+                    c.1 += 1;
+                }
+            }
+        }
+    }
+    (
+        stab / n.max(1) as f64,
+        tv / n.max(1) as f64,
+        c.0 / c.1.max(1) as f64,
+        n,
+    )
+}
+
 fn run(dir: &Path, name: &str) -> Option<()> {
     let m: Meta = serde_json::from_slice(&fs::read(dir.join("meta.json")).ok()?).ok()?;
     let poses: Vec<Pose> = serde_json::from_slice(&fs::read(dir.join("pose.json")).ok()?).ok()?;
@@ -86,6 +166,7 @@ fn run(dir: &Path, name: &str) -> Option<()> {
         env_f("YAWDRIFT", 0.0),
     );
     let noise = env_f("NOISE", 0.0);
+    let dyn_noise = std::env::var("NOISEDYN").is_ok();
     let squeeze = std::env::var("SQUEEZE").is_ok();
     let stale = env_f("STALE", 0.0) as usize;
     // surface -> Cityscapes class: ground is road, walls are buildings, sky is sky
@@ -113,6 +194,9 @@ fn run(dir: &Path, name: &str) -> Option<()> {
     let mut pos_s = poses[0].pos;
     let mut prev_raw = poses[0].pos;
     let mut believed: Vec<(M3, [f64; 3])> = Vec::new();
+    // per picture: the mean grey of every right-wall cell column (None while unseen), indexed from z = 4 m in cells
+    let mut wall_series: Vec<Vec<Option<f32>>> = Vec::new();
+    let mut wall_cam_z: Vec<f64> = Vec::new();
     for (i, ps) in poses.iter().enumerate().take(m.n) {
         let t = i as f64 / m.fps;
         let r = rot(ps.yaw + drift * t, ps.pitch, ps.roll);
@@ -127,9 +211,12 @@ fn run(dir: &Path, name: &str) -> Option<()> {
         for (k, v) in z.iter_mut().enumerate() {
             if *v > 0.0 {
                 let (x, y) = ((k % m.dw) as f32, (k / m.dw) as f32);
+                // NOISEDYN=1: the noise pattern changes from picture to picture, as a network's errors do
+                let ph = if dyn_noise { 1.3 * i as f32 } else { 0.0 };
                 let wob = 1.0
                     + noise as f32
-                        * ((0.07 * x + 0.11 * y).sin() * 0.7 + (0.031 * x - 0.05 * y).cos() * 0.3);
+                        * ((0.07 * x + 0.11 * y + ph).sin() * 0.7
+                            + (0.031 * x - 0.05 * y - 0.7 * ph).cos() * 0.3);
                 *v *= dscale as f32 * wob;
                 if squeeze {
                     *v = (6.0 * v.sqrt()).clamp(0.6, 20.0) * 0.0
@@ -163,6 +250,7 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             prev_raw = pb;
             pb = pos_s;
         }
+        // the right wall's cells: the mean grey of their tiles between 0.5 and 3.5 m, after every picture (stability of what is shown)
         let rgb: Option<Vec<u8>> = gray.as_ref().map(|gr| {
             let fr = &gr[i * m.w * m.h..(i + 1) * m.w * m.h];
             let (sx, sy) = (m.w / m.dw, m.h / m.dh);
@@ -202,6 +290,17 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             t as f32,
             rgb.as_deref(),
             full.as_deref().map(|f| (f, m.w, m.h)),
+        );
+        if gray.is_some() {
+            wall_series.push(wall_row(&g));
+            wall_cam_z.push(pb[2]);
+        }
+    }
+    // wall colour stability: for each cell of the right wall that came within 4 m, how much its colour still changed after that
+    if gray.is_some() {
+        let (stab, tv, contrast, n) = wall_stability(&wall_series, &wall_cam_z, g.cell as f64, &g);
+        println!(
+            "wall colours {name}: after a cell is first seen its colour still moved by {stab:.2} (end against 3 pictures after it) and {tv:.2} in total variation per cell, tile contrast at the end {contrast:.2}, {n} cells"
         );
     }
     // ground texture isotropy: the true texture is noise, so neighbouring cells differ as much along the road as across it.

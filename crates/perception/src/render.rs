@@ -685,7 +685,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                                         return None;
                                     }
                                     return mem.grid.sample(tag).and_then(|s| {
-                                        s.any.filter(|_| s.any_w >= 2.0).map(|c| c.map(|v| v as u8))
+                                        s.any.filter(|_| s.any_w >= birdseye_core::grid::ANY_MIN).map(|c| c.map(|v| v as u8))
                                     });
                                 }
                                 if mode == Colours::Learned {

@@ -83,8 +83,21 @@ pub fn has_tiles(c: u8) -> bool {
 
 /// The tiles of one wall column are capped to this height (metres).
 const WALL_MAX_M: f32 = 12.0;
-/// The weight a wall tile's colour sums are capped to.
-const WALL_CAP: f32 = 12.0;
+/// The weight a wall tile's colour sums are capped to (in views at 6 m: a cell that has been seen this much hardly changes any more).
+const WALL_CAP: f32 = 48.0;
+/// The same for the mean colour of any cell.
+const ANY_CAP: f32 = 48.0;
+/// The least weight a wall tile needs before it shows (a few far views, or one close one).
+const WALL_MIN: f32 = 0.3;
+/// The least weight a cell's mean colour needs before it shows.
+pub const ANY_MIN: f32 = 0.3;
+
+/// How much one view counts: a view from 6 m is 1, from 3 m 4 (the most), from 12 m a quarter, from 24 m 1/16 (at least 0.05). Far views see a
+/// wall or the ground at a fraction of the detail and, with depth errors, at the wrong place, so they must not wash out a close view.
+fn view_weight(dist: f32) -> f32 {
+    let k = 6.0 / dist.max(1.5);
+    (k * k).clamp(0.05, 4.0)
+}
 
 /// Ground seen from at least this far counts as the far view, from at most `NEAR_MAX` as the near view (metres on the ground from the camera).
 pub const FAR_MIN: f32 = 8.0;
@@ -110,31 +123,31 @@ impl Cell {
         }
     }
     /// Adds one picture colour to the wall tiles `b0..=b1` (counted from the ground up).
-    fn add_wall(&mut self, b0: usize, b1: usize, rgb: [u8; 3]) {
+    fn add_wall(&mut self, b0: usize, b1: usize, rgb: [u8; 3], w: f32) {
         let tiles = self.wall.get_or_insert_with(Default::default);
         if tiles.len() <= b1 {
             tiles.resize(b1 + 1, [0.0; 4]);
         }
         for t in &mut tiles[b0..=b1] {
             for k in 0..3 {
-                t[k] += rgb[k] as f32;
+                t[k] += rgb[k] as f32 * w;
             }
-            t[3] += 1.0;
+            t[3] += w;
             if t[3] > WALL_CAP {
                 let k = WALL_CAP / t[3];
                 t.iter_mut().for_each(|v| *v *= k);
             }
         }
     }
-    fn add_any(&mut self, rgb: [u8; 3]) {
+    fn add_any(&mut self, rgb: [u8; 3], w: f32) {
         for (a, &v) in self.any.iter_mut().zip(rgb.iter()) {
-            *a += v as f32;
+            *a += v as f32 * w;
         }
-        self.any_w += 1.0;
-        if self.any_w > COLOUR_CAP {
-            let k = COLOUR_CAP / self.any_w;
+        self.any_w += w;
+        if self.any_w > ANY_CAP {
+            let k = ANY_CAP / self.any_w;
             self.any.iter_mut().for_each(|v| *v *= k);
-            self.any_w = COLOUR_CAP;
+            self.any_w = ANY_CAP;
         }
     }
     fn add_colour(&mut self, rgb: [u8; 3], dist: f32) {
@@ -698,12 +711,12 @@ impl Grid {
                         c.w[q.3 as usize] += q.4;
                         c.sum += q.4;
                         if q.6 >= 0.0 {
-                            c.add_any(col);
+                            c.add_any(col, view_weight(q.6));
                             if is_ground(q.3) {
                                 c.add_colour(col, q.6);
                             }
                             if let Some((b0, b1)) = bands {
-                                c.add_wall(b0, b1, q.5);
+                                c.add_wall(b0, b1, q.5, view_weight(q.6));
                             }
                         }
                         c.hmax = c.hmax.max(ymax - self.ground_y);
@@ -747,7 +760,7 @@ impl Grid {
         match (&c.wall, c.tag == tag) {
             (Some(t), true) => t
                 .iter()
-                .map(|t| (t[3] >= 1.0).then(|| [0, 1, 2].map(|k| (t[k] / t[3]) as u8)))
+                .map(|t| (t[3] >= WALL_MIN).then(|| [0, 1, 2].map(|k| (t[k] / t[3]) as u8)))
                 .collect(),
             _ => Vec::new(),
         }
