@@ -1,0 +1,8 @@
+[package]
+name = "fsd-nn"
+description = "A small ONNX executor written for this app: loader, shape folding, CPU reference ops (WebGPU kernels live in the perception crate)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
