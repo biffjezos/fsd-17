@@ -18,3 +18,5 @@ web/pkg-perception/
 web/pkg-mt/
 web/pkg-sw/
 !docs/img/*.png
+crates/perception/target-mt/
+crates/perception/target-sw/
