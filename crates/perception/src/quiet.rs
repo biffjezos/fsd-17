@@ -158,6 +158,12 @@ fn ensure_player() -> bool {
     };
     frame.set_src(&src);
     let _ = frame.set_attribute("allow", "autoplay; encrypted-media");
+    // The page is cross-origin isolated (service worker: COOP + COEP credentialless, needed for the CPU threads). Such a page
+    // blocks a cross-origin iframe unless the embedded document sends its own COEP/CORP headers; a `credentialless` iframe is
+    // loaded without cookies and is allowed (Chrome 110+). Without it the player loaded only while the page was not isolated.
+    let _ = frame.set_attribute("credentialless", "");
+    // YouTube checks who embeds it; say it explicitly instead of relying on the browser default
+    let _ = frame.set_attribute("referrerpolicy", "strict-origin-when-cross-origin");
     let _ = frame.set_attribute("title", "YouTube player");
     // once the page inside has loaded, ask it to send its events (title, state) to this page
     let on_load = Closure::<dyn FnMut()>::new(|| {

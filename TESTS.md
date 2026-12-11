@@ -153,3 +153,6 @@ Limits decided before: N between 0.75 and 1.33 on a walk with a road or path in 
 
 ## T22 Video files: play once, at the phone's speed
 Pick a walking video (Input, Source, Video file), Render view, Live. Expected now: the clip waits on its first picture while the networks load, then plays slowly (the status line fps stays about 0.2 and the clip moves about half a second per picture), and stops by itself with "The video has ended." The "pictures in the memory" counter should end near twice the clip length in seconds (a 30 s clip: about 60 pictures; before: about 15 and repeats). Report the counter and how long the run took.
+
+## T15b Quiet player after the isolated-page fix
+Open the app (a visit after the first one, so it is isolated), Quiet view, Settings, Quiet: a playlist, Play. Expected: the title appears and music plays; after closing and reopening the app it plays again. If not, say what the status line says. Also try with the screen off and with the Quiet settings switch "Show the YouTube player" on.
