@@ -2145,6 +2145,7 @@ async fn live() -> Result<(), JsValue> {
                             rgb[k * 3 + c] = (planar[c * ds * ds + k] * 255.0) as u8;
                         }
                     }
+                    let full: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
                     render::integrate(
                         &depth,
                         depth_size(),
@@ -2156,6 +2157,8 @@ async fn live() -> Result<(), JsValue> {
                         motion::uses_gravity(),
                         (now() / 1000.0) as f32,
                         Some(&rgb),
+                        // the ground reads the camera picture itself (up to 640 px wide), not only the depth network's small copy
+                        Some((&full, w, h)),
                     );
                     // the ground trainer: a quarter of the time of a picture, never less than 80 ms
                     learn::tick(from_file, (ema_f * 0.25).clamp(80.0, 600.0));

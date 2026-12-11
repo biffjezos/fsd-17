@@ -91,7 +91,13 @@ fn run(dir: &Path, name: &str) -> Option<()> {
     // surface -> Cityscapes class: ground is road, walls are buildings, sky is sky
     let map = [birdseye_core::grid::SKY, ROAD, 2, 2, 2];
     let fsz = m.dw * m.dh;
-    let mut g = Grid::new(160, 0.25, 1.4);
+    // CELL=<m> sets the cell size (the window stays at most 400 cells)
+    let cell_m = env_f("CELL", 0.25) as f32;
+    let mut g = Grid::new(((40.0 / cell_m) as usize).min(400), cell_m, 1.4);
+    // COLOUR=1: the picture's grey values (gray.u8, full size) at the depth grid's size are the cell colours, to look at the ground texture
+    let gray: Option<Vec<u8>> = std::env::var("COLOUR")
+        .ok()
+        .and_then(|_| fs::read(dir.join("gray.u8")).ok());
     let p0 = poses[0].pos;
     g.ground_y = (p0[1] - 1.4) as f32; // the camera starts 1.4 m above the ground at world y 0; the memory has to find that out by itself from road points if it is told wrong: GROUND0=<y>
     if let Some(v) = std::env::var("GROUND0")
@@ -157,7 +163,35 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             prev_raw = pb;
             pb = pos_s;
         }
-        g.integrate(
+        let rgb: Option<Vec<u8>> = gray.as_ref().map(|gr| {
+            let fr = &gr[i * m.w * m.h..(i + 1) * m.w * m.h];
+            let (sx, sy) = (m.w / m.dw, m.h / m.dh);
+            let mut out = vec![0u8; m.dw * m.dh * 3];
+            for y in 0..m.dh {
+                for x in 0..m.dw {
+                    let mut sum = 0u32;
+                    for yy in 0..sy {
+                        for xx in 0..sx {
+                            sum += fr[(y * sy + yy) * m.w + x * sx + xx] as u32;
+                        }
+                    }
+                    let v = (sum / (sx * sy) as u32) as u8;
+                    out[(y * m.dw + x) * 3..(y * m.dw + x) * 3 + 3].fill(v);
+                }
+            }
+            out
+        });
+        // HIRES=1: the ground reads the full-size picture instead of the depth grid's copy
+        let full: Option<Vec<u8>> = (std::env::var("HIRES").is_ok())
+            .then_some(gray.as_ref())
+            .flatten()
+            .map(|gr| {
+                gr[i * m.w * m.h..(i + 1) * m.w * m.h]
+                    .iter()
+                    .flat_map(|&v| [v, v, v])
+                    .collect()
+            });
+        g.integrate_full(
             &d,
             &lab,
             (m.dw, m.dh),
@@ -166,7 +200,56 @@ fn run(dir: &Path, name: &str) -> Option<()> {
             &rb,
             &pb,
             t as f32,
+            rgb.as_deref(),
+            full.as_deref().map(|f| (f, m.w, m.h)),
         );
+    }
+    // ground texture isotropy: the true texture is noise, so neighbouring cells differ as much along the road as across it.
+    // Cells that have a near view (seen from at most 4 m) and cells that only have a far view (8 m and more) are measured apart.
+    if gray.is_some() {
+        let lastz = poses[m.n - 1].pos[2];
+        let cell = g.cell as f64;
+        // (colour, has a near view)
+        let grey = |x: f64, z: f64| -> Option<(f32, bool)> {
+            let s = g.sample(g.lattice_of(x as f32, z as f32))?;
+            if s.class != ROAD {
+                return None;
+            }
+            match (
+                s.near.filter(|_| s.near_w >= 2.0),
+                s.far.filter(|_| s.far_w >= 2.0),
+            ) {
+                (Some(c), _) => Some((c[0], true)),
+                (None, Some(c)) => Some((c[0], false)),
+                _ => None,
+            }
+        };
+        for (label, near) in [("near", true), ("far only", false)] {
+            let (mut sz, mut nz, mut sx, mut nx) = (0.0f64, 0u32, 0.0f64, 0u32);
+            let mut z = poses[0].pos[2] + 4.0;
+            while z < lastz + 12.0 {
+                let mut x = -3.0;
+                while x < 3.0 {
+                    let a = grey(x, z).filter(|c| c.1 == near);
+                    if let (Some(a), Some(b)) = (a, grey(x, z + cell).filter(|c| c.1 == near)) {
+                        sz += (a.0 - b.0).abs() as f64;
+                        nz += 1;
+                    }
+                    if let (Some(a), Some(b)) = (a, grey(x + cell, z).filter(|c| c.1 == near)) {
+                        sx += (a.0 - b.0).abs() as f64;
+                        nx += 1;
+                    }
+                    x += cell;
+                }
+                z += cell;
+            }
+            println!(
+                "ground texture {name} ({label} cells): mean step along the road {:.2} ({nz} pairs), across {:.2} ({nx} pairs), ratio {:.2}",
+                sz / nz.max(1) as f64,
+                sx / nx.max(1) as f64,
+                (sz / nz.max(1) as f64) / (sx / nx.max(1) as f64).max(1e-9)
+            );
+        }
     }
     // truth, around the last TRUE camera position, 12 m ahead
     let last = &poses[m.n - 1];

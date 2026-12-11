@@ -39,6 +39,42 @@ struct Cell {
 }
 
 /// Classes that are walls (building, wall, fence): their points also fill the vertical tiles of a cell.
+/// The picture's colour (`rgb`, `dw` x `dh`, bilinear) where the world point `w` projects to; `None` behind the camera. `pic` is the picture's
+/// width and height in any unit and the focal length in the same unit; `r`, `p` the camera-to-world rotation and position.
+fn resample_ground(
+    rgb: &[u8],
+    (dw, dh): (usize, usize),
+    (pw, ph, f): (f64, f64, f64),
+    r: &M3,
+    p: &V3,
+    w: [f32; 3],
+) -> Option<[u8; 3]> {
+    let d = [w[0] as f64 - p[0], w[1] as f64 - p[1], w[2] as f64 - p[2]];
+    // camera coordinates = r^T d
+    let c = [
+        r[0][0] * d[0] + r[1][0] * d[1] + r[2][0] * d[2],
+        r[0][1] * d[0] + r[1][1] * d[1] + r[2][1] * d[2],
+        r[0][2] * d[0] + r[1][2] * d[1] + r[2][2] * d[2],
+    ];
+    if c[2] <= 0.1 || rgb.len() < dw * dh * 3 {
+        return None;
+    }
+    let u = ((c[0] / c[2]) * f / pw + 0.5) * dw as f64 - 0.5;
+    let v = ((-c[1] / c[2]) * f / ph + 0.5) * dh as f64 - 0.5;
+    let (u, v) = (u.clamp(0.0, dw as f64 - 1.0), v.clamp(0.0, dh as f64 - 1.0));
+    let (u0, v0) = (u.floor() as usize, v.floor() as usize);
+    let (u1, v1) = ((u0 + 1).min(dw - 1), (v0 + 1).min(dh - 1));
+    let (fu, fv) = (u - u0 as f64, v - v0 as f64);
+    let at = |x: usize, y: usize, k: usize| rgb[(y * dw + x) * 3 + k] as f64;
+    let mut out = [0u8; 3];
+    for (k, o) in out.iter_mut().enumerate() {
+        let top = at(u0, v0, k) * (1.0 - fu) + at(u1, v0, k) * fu;
+        let bot = at(u0, v1, k) * (1.0 - fu) + at(u1, v1, k) * fu;
+        *o = (top * (1.0 - fv) + bot * fv).round() as u8;
+    }
+    Some(out)
+}
+
 /// Classes whose cells keep a column of vertical colour tiles: everything static that stands up (building, wall, fence, pole, light,
 /// sign, vegetation, car, truck, bus, train). Ground and the moving classes (people, riders, bicycles, motorcycles) have none.
 pub fn has_tiles(c: u8) -> bool {
@@ -498,6 +534,24 @@ impl Grid {
         &mut self,
         depth: &Depth,
         labels: &[u8],
+        lab_size: (usize, usize),
+        hfov_deg: f64,
+        pic: (f64, f64),
+        r: &M3,
+        p: &V3,
+        t: f32,
+        rgb: Option<&[u8]>,
+    ) {
+        self.integrate_full(depth, labels, lab_size, hfov_deg, pic, r, p, t, rgb, None);
+    }
+
+    /// Like `integrate_rgb`, with `hires` = the camera picture itself (RGB, width, height) for the colour of the ground: a cell reads the
+    /// picture where it projects to, and one picture row far away covers metres of road, so more rows mean more detail along it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrate_full(
+        &mut self,
+        depth: &Depth,
+        labels: &[u8],
         (lw, lh): (usize, usize),
         hfov_deg: f64,
         pic: (f64, f64),
@@ -505,6 +559,7 @@ impl Grid {
         p: &V3,
         t: f32,
         rgb: Option<&[u8]>,
+        hires: Option<(&[u8], usize, usize)>,
     ) {
         self.now = t;
         if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
@@ -611,6 +666,25 @@ impl Grid {
                 for j in j0..=j1 {
                     for i in i0..=i1 {
                         let tag = (i, j);
+                        // Ground: the colour of a cell is read from the picture at the place the cell projects to, not copied from the
+                        // pixel that happened to cast the footprint (a footprint is several cells long along the road: copying smeared the
+                        // texture into stripes along it). Everything else keeps the pixel's own colour.
+                        let col = match rgb {
+                            Some(c) if is_ground(q.3) => resample_ground(
+                                hires.map_or(c, |h| h.0),
+                                hires.map_or((depth.w, depth.h), |h| (h.1, h.2)),
+                                (pic.0, pic.1, f),
+                                r,
+                                p,
+                                [
+                                    (i as f32 + 0.5) * self.cell,
+                                    q.1,
+                                    (j as f32 + 0.5) * self.cell,
+                                ],
+                            )
+                            .unwrap_or(q.5),
+                            _ => q.5,
+                        };
                         let idx = self.index(tag);
                         let c = &mut self.cells[idx];
                         if c.tag != tag {
@@ -624,9 +698,9 @@ impl Grid {
                         c.w[q.3 as usize] += q.4;
                         c.sum += q.4;
                         if q.6 >= 0.0 {
-                            c.add_any(q.5);
+                            c.add_any(col);
                             if is_ground(q.3) {
-                                c.add_colour(q.5, q.6);
+                                c.add_colour(col, q.6);
                             }
                             if let Some((b0, b1)) = bands {
                                 c.add_wall(b0, b1, q.5);

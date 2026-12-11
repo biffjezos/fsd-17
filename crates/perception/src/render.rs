@@ -215,6 +215,7 @@ pub fn integrate(
     gravity: bool,
     t_s: f32,
     rgb: Option<&[u8]>,
+    hires: Option<(&[u8], usize, usize)>,
 ) {
     let (r, p) = pose;
     let cam_h = camera_height();
@@ -254,8 +255,18 @@ pub fn integrate(
         };
         d.z.iter_mut().for_each(|v| *v *= k);
         let ps = mem.advance(p, k, t_s);
-        mem.grid
-            .integrate_rgb(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
+        mem.grid.integrate_full(
+            &d,
+            &labels,
+            (lw, lh),
+            hfov_deg,
+            pic,
+            &r,
+            &ps,
+            t_s,
+            rgb,
+            hires,
+        );
         mem.movers
             .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
         // where the camera looks, in the ground plane (right positive)
@@ -827,14 +838,16 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
     // a vehicle is not higher than a lorry; everything else is capped at 10 m
     let top_of = |v: &CellView| {
-        (v.height as f64).min(if matches!(v.class, 13..=16) { 3.5 } else { 10.0 })
+        (v.height as f64).min(if matches!(v.class, 13..=16) {
+            3.5
+        } else {
+            10.0
+        })
     };
     // a face next to a standing cell that is at least as high is inside the wall: nobody sees it, so nobody draws it
     let key = |x: f64, z: f64| ((x / cell).floor() as i64, (z / cell).floor() as i64);
-    let standing: std::collections::HashMap<(i64, i64), f64> = tall
-        .iter()
-        .map(|t| (key(t.1, t.2), top_of(&t.3)))
-        .collect();
+    let standing: std::collections::HashMap<(i64, i64), f64> =
+        tall.iter().map(|t| (key(t.1, t.2), top_of(&t.3))).collect();
     // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
     let normals = [(0.0f64, -1.0f64), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
     let visible = |x: f64, z: f64, half: f64, top: f64, k: usize| {
