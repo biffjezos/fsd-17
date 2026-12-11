@@ -477,7 +477,7 @@
   // The only script: it loads the Rust/WASM module, which wires up everything above. The multi-threaded CPU build needs a
   // cross-origin isolated page (the Rust code gets there through sw.js and a reload) and is not the one with WebGPU.
   const dir = self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' ? 'pkg-mt' : 'pkg-perception';
-  (await import(`./${dir}/birdseye_perception.js`).catch(() => import('./pkg-perception/birdseye_perception.js'))).default();
+  (await import(`./${dir}/birdseye_perception.js`)).default();
 </script>
 </body>
 </html>

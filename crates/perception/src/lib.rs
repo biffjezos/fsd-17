@@ -1055,13 +1055,9 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
             if msg.contains("poisoned")
                 || msg.contains("DEVICE_HUNG")
                 || msg.contains("device is lost")
-                || msg.contains("WebGPU could not start")
             {
-                // a card that stopped answering stays unusable until the page (and often the browser's GPU process) restarts: the next
-                // start must not try it again by itself
-                settings::set("compute", "cpu");
-                sync_groups();
-                msg.push_str(" — The graphics card stopped answering and was reset. The setting is back on CPU; reload the page (close all browser windows if WebGPU still fails). Before trying WebGPU again choose Power: Saving or the Phone-size networks.");
+                // said as it is: no other backend is chosen behind the user's back
+                msg.push_str(" — The graphics card stopped answering and was reset by the system. Reload the page; if WebGPU still fails, close all browser windows.");
             }
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&msg));
             status(&msg, true);
