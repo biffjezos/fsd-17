@@ -27,7 +27,7 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
-await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-ground-size', s); localStorage.setItem('fsd-ground-arch', a); }, [size, process.env.ARCH || 'regression']);
+await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-train', '1'); localStorage.setItem('fsd-ground-size', s); localStorage.setItem('fsd-ground-arch', a); }, [size, process.env.ARCH || 'regression']);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
@@ -49,7 +49,9 @@ for (const video of videos.split(',')) {
   await page.setInputFiles('#pc-file', video);
   const before = await page.evaluate(() => document.getElementById('train-out').textContent);
   const t0 = Date.now();
-  await tap('#train-clip');
+  // training is on (stored setting): playing the clip in the Render view trains and, when the clip ends, writes the report
+  await tap('[data-group=view][data-value=render]');
+  await tap('#pc-live');
   console.log('== clip ' + path.basename(video));
   while ((Date.now() - t0) / 1000 < maxS) {
     await page.waitForTimeout(5000);

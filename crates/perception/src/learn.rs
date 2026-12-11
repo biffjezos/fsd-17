@@ -122,7 +122,6 @@ struct Learn {
     reuse_paint: bool,
     /// mean colour change (0..255) of the painted cells between the last two paintings, and how many cells it was measured on
     flicker: (f64, usize),
-    clip: bool,
     saved_steps: usize,
 }
 
@@ -338,7 +337,6 @@ impl Learn {
             paint_ms: 0.0,
             reuse_paint: true,
             flicker: (0.0, 0),
-            clip: false,
             saved_steps: steps,
         }
     }
@@ -700,7 +698,6 @@ fn with<R>(f: impl FnOnce(&mut Learn) -> R) -> R {
                 .is_none_or(|v| v == "1");
             if let Some(o) = old {
                 new.data = o.data;
-                new.clip = o.clip;
                 new.pictures = o.pictures;
                 new.cover = o.cover;
                 new.paint_at = 0.0;
@@ -816,21 +813,9 @@ pub(crate) fn paint(tag: (i32, i32)) -> Option<[u8; 3]> {
     L.with(|l| l.borrow().as_ref().and_then(|x| x.paint.get(&tag).copied()))
 }
 
-/// A video clip ended: the page was asked to train on it (button) -> a training phase on everything collected, then the report.
+/// A video clip ended: with training on (and not paused) the page trains a last phase on everything collected and writes the report.
 pub(crate) fn clip_requested() -> bool {
-    L.with(|l| l.borrow().as_ref().is_some_and(|x| x.clip))
-}
-
-pub(crate) fn request_clip(on: bool) {
-    if on {
-        with(|l| l.clip = true);
-    } else {
-        L.with(|l| {
-            if let Some(x) = l.borrow_mut().as_mut() {
-                x.clip = false;
-            }
-        });
-    }
+    enabled() && !PAUSED.with(|p| p.get())
 }
 
 /// Trains up to `steps` steps (or `max_ms`), giving the page back to the browser every 150 ms; the status line shows the progress.
@@ -927,7 +912,6 @@ fn random_score() -> f64 {
 
 /// The end of a clip: train on everything collected, score on the held-out patches, write the report, save the model.
 pub(crate) async fn finish_clip() {
-    request_clip(false);
     if with(|l| l.data.n_train()) == 0 {
         out("Ground trainer: no patch with both a far and a near view was collected (the clip is too short or has no road ahead).");
         status("", false);
@@ -1275,32 +1259,6 @@ pub(crate) fn init() {
         el::<HtmlInputElement>("sw-freeze").set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
     }
-    click("train-clip", || {
-        if !crate::dev_enabled() {
-            return;
-        }
-        let picked = crate::video_picked();
-        if !picked {
-            let m = "Pick a video first: menu, Input, Source, Video file.";
-            status(m, true);
-            out(m);
-            return;
-        }
-        if crate::LIVE.with(Cell::get) {
-            status("Stop the camera or the video first", true);
-            return;
-        }
-        el::<HtmlInputElement>("sw-train").set_checked(true);
-        if let Some(st) = storage() {
-            let _ = st.set_item("fsd-train", "1");
-        }
-        // the button asks for training: it ends a pause
-        PAUSED.with(|p| p.set(false));
-        update_label();
-        request_clip(true);
-        crate::choose("view", "render");
-        crate::spawn(crate::live());
-    });
     click("train-more", || {
         crate::spawn(async {
             if with(|l| l.data.n_train()) == 0 {

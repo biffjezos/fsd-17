@@ -1551,14 +1551,6 @@ async fn start_video() -> Result<JsValue, JsValue> {
     Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into())
 }
 
-/// True when a video file is chosen in the file picker.
-fn video_picked() -> bool {
-    el::<HtmlInputElement>("pc-file")
-        .files()
-        .and_then(|f| f.get(0))
-        .is_some_and(|f| f.type_().starts_with("video"))
-}
-
 fn stop_source(token: &JsValue, from_file: bool) {
     if from_file {
         let v: web_sys::HtmlVideoElement = el("pc-video");
@@ -1849,7 +1841,6 @@ async fn live() -> Result<(), JsValue> {
     if result.is_ok() && finished && learn::clip_requested() {
         learn::finish_clip().await;
     }
-    learn::request_clip(false);
     if result.is_ok() {
         status("", false);
         out(&format!(
