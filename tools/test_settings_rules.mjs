@@ -66,11 +66,11 @@ const stored = (page, k) => page.evaluate((k) => localStorage.getItem(k), k);
   const title = await page.evaluate(() => document.querySelector('[data-group=trainarch]').title);
   check(d.length === 3 && d.every(Boolean) && /Learned first/.test(title), '1a. Learned by is disabled while the ground colours are Classes, with a reason in the title: "' + title + '"');
   d = await dis(page, '[data-group=gview]');
-  check(d.length === 3 && d.every((x) => !x), '1b. Classes, Camera colours and Learned are enabled for the street and sidewalk');
+  check(d.length === 4 && d.every((x) => !x), '1b. Classes, Camera colours, Learned and Hidden are enabled for the street and sidewalk');
 
   await tap(page, '[data-group=colseg][data-value=houses]');
   d = await page.evaluate(() => [...document.querySelectorAll('[data-group=gview]')].map((b) => [b.dataset.value, b.disabled]));
-  check(JSON.stringify(d) === JSON.stringify([['classes', false], ['camera', false], ['learned', true]]), '2a. Houses: only Learned is disabled ' + JSON.stringify(d));
+  check(JSON.stringify(d) === JSON.stringify([['classes', false], ['camera', false], ['learned', true], ['hidden', false]]), '2a. Houses: only Learned is disabled ' + JSON.stringify(d));
   await page.evaluate(() => document.querySelector('[data-group=gview][data-value=learned]').removeAttribute('disabled'));
   await tap(page, '[data-group=gview][data-value=learned]');
   await page.waitForTimeout(200);

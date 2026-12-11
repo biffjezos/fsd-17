@@ -51,7 +51,7 @@ const fn text(key: &'static str, default: &'static str) -> Def {
 
 /// The screens, in the order of the selector.
 pub const VIEWS: &[&str] = &["camera", "seg", "depth", "map", "render", "quiet"];
-const COLOURS: &[&str] = &["classes", "camera", "learned"];
+const COLOURS: &[&str] = &["classes", "camera", "learned", "hidden"];
 const SEGMENT_NAMES: &[&str] = &["ground", "houses", "signs", "green", "vehicles", "people"];
 
 /// Every setting. The page's `data-group="<key>"` buttons and `data-setting="<key>"` switches are bound to these keys.

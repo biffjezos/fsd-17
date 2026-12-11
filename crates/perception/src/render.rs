@@ -691,6 +691,8 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                                 })
                             })
                             .collect();
+                        // a segment set to Hidden is not drawn (the memory keeps collecting it)
+                        cells.retain(|c| modes[segment_of(c.2.class)] != Colours::Hidden);
                         smooth_walls(&mut cells, &mem.grid);
                         cells.shrink_to_fit();
                         // vertical tiles of walls: only where the houses segment shows the camera's colours
@@ -714,7 +716,12 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                             .map(|(((x, z, v), c), t)| (x, z, v, c, t))
                             .collect::<Vec<_>>()
                     },
-                    mem.movers.alive(mem.grid.now),
+                    {
+                        let modes = colour_modes();
+                        let mut m = mem.movers.alive(mem.grid.now);
+                        m.retain(|m| modes[segment_of(m.class)] != Colours::Hidden);
+                        m
+                    },
                 )
             })
         })

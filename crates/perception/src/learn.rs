@@ -379,6 +379,8 @@ pub(crate) enum Colours {
     Classes,
     Camera,
     Learned,
+    /// not drawn at all (the memory still collects it)
+    Hidden,
 }
 
 /// The colour mode of every segment, read once per drawing.
@@ -387,6 +389,7 @@ pub(crate) fn colour_modes() -> [Colours; 6] {
         |seg| match settings::get(&format!("colour-{seg}")).as_str() {
             "camera" => Colours::Camera,
             "learned" => Colours::Learned,
+            "hidden" => Colours::Hidden,
             _ => Colours::Classes,
         },
     )
