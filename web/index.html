@@ -81,6 +81,10 @@
   /* the camera switch: the label under the speed */
   #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
   #pc-live:active { transform: scale(.96); }
+  #pc-train { pointer-events: auto; margin-top: .35rem; display: flex; width: fit-content; align-items: center; gap: .45rem; padding: .25rem .7rem; border-radius: 99px; font-size: .72rem; letter-spacing: .03em; text-shadow: none; color: #aab6ca; }
+  #pc-train:active { transform: scale(.96); }
+  #pc-train .dot { width: .5rem; height: .5rem; border-radius: 50%; background: #6b7690; display: inline-block; }
+  #pc-train.on .dot { background: #4dff9a; animation: blink 1.2s ease-in-out infinite; }
   #pc-live, #pc-live #spd-sub { color: #aab6ca; }
   #pc-live.on .dot { background: #ff4d4d; animation: blink 1.2s ease-in-out infinite; }
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
@@ -189,6 +193,7 @@
   <div class="num" id="spd-num">–</div>
   <div class="unit" id="spd-unit">KM/H</div>
   <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
+  <button id="pc-train" class="glass d-none" aria-label="Turn training on or off"><span class="dot"></span><span id="pc-train-t">Training off</span></button>
 </div>
 
 <button id="menu-btn" class="round glass" aria-label="Menu"><i class="bi bi-list"></i></button>

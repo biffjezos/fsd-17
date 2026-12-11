@@ -133,6 +133,47 @@ thread_local! {
     static ARCH: Cell<usize> = const { Cell::new(0) };
     /// "Score only": collect patches and score the loaded model on them, never train and never overwrite the saved model
     static FROZEN: Cell<bool> = const { Cell::new(false) };
+    /// Training paused with the label under the camera switch (the picture feed and the collecting of patches go on)
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the net takes training steps now: development mode and "Enable training" on, not paused, and for a camera also "Train on the
+/// live camera". Patches are collected whenever training is enabled, paused or not.
+fn training_now(from_file: bool) -> bool {
+    enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
+}
+
+/// The small label under the camera / video switch: hidden unless "Enable training" is on (in development mode), else "Training on" or
+/// "Training off"; a tap turns training on or off without touching the picture feed.
+pub(crate) fn update_label() {
+    let shown = enabled();
+    set_class("pc-train", "d-none", !shown);
+    if !shown {
+        return;
+    }
+    let on = training_now(crate::source_is_file());
+    set_class("pc-train", "on", on);
+    el::<web_sys::HtmlElement>("pc-train-t").set_text_content(Some(if on {
+        "Training on"
+    } else {
+        "Training off"
+    }));
+}
+
+fn toggle_training() {
+    let from_file = crate::source_is_file();
+    if training_now(from_file) {
+        PAUSED.with(|p| p.set(true));
+    } else {
+        PAUSED.with(|p| p.set(false));
+        // a camera trains only with "Train on the live camera": the tap turns that on too
+        if !from_file && !on_camera() {
+            let c = el::<HtmlInputElement>("sw-train-cam");
+            c.set_checked(true);
+            let _ = c.dispatch_event(&web_sys::Event::new("change").unwrap());
+        }
+    }
+    update_label();
 }
 
 fn frozen() -> bool {
@@ -725,9 +766,11 @@ pub(crate) fn on_run_start() {
 
 /// After a picture went into the memory: cut new patches out of it and train for about `budget_ms`.
 pub(crate) fn tick(from_file: bool, budget_ms: f64) {
+    // patches are collected whenever training is enabled for this source; steps only when it is not paused
     if !enabled() || !(from_file || on_camera()) {
         return;
     }
+    let train = !PAUSED.with(|p| p.get());
     let Some((grid_ok, steps)) = crate::render::with_grid(|grid, pos| {
         with(|l| {
             l.pictures += 1;
@@ -736,7 +779,11 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
             let t0 = now();
             let mut done = 0;
             // at least one step, then as many as fit in the budget
-            while !frozen() && l.data.n_train() > 0 && (done == 0 || now() - t0 < budget_ms) {
+            while train
+                && !frozen()
+                && l.data.n_train() > 0
+                && (done == 0 || now() - t0 < budget_ms)
+            {
                 if l.step(false).is_none() {
                     break;
                 }
@@ -1200,6 +1247,7 @@ pub(crate) fn init() {
                     crate::sync_groups();
                 }
             }
+            update_label();
         });
         el::<HtmlInputElement>(id).set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
@@ -1246,6 +1294,9 @@ pub(crate) fn init() {
         if let Some(st) = storage() {
             let _ = st.set_item("fsd-train", "1");
         }
+        // the button asks for training: it ends a pause
+        PAUSED.with(|p| p.set(false));
+        update_label();
         request_clip(true);
         crate::choose("view", "render");
         crate::spawn(crate::live());
@@ -1266,6 +1317,8 @@ pub(crate) fn init() {
         });
     });
     click("train-control", || crate::spawn(control_run()));
+    click("pc-train", toggle_training);
+    update_label();
     click("patches-save", save_patches);
     click("patches-load", || {
         el::<HtmlInputElement>("patches-file").click();

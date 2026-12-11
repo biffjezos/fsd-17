@@ -356,7 +356,10 @@ fn choose(group: &str, value: &str) {
             });
             return;
         }
-        "source" => SOURCE.with(|x| x.set(u8::from(value == "file"))),
+        "source" => {
+            SOURCE.with(|x| x.set(u8::from(value == "file")));
+            learn::update_label();
+        }
         "units" => MPH.with(|m| m.set(value == "mph")),
         "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
         "trainsize" => learn::set_size(value),
@@ -789,6 +792,7 @@ fn apply_dev() {
     let on = dev_enabled();
     set_class("dev-body", "d-none", !on);
     el::<HtmlInputElement>("sw-dev").set_checked(on);
+    learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
