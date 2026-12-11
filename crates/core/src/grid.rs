@@ -58,8 +58,8 @@ impl Cell {
         }
     }
     fn add_any(&mut self, rgb: [u8; 3]) {
-        for k in 0..3 {
-            self.any[k] += rgb[k] as f32;
+        for (a, &v) in self.any.iter_mut().zip(rgb.iter()) {
+            *a += v as f32;
         }
         self.any_w += 1.0;
         if self.any_w > COLOUR_CAP {
