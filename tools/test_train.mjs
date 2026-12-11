@@ -30,6 +30,8 @@ const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-train', '1'); localStorage.setItem('fsd-trainsize', s); localStorage.setItem('fsd-trainarch', a); }, [size, process.env.ARCH || 'regression']);
+// LS='key=value,key=value': stored settings (without the fsd- prefix) set before the page starts
+if (process.env.LS) await page.addInitScript((kv) => { for (const p of kv.split(',')) { const [k, v] = p.split('='); localStorage.setItem('fsd-' + k, v); } }, process.env.LS);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });

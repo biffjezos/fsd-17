@@ -40,7 +40,7 @@ const ls = (page, k) => page.evaluate((k) => localStorage.getItem(k), k);
 
 // Settings a page cannot change while the camera is live, or that reload the page, are still plain choices here (the page is idle).
 const CHOICES = {
-  scene: 'indoor', depthsize: '0', segsize: '0', livenets: 'both', motion: 'on', mapsize: '1', camheight: '1.6', units: 'mph',
+  scene: 'indoor', depthsize: '0', segsize: '0', livenets: 'both', motion: 'on', mapsize: '1', tile: '12', camheight: '1.6', units: 'mph',
   colseg: 'houses', 'colour-houses': 'camera', 'colour-green': 'camera', 'colour-vehicles': 'camera', 'colour-people': 'camera', 'colour-signs': 'camera', 'colour-ground': 'learned', // Learned only exists for the street and sidewalk, and "Learned by" needs it
   trainsize: 'medium', trainarch: 'diffusion', power: 'saving',
   setview: 'map', source: 'file',
@@ -129,7 +129,7 @@ const groupOf = (k) => (k.startsWith('colour-') ? 'gview' : k);
   check('5 invalid stored value falls back to the default', th === 'all', th);
   // 6 no stray keys
   const keys = await page.evaluate(() => Object.keys(localStorage));
-  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|livenets|motion|mapsize|camheight|fov-long|units|speed|ui-[a-z]+|colseg|colour-[a-z]+|reuse|quiet-list|quiet-show|dev|train|train-cam|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
+  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|livenets|motion|mapsize|tile|camheight|fov-long|units|speed|ui-[a-z]+|colseg|colour-[a-z]+|reuse|quiet-list|quiet-show|dev|train|train-cam|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
   const stray = keys.filter((k) => !known(k) && !/^fsd-(ground-view|ground-size|ground-arch|view-[a-z]+|map|cam-height|depth-tier|seg-tier|ui-sw-.+|playlist|ground-reuse|yt-show)$/.test(k));
   check('6 no storage key outside the settings table', stray.length === 0, stray.join(','));
   await ctx.close();

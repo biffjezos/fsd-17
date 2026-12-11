@@ -12,14 +12,23 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-/// Memory: cells of 0.25 m; 160 x 160 (a 40 m window around the rider, the default) or 400 x 400 (100 m, "Large"). The large window also
+/// Memory: cells (and wall tiles) of 25 cm by default, 12 or 6 cm with the setting `tile`; a 40 m window around the rider (the default) or
+/// 100 m ("Large"), at most 400 x 400 cells, so the finer the tiles the smaller the window (6 cm: 24 m). The large window also
 /// keeps what was seen three times as long (half-life 60 s instead of 20 s), so the street just passed is still there behind the rider.
-const CELL_M: f32 = 0.25;
+fn cell_m() -> f32 {
+    match crate::settings::get("tile").as_str() {
+        "12" => 0.12,
+        "6" => 0.06,
+        _ => 0.25,
+    }
+}
 
 fn new_grid() -> Grid {
     // the setting `mapsize`: 0 = 40 m window, 1 = 100 m window (changing it starts the memory again)
     let large = crate::settings::is("mapsize", "1");
-    let mut g = Grid::new(if large { 400 } else { 160 }, CELL_M, 1.4);
+    let cell = cell_m();
+    let n = (((if large { 100.0 } else { 40.0 }) / cell).round() as usize).min(400);
+    let mut g = Grid::new(n, cell, 1.4);
     g.half_life = if large { 60.0 } else { 20.0 };
     g
 }
@@ -497,7 +506,9 @@ pub fn redraw() {
 
 /// Flat cells grouped by colour: one canvas path per colour.
 /// A standing cell to draw after the ground: distance, position, the cell, its half size, its own colour.
-type Standing = (f64, f64, f64, CellView, f64, Option<[u8; 3]>);
+/// The last part: what a wall looked like at each height (camera colours of the houses segment only; empty otherwise).
+type Tiles = Vec<Option<[u8; 3]>>;
+type Standing = (f64, f64, f64, CellView, f64, Option<[u8; 3]>, Tiles);
 
 type Flat = std::collections::HashMap<[u8; 3], Vec<[(f64, f64, f64); 4]>>;
 
@@ -552,6 +563,32 @@ impl Cam {
     }
 }
 
+/// Raw heights are the highest point seen in each 25 cm column, which makes a house a row of spikes. A wall cell takes the median height of the
+/// wall cells within about 75 cm (at most 4 cells), so a roof line is flat where the cells beside each other agree and a lone spike is gone.
+fn smooth_walls(cells: &mut [(f32, f32, CellView)], grid: &Grid) {
+    let is_wall = |c: u8| matches!(c, 2..=4);
+    let heights: std::collections::HashMap<(i32, i32), f32> = cells
+        .iter()
+        .filter(|c| is_wall(c.2.class))
+        .map(|&(x, z, v)| (grid.lattice_of(x, z), v.height))
+        .collect();
+    let r = ((0.75 / grid.cell).round() as i32).clamp(1, 4);
+    let mut near: Vec<f32> = Vec::new();
+    for c in cells.iter_mut().filter(|c| is_wall(c.2.class)) {
+        let (ci, cj) = grid.lattice_of(c.0, c.1);
+        near.clear();
+        for j in cj - r..=cj + r {
+            for i in ci - r..=ci + r {
+                if let Some(&h) = heights.get(&(i, j)) {
+                    near.push(h);
+                }
+            }
+        }
+        near.sort_by(f32::total_cmp);
+        c.2.height = near[near.len() / 2];
+    }
+}
+
 /// Colour of a cell: its class, lighter when it stands up, darker when old or thinly observed; `mul` darkens side faces.
 fn shade(v: &CellView, mul: f32) -> [u8; 3] {
     let base = class_color(v.class);
@@ -586,9 +623,16 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let t0 = crate::now();
     let snap = MEM.with(|m| {
         m.borrow().as_ref().and_then(|mem| {
+            let cell_size = mem.grid.cell;
             let radius = VIEW.with(|v| {
                 (v.borrow().dist * 2.4).clamp(12.0, if mem.grid.n > 200 { 50.0 } else { 30.0 })
             });
+            // fine tiles are many: a drawing holds at most about 60,000 cells, so the view reaches only as far as that allows
+            let radius = if cell_size < 0.2 {
+                radius.min((60_000.0 * (cell_size as f64).powi(2) / std::f64::consts::PI).sqrt())
+            } else {
+                radius
+            };
             (mem.integrations > 0).then(|| {
                 (
                     mem.pos,
@@ -647,11 +691,27 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                                 })
                             })
                             .collect();
+                        smooth_walls(&mut cells, &mem.grid);
                         cells.shrink_to_fit();
+                        // vertical tiles of walls: only where the houses segment shows the camera's colours
+                        let tiles: Vec<Tiles> = cells
+                            .iter()
+                            .map(|&(x, z, v)| {
+                                if modes[segment_of(v.class)] == Colours::Camera
+                                    && matches!(v.class, 2..=4)
+                                    && v.height >= 0.6
+                                {
+                                    mem.grid.wall_tiles_of(mem.grid.lattice_of(x, z))
+                                } else {
+                                    Vec::new()
+                                }
+                            })
+                            .collect();
                         cells
                             .into_iter()
                             .zip(cols)
-                            .map(|((x, z, v), c)| (x, z, v, c))
+                            .zip(tiles)
+                            .map(|(((x, z, v), c), t)| (x, z, v, c, t))
                             .collect::<Vec<_>>()
                     },
                     mem.movers.alive(mem.grid.now),
@@ -674,7 +734,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     // flat cells, batched by colour
     let mut flat: Flat = std::collections::HashMap::new();
     let mut tall: Vec<Standing> = Vec::new();
-    for &(x, z, v, own) in &cells {
+    for (x, z, v, own, tiles) in cells {
         let (x, z) = (x as f64, z as f64);
         let ground = matches!(v.class, 0 | 1 | 9);
         if ground || v.height < 0.6 {
@@ -697,7 +757,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             }
         } else {
             let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
-            tall.push((d, x, z, v, half, own));
+            tall.push((d, x, z, v, half, own, tiles));
         }
     }
     // people and bicycles: small bright boxes at their last position, as high as the thing
@@ -715,7 +775,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             height,
         };
         let own = (camera_colours && m.colour != [0, 0, 0]).then_some(m.colour);
-        tall.push((d, x, z, v, 0.3, own));
+        tall.push((d, x, z, v, 0.3, own, Vec::new()));
     }
     let n_flat: usize = flat.values().map(Vec::len).sum();
     for (col, quads) in &flat {
@@ -749,7 +809,9 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // standing cells as boxes, far to near
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, x, z, v, half, own) in &tall {
+    let mut tile_quads = 0usize;
+    for (_, x, z, v, half, own, tiles) in &tall {
+        let (x, z, v, half, own) = (*x, *z, *v, *half, *own);
         // a vehicle is not higher than a lorry; everything else is capped at 10 m
         let top = (v.height as f64).min(if matches!(v.class, 13..=16) {
             3.5
@@ -765,21 +827,57 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
         let normals = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
         for k in 0..4 {
-            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let (a, b_pt) = (corners[k], corners[(k + 1) % 4]);
             let n = normals[k];
             // the side is seen when the camera is on its outer side
             if (cam.c[0] - x) * n.0 + (cam.c[2] - z) * n.1 <= half {
                 continue;
             }
+            // sides facing the view direction are darker than those facing sideways
+            let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
+            if let (false, Some(own)) = (tiles.is_empty(), own) {
+                // a wall: one patch per tile from the ground up (runs of nearly the same colour are drawn as one patch);
+                // above the tiles that were seen, the cell's mean colour. At most 40,000 patches a drawing.
+                let tile_h = cell as f32;
+                let nb = ((top / tile_h as f64).ceil() as usize).max(1);
+                let mut b = 0usize;
+                while b < nb {
+                    let c = tiles.get(b).copied().flatten().unwrap_or(own);
+                    let q8 = |c: [u8; 3]| c.map(|v| v / 16);
+                    let mut e = b + 1;
+                    while e < nb && q8(tiles.get(e).copied().flatten().unwrap_or(own)) == q8(c) {
+                        e += 1;
+                    }
+                    let (y0, y1) = (
+                        b as f64 * tile_h as f64,
+                        (e as f64 * tile_h as f64).min(top),
+                    );
+                    let q = [
+                        cam.project(a.0, y0, a.1),
+                        cam.project(b_pt.0, y0, b_pt.1),
+                        cam.project(b_pt.0, y1, b_pt.1),
+                        cam.project(a.0, y1, a.1),
+                    ];
+                    if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
+                        if tile_quads < 40_000 {
+                            tile_quads += 1;
+                            ctx.set_fill_style_str(&rgb(scale(c, lit / 1.1)));
+                            ctx.begin_path();
+                            quad(ctx, &[p0, p1, p2, p3]);
+                            ctx.fill();
+                        }
+                    }
+                    b = e;
+                }
+                continue;
+            }
             let q = [
                 cam.project(a.0, 0.0, a.1),
-                cam.project(b.0, 0.0, b.1),
-                cam.project(b.0, top, b.1),
+                cam.project(b_pt.0, 0.0, b_pt.1),
+                cam.project(b_pt.0, top, b_pt.1),
                 cam.project(a.0, top, a.1),
             ];
             if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
-                // sides facing the view direction are darker than those facing sideways
-                let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
                 ctx.set_fill_style_str(&rgb(match own {
                     Some(c) => scale(c, lit / 1.1),
                     None => shade(&v, lit),

@@ -71,6 +71,7 @@ pub static DEFS: &[Def] = &[
     choice("motion", "off", &["off", "on"]),
     // the map and the memory
     choice("mapsize", "0", &["0", "1"]),
+    choice("tile", "25", &["25", "12", "6"]),
     choice("camheight", "1.4", &["0", "1.2", "1.4", "1.6"]),
     text("fov-long", ""),
     // what is on the screen: the view, the view whose settings are open, camera or video file

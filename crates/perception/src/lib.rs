@@ -527,6 +527,21 @@ fn apply(key: &str) -> bool {
                 false,
             );
         }
+        "tile" => {
+            render::reset();
+            status(
+                &format!(
+                    "Patch size {} cm: the map starts again{}",
+                    settings::get("tile"),
+                    match settings::get("tile").as_str() {
+                        "12" => " (window 40 m, drawn up to about 16 m around you)",
+                        "6" => " (window 24 m, drawn up to about 8 m around you)",
+                        _ => "",
+                    }
+                ),
+                false,
+            );
+        }
         "camheight" => status(
             if settings::is("camheight", "0") {
                 "Scale correction off: the map keeps the depth network's own scale"

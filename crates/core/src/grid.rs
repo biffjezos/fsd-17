@@ -33,7 +33,20 @@ struct Cell {
     /// summed picture colour of EVERY class seen at any distance (what a standing thing, a car or a tree looked like in the camera)
     any: [f32; 3],
     any_w: f32,
+    /// what a wall looked like at each height: summed colour and weight of one tile per `Grid::cell` metres from the ground up (only
+    /// building, wall and fence points write here; allocated when the first one arrives)
+    wall: Option<Vec<[f32; 4]>>,
 }
+
+/// Classes that are walls (building, wall, fence): their points also fill the vertical tiles of a cell.
+fn is_wall(c: u8) -> bool {
+    matches!(c, 2..=4)
+}
+
+/// The tiles of one wall column are capped to this height (metres).
+const WALL_MAX_M: f32 = 12.0;
+/// The weight a wall tile's colour sums are capped to.
+const WALL_CAP: f32 = 12.0;
 
 /// Ground seen from at least this far counts as the far view, from at most `NEAR_MAX` as the near view (metres on the ground from the camera).
 pub const FAR_MIN: f32 = 8.0;
@@ -55,6 +68,24 @@ impl Cell {
             near_w: 0.0,
             any: [0.0; 3],
             any_w: 0.0,
+            wall: None,
+        }
+    }
+    /// Adds one picture colour to the wall tiles `b0..=b1` (counted from the ground up).
+    fn add_wall(&mut self, b0: usize, b1: usize, rgb: [u8; 3]) {
+        let tiles = self.wall.get_or_insert_with(Default::default);
+        if tiles.len() <= b1 {
+            tiles.resize(b1 + 1, [0.0; 4]);
+        }
+        for t in &mut tiles[b0..=b1] {
+            for k in 0..3 {
+                t[k] += rgb[k] as f32;
+            }
+            t[3] += 1.0;
+            if t[3] > WALL_CAP {
+                let k = WALL_CAP / t[3];
+                t.iter_mut().for_each(|v| *v *= k);
+            }
         }
     }
     fn add_any(&mut self, rgb: [u8; 3]) {
@@ -410,6 +441,8 @@ pub struct Grid {
     pub max_range: f32,
     /// pixel step through the depth map
     pub stride: usize,
+    /// keep what walls looked like at each height (vertical tiles of `cell` metres)
+    pub wall_tiles: bool,
 }
 
 impl Grid {
@@ -425,6 +458,7 @@ impl Grid {
             vote_half_life: 10.0,
             max_range: 25.0,
             stride: 2,
+            wall_tiles: true,
         }
     }
 
@@ -540,6 +574,7 @@ impl Grid {
                 let mut lo = (q.0, q.2);
                 let mut hi = lo;
                 let mut ymax = q.1;
+                let mut ymin = q.1;
                 if vi + 1 < rows && ui + 1 < cols {
                     let nb = [
                         pts[vi * cols + ui + 1],
@@ -555,12 +590,22 @@ impl Grid {
                             lo = (lo.0.min(n.0), lo.1.min(n.2));
                             hi = (hi.0.max(n.0), hi.1.max(n.2));
                             ymax = ymax.max(n.1);
+                            ymin = ymin.min(n.1);
                         }
                     }
                 }
                 let (i0, j0) = self.lattice(lo.0, lo.1);
                 let (i1, j1) = self.lattice(hi.0, hi.1);
-                let (i1, j1) = (i1.min(i0 + 8), j1.min(j0 + 8));
+                // a footprint is at most 2 m wide, whatever the cell size
+                let cap = ((2.0 / self.cell).round() as i32).max(2);
+                let (i1, j1) = (i1.min(i0 + cap), j1.min(j0 + cap));
+                let max_band = (WALL_MAX_M / self.cell) as usize;
+                let bands = (is_wall(q.3) && self.wall_tiles && q.6 >= 0.0).then(|| {
+                    let b = |y: f32| {
+                        (((y - self.ground_y) / self.cell).floor().max(0.0) as usize).min(max_band)
+                    };
+                    (b(ymin), b(ymax))
+                });
                 for j in j0..=j1 {
                     for i in i0..=i1 {
                         let tag = (i, j);
@@ -580,6 +625,9 @@ impl Grid {
                             c.add_any(q.5);
                             if is_ground(q.3) {
                                 c.add_colour(q.5, q.6);
+                            }
+                            if let Some((b0, b1)) = bands {
+                                c.add_wall(b0, b1, q.5);
                             }
                         }
                         c.hmax = c.hmax.max(ymax - self.ground_y);
@@ -614,6 +662,19 @@ impl Grid {
             any: mean(c.any, c.any_w),
             any_w: c.any_w,
         })
+    }
+
+    /// What a wall looked like at each height in the cell at a lattice position: one colour per tile of `cell` metres from the ground up,
+    /// `None` for a tile no wall point has landed in. Empty when the cell has no wall tiles.
+    pub fn wall_tiles_of(&self, tag: (i32, i32)) -> Vec<Option<[u8; 3]>> {
+        let c = &self.cells[self.index(tag)];
+        match (&c.wall, c.tag == tag) {
+            (Some(t), true) => t
+                .iter()
+                .map(|t| (t[3] >= 1.0).then(|| [0, 1, 2].map(|k| (t[k] / t[3]) as u8)))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The memory at a world position, `None` when nothing was ever seen there (or too long ago to matter).
@@ -1157,5 +1218,62 @@ mod tests {
             None,
         );
         assert!(m2.list.is_empty());
+    }
+
+    /// A flat wall 6 m ahead, striped in height (15 cm red, 15 cm blue): the colour of a point depends only on its world height.
+    fn striped_wall(cell: f32) -> Vec<Option<[u8; 3]>> {
+        let (w, h, hfov) = (320usize, 180usize, 70.0f64);
+        let f = (w as f64 / 2.0) / (hfov / 2.0).to_radians().tan();
+        let z0 = 6.0f64;
+        let (mut z, mut rgb) = (vec![0.0f32; w * h], vec![0u8; w * h * 3]);
+        for v in 0..h {
+            let y = -((v as f64 + 0.5) - h as f64 / 2.0) / f * z0;
+            let red = ((y + 1.5) / 0.15).floor() as i64 % 2 == 0;
+            for u in 0..w {
+                z[v * w + u] = z0 as f32;
+                let o = (v * w + u) * 3;
+                rgb[o..o + 3].copy_from_slice(if red { &[255, 0, 0] } else { &[0, 0, 255] });
+            }
+        }
+        let lab = vec![2u8; w * h]; // building
+        let mut g = Grid::new(256, cell, 1.5);
+        g.integrate_rgb(
+            &Depth { w, h, z },
+            &lab,
+            (w, h),
+            hfov,
+            (w as f64, h as f64),
+            &I,
+            &[0.0, 0.0, 0.0],
+            1.0,
+            Some(&rgb),
+        );
+        g.wall_tiles_of(g.lattice_of(0.0, z0 as f32))
+    }
+
+    /// Mean absolute red difference between neighbouring tiles that were seen (how much detail the tiles keep).
+    fn contrast(t: &[Option<[u8; 3]>]) -> f32 {
+        let d: Vec<f32> = t
+            .windows(2)
+            .filter_map(|w| Some((w[0]?[0] as f32 - w[1]?[0] as f32).abs()))
+            .collect();
+        d.iter().sum::<f32>() / d.len().max(1) as f32
+    }
+
+    #[test]
+    fn wall_tiles_keep_the_colour_at_each_height_and_finer_tiles_keep_more_detail() {
+        let coarse = striped_wall(0.25);
+        let fine = striped_wall(0.06);
+        assert!(coarse.iter().flatten().count() >= 8, "coarse tiles filled");
+        assert!(fine.iter().flatten().count() >= 40, "fine tiles filled");
+        // limit set before: the 6 cm tiles keep at least twice the contrast of the 25 cm tiles (the stripes are 15 cm)
+        let (cc, cf) = (contrast(&coarse), contrast(&fine));
+        println!("wall tile contrast: fine {cf:.1}, coarse {cc:.1}");
+        assert!(
+            cf >= 2.0 * cc && cf > 80.0,
+            "contrast fine {cf} coarse {cc}"
+        );
+        // a ground cell has no wall tiles, and a cell nobody saw neither
+        assert!(Grid::new(16, 0.25, 1.5).wall_tiles_of((0, 0)).is_empty());
     }
 }

@@ -30,6 +30,8 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
+// LS='key=value,key=value': stored settings (without the fsd- prefix) set before the page starts
+if (process.env.LS) await page.addInitScript((kv) => { for (const p of kv.split(',')) { const [k, v] = p.split('='); localStorage.setItem('fsd-' + k, v); } }, process.env.LS);
 if (process.env.SCENE) await page.addInitScript((v) => localStorage.setItem('fsd-scene', v), process.env.SCENE);
 if (process.env.DEV) await page.addInitScript(() => localStorage.setItem('fsd-dev', '1'));
 if (process.env.MAP) await page.addInitScript((v) => localStorage.setItem('fsd-mapsize', v), process.env.MAP);
