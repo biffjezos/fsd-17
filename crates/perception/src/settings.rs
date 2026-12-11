@@ -111,7 +111,11 @@ pub static DEFS: &[Def] = &[
     flag("train-cam", false),
     flag("freeze", false),
     choice("trainsize", "tiny", &["tiny", "small", "medium"]),
-    choice("trainarch", "regression", &["regression", "diffusion"]),
+    choice(
+        "trainarch",
+        "regression",
+        &["regression", "diffusion", "baseline"],
+    ),
     choice("trainseg", "ground", &["ground"]),
     choice("trainwhere", "local", &["local"]),
 ];

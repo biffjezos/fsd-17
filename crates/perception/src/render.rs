@@ -596,6 +596,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                     mem.grid.cell as f64,
                     {
                         let modes = colour_modes();
+                        // "Learned by: Baseline" paints the ground with a fitted gain and offset of the far colour (no network)
+                        let baseline = (modes[0] == Colours::Learned
+                            && crate::learn::baseline_selected())
+                        .then(crate::learn::baseline_fit);
                         let mut cells = mem.grid.seen_cells(
                             mem.pos[0] as f32,
                             mem.pos[2] as f32,
@@ -621,6 +625,18 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                                     });
                                 }
                                 if mode == Colours::Learned {
+                                    if let Some(fit) = &baseline {
+                                        // seen close up: the colour itself; only seen far away: what the baseline expects it to look like close up
+                                        return mem.grid.sample(tag).and_then(|s| {
+                                            s.near
+                                                .filter(|_| s.near_w >= 2.0)
+                                                .map(|c| c.map(|v| v as u8))
+                                                .or(s
+                                                    .far
+                                                    .filter(|_| s.far_w >= 2.0)
+                                                    .map(|f| crate::learn::baseline_apply(fit, f)))
+                                        });
+                                    }
                                     return crate::learn::paint(tag);
                                 }
                                 mem.grid.sample(tag).and_then(|s| {

@@ -401,13 +401,12 @@ impl Dataset {
         Some((xi, xt, xm))
     }
 
-    /// The baselines, scored on the test patches (0..255 colour error): copy the far colour (B), a constant colour (B2, the mean near colour
-    /// of the training patches), and a per-channel gain and offset of the far colour fitted on the training patches (B3).
-    pub fn baselines(&self) -> Baselines {
+    /// What the simple baselines are fitted to, from the training patches only: the mean near colour (the constant colour) and the
+    /// per-channel gain and offset of the far colour (colours 0..1). In a fixed order, so the numbers are the same every time.
+    fn fit(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
         let n = P * P;
         let (mut sf, mut sn, mut sff, mut sfn, mut cnt) =
             ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3], [0.0f64; 3], 0.0f64);
-        // in a fixed order: the sums (and so the baselines) are the same every time
         let mut train: Vec<&Patch> = self.patches.values().filter(|p| self.is_train(p)).collect();
         train.sort_by_key(|p| p.tag);
         for p in train {
@@ -436,6 +435,21 @@ impl Dataset {
                 off[c] = sn[c] / cnt - gain[c] * sf[c] / cnt;
             }
         }
+        (mean, gain, off)
+    }
+
+    /// The gain and offset per channel (colours 0..1) that turn a far colour into the near colour it is expected to have: the "gain+offset"
+    /// baseline, which the Render view can paint with (Learned by: Baseline). Identity (gain 1, offset 0) while there are no patches.
+    pub fn affine_fit(&self) -> ([f64; 3], [f64; 3]) {
+        let (_, gain, off) = self.fit();
+        (gain, off)
+    }
+
+    /// The baselines, scored on the test patches (0..255 colour error): copy the far colour (B), a constant colour (B2, the mean near colour
+    /// of the training patches), and a per-channel gain and offset of the far colour fitted on the training patches (B3).
+    pub fn baselines(&self) -> Baselines {
+        let n = P * P;
+        let (mean, gain, off) = self.fit();
         let tests = self.test_patches();
         let (mut e, mut cells) = ([0.0f64; 3], 0usize);
         for p in &tests {
@@ -571,6 +585,37 @@ mod tests {
         for p in ds.test_patches() {
             assert!(!p.is_train(5));
         }
+    }
+
+    #[test]
+    fn the_affine_fit_is_the_baseline_the_report_scores() {
+        let mut g = Grid::new(160, 0.25, 1.5);
+        drive(&mut g, 30);
+        let mut ds = Dataset::new(600, 5);
+        // no patches: identity (the far colour stays as it is)
+        assert_eq!(ds.affine_fit(), ([1.0; 3], [0.0; 3]));
+        ds.harvest(&g, 0.0, 12.0, 14.0);
+        let (gain, off) = ds.affine_fit();
+        // scoring the fitted map on the test patches gives exactly the report's gain+offset number
+        let n = P * P;
+        let (mut e, mut cells) = (0.0f64, 0usize);
+        for p in ds.test_patches() {
+            for k in 0..n {
+                if p.mask[k] > 0.0 {
+                    for c in 0..3 {
+                        let (f, nr) = (p.input[c * n + k] as f64, p.target[c * n + k] as f64);
+                        e += ((gain[c] * f + off[c]).clamp(0.0, 1.0) - nr).abs();
+                    }
+                    cells += 1;
+                }
+            }
+        }
+        let mine = 255.0 * e / (3.0 * cells as f64);
+        assert!(
+            (mine - ds.baselines().affine).abs() < 1e-9,
+            "{mine} vs {}",
+            ds.baselines().affine
+        );
     }
 
     #[test]

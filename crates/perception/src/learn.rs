@@ -217,6 +217,8 @@ struct Learn {
     paint: HashMap<(i32, i32), [u8; 3]>,
     paint_at: f64,
     paint_ms: f64,
+    /// the baseline's gain and offset (colours 0..1) fitted on the collected patches, and the picture count it was fitted at
+    affine: Option<(usize, [f64; 3], [f64; 3])>,
     /// mean colour change (0..255) of the painted cells between the last two paintings, and how many cells it was measured on
     flicker: (f64, usize),
     saved_steps: usize,
@@ -233,7 +235,43 @@ thread_local! {
 /// Whether the net takes training steps now: development mode and "Enable training" on, not paused, and for a camera also "Train on the
 /// live camera". Patches are collected whenever training is enabled, paused or not.
 pub(crate) fn training_now(from_file: bool) -> bool {
-    enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
+    enabled() && !baseline_selected() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
+}
+
+/// "Learned by: Baseline": the Render view paints ground with the per-channel gain and offset fitted on the collected patches, a rule with
+/// two numbers per colour and no network. It is what a net has to beat (see the held-out score), so it is drawn the same way and can be
+/// compared by eye. Nothing is trained while it is chosen (patches are still collected).
+pub(crate) fn baseline_selected() -> bool {
+    settings::is("trainarch", "baseline")
+}
+
+/// The baseline's gain and offset per channel (colours 0..1), fitted on the collected patches; identity while there are none. Refitted
+/// once per picture at most.
+pub(crate) fn baseline_fit() -> ([f64; 3], [f64; 3]) {
+    L.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(x) = l.as_mut() else {
+            return ([1.0; 3], [0.0; 3]);
+        };
+        if let Some((at, g, o)) = x.affine {
+            if at == x.pictures {
+                return (g, o);
+            }
+        }
+        let (g, o) = x.data.affine_fit();
+        x.affine = Some((x.pictures, g, o));
+        (g, o)
+    })
+}
+
+/// A far colour (0..255) as the baseline expects it to look from close by.
+pub(crate) fn baseline_apply(fit: &([f64; 3], [f64; 3]), far: [f32; 3]) -> [u8; 3] {
+    let mut out = [0u8; 3];
+    for c in 0..3 {
+        let v = fit.0[c] * f64::from(far[c]) / 255.0 + fit.1[c];
+        out[c] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    out
 }
 
 /// The small label under the camera / video switch: hidden unless "Enable training" is on (in development mode), else "Training on" or
@@ -458,6 +496,7 @@ impl Learn {
             paint: HashMap::new(),
             paint_at: 0.0,
             paint_ms: 0.0,
+            affine: None,
             flicker: (0.0, 0),
             saved_steps: steps,
         }
@@ -825,6 +864,14 @@ impl Learn {
     }
 
     fn model_line(&self) -> String {
+        if baseline_selected() {
+            let (g, o) = self.data.affine_fit();
+            return format!(
+                "Baseline (no network, nothing to train): far colour x gain + offset per channel, fitted on {} patches · gain {:.2} {:.2} {:.2} · offset {:+.2} {:+.2} {:+.2}",
+                self.data.len(),
+                g[0], g[1], g[2], o[0], o[1], o[2]
+            );
+        }
         format!(
             "Model: {} {} · {} parameters · trains on the {} · {} training steps{}",
             ARCH_NAMES[self.arch],
@@ -922,7 +969,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     if !enabled() || !(from_file || on_camera()) {
         return;
     }
-    let train = !PAUSED.with(|p| p.get());
+    let train = !PAUSED.with(|p| p.get()) && !baseline_selected();
     let mut gpu_wanted = false;
     let Some((_, steps)) = crate::render::with_grid(|grid, pos| {
         with(|l| {
@@ -949,6 +996,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
                 l.evaluate(true);
             }
             if colour_modes()[0] == Colours::Learned
+                && !baseline_selected()
                 && now() - l.paint_at > (1500.0f64).max(4.0 * l.paint_ms)
             {
                 l.repaint(grid, pos);
@@ -1093,6 +1141,12 @@ fn gpu_failed(e: &str) {
 
 /// Trains up to `steps` steps (or `max_ms`), giving the page back to the browser every 150 ms; the status line shows the progress.
 async fn train_phase(steps: usize, max_ms: f64, shuffled: bool, label: &str) -> usize {
+    if baseline_selected() {
+        let m = "Learned by Baseline: nothing to train (the baseline is fitted from the collected patches). Choose Regression or Diffusion to train.";
+        out(m);
+        status(m, false);
+        return 0;
+    }
     if use_gpu() {
         return match gpu_steps(steps, max_ms, shuffled, label).await {
             Ok(n) => n,
@@ -1321,7 +1375,15 @@ pub(crate) fn setting_changed(key: &str) {
         "trainarch" => {
             with(|l| l.paint.clear());
             show_model();
-            status(&format!("Ground model: {}", ARCH_NAMES[arch()]), false);
+            status(
+                &if baseline_selected() {
+                    "Ground painted by the Baseline (gain and offset of the far colour, no network)"
+                        .to_string()
+                } else {
+                    format!("Ground model: {}", ARCH_NAMES[arch()])
+                },
+                false,
+            );
         }
         "train" | "train-cam" => {
             // the first time training is switched on, the Render view shows what the net paints
