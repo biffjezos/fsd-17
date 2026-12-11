@@ -158,6 +158,8 @@ thread_local! {
     static BAR_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
     static MPH: Cell<bool> = const { Cell::new(false) };
     static SHOW_SPEED: Cell<bool> = const { Cell::new(true) };
+    /// Development mode (Settings, Development): training, diagnostics and experiments are shown only when it is on.
+    static DEV: Cell<bool> = const { Cell::new(false) };
     static HAVE_FRAME: Cell<bool> = const { Cell::new(false) };
     static DEPTH_DRAWN: Cell<bool> = const { Cell::new(false) };
     /// Last GPS speed in m/s and the time it arrived (ms on the page clock).
@@ -770,6 +772,23 @@ fn half_threads() -> bool {
         == Some("half")
 }
 
+/// True when development mode is on (stored under `fsd-dev`).
+pub(crate) fn dev_enabled() -> bool {
+    DEV.with(Cell::get)
+}
+
+/// Shows or hides everything that belongs to development mode and keeps the switch in step.
+fn apply_dev() {
+    let on = dev_enabled();
+    set_class("dev-body", "d-none", !on);
+    el::<HtmlInputElement>("sw-dev").set_checked(on);
+    if !on {
+        // the numbers of the last live picture belong to development mode too
+        el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
+    }
+    stats::refresh();
+}
+
 fn storage() -> Option<web_sys::Storage> {
     win().local_storage().ok().flatten()
 }
@@ -970,6 +989,21 @@ pub fn main() {
     });
     el::<HtmlInputElement>("sw-speed").set_onchange(Some(sw.as_ref().unchecked_ref()));
     sw.forget();
+    let on_dev = storage()
+        .and_then(|st| st.get_item("fsd-dev").ok().flatten())
+        .is_some_and(|v| v == "1");
+    DEV.with(|d| d.set(on_dev));
+    apply_dev();
+    let dev_sw = Closure::<dyn FnMut()>::new(|| {
+        let on = el::<HtmlInputElement>("sw-dev").checked();
+        DEV.with(|d| d.set(on));
+        if let Some(st) = storage() {
+            let _ = st.set_item("fsd-dev", if on { "1" } else { "0" });
+        }
+        apply_dev();
+    });
+    el::<HtmlInputElement>("sw-dev").set_onchange(Some(dev_sw.as_ref().unchecked_ref()));
+    dev_sw.forget();
     on("pc-load", Box::new(|| spawn(load())));
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-seg", Box::new(|| spawn(seg::run())));
@@ -1745,7 +1779,11 @@ async fn live() -> Result<(), JsValue> {
                 (now() - t_start) / 1000.0
             );
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&last_text));
-            status(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
+            if dev_enabled() {
+                status(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
+            } else {
+                status("", false);
+            }
             show_speed();
             Ok(())
         }

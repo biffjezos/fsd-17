@@ -115,7 +115,10 @@ for (const [W, H] of sizes) {
   // 3. settings dialog, every pane
   await page.evaluate(() => document.getElementById('menu-btn').dispatchEvent(new MouseEvent('click', { bubbles: true })));
   await page.waitForTimeout(300);
-  for (const pane of ['view', 'model', 'input', 'diag', 'about']) {
+  for (const pane0 of ['view', 'model', 'input', 'dev', 'dev-on', 'about']) {
+    // 'dev-on': the Development pane again, with development mode switched on (all training controls and diagnostics shown)
+    const pane = pane0 === 'dev-on' ? 'dev' : pane0;
+    if (pane0 === 'dev-on') await page.evaluate(() => document.getElementById('sw-dev').click());
     await page.evaluate((p) => document.querySelector('.fsd-nav[data-pane=' + p + ']').dispatchEvent(new MouseEvent('click', { bubbles: true })), pane);
     await page.waitForTimeout(120);
     const r = await page.evaluate(() => {
@@ -134,7 +137,7 @@ for (const [W, H] of sizes) {
     if (r.px) fail('settings/' + pane + ': pane scrolls sideways');
     if (r.bad.length) fail('settings/' + pane + ': elements outside the pane: ' + r.bad.join('; '));
     if (r.sbw > 0) fail('settings/' + pane + ': visible scrollbar ' + r.sbw + ' px');
-    await shot('settings-' + pane);
+    await shot('settings-' + pane0);
   }
   if (logs.length) fail('page errors: ' + logs.join(' | '));
   await ctx.close();

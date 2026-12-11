@@ -56,7 +56,8 @@ The menu holds the settings:
 - **Input**: camera or a video file from the phone.
 - **Display**: speed on or off, km/h or mph; full screen.
 - **Motion** (experimental): estimates how the camera turns and moves from consecutive pictures.
-- **Diagnostics and About**: raw messages, build id, timings, memory, GPS and device statistics, each with a Copy button.
+- **Development** (a switch, off by default): when on, the status line shows timings and counters, and the pane lists raw messages, statistics (timings, memory, GPS, device) with Copy buttons, the experimental Motion setting and the controls for training the small ground model (not built yet).
+- **About**: build id, WebGPU and the project.
 
 There are no URL parameters; every setting is a button. Nothing is uploaded. The only outside requests are the map tiles
 (OpenStreetMap), the playlist (YouTube, Quiet view only) and the one-time download of the network weights from the same site.

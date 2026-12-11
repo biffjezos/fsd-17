@@ -146,7 +146,7 @@
     #settings .panes { padding: .1rem .9rem .5rem; }
     #settings h2 { margin: .5rem 0 .3rem; }
     #settings .seg .btn { padding: .4rem .3rem; font-size: .85rem; }
-    .pane.active:not(#pane-about):not(#pane-diag) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
+    .pane.active:not(#pane-about):not(#pane-dev) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
   }
   .pane { display: none; }
   .pane.active { display: block; }
@@ -232,7 +232,7 @@
           <button class="nav-link fsd-nav" data-pane="quiet" title="Quiet"><i class="bi bi-moon-stars"></i><span class="lbl">Quiet</span></button>
           <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
           <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
-          <button class="nav-link fsd-nav" data-pane="diag" title="Diagnostics"><i class="bi bi-activity"></i><span class="lbl">Diagnostics</span></button>
+          <button class="nav-link fsd-nav" data-pane="dev" title="Development"><i class="bi bi-tools"></i><span class="lbl">Development</span></button>
           <button class="nav-link fsd-nav" data-pane="about" title="About"><i class="bi bi-info-circle"></i><span class="lbl">About</span></button>
         </nav>
         <div class="panes">
@@ -275,11 +275,6 @@
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">Phone · 196 px</button>
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">Standard · 266 px</button>
             </div></div>
-<div class="setting"><h2>Motion (experimental)</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="motion" data-value="off">Off</button>
-              <button class="btn btn-outline-primary" data-group="motion" data-value="on">On</button>
-            </div></div>
 <div class="setting"><h2>Map size</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="mapsize" data-value="0">40 m</button>
@@ -321,7 +316,39 @@
 </section>
 
 
-          <section class="pane" id="pane-diag">
+          <section class="pane" id="pane-dev">
+            <div class="setting"><h2>Development mode</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
+            <div id="dev-body" class="d-none">
+            <h2>Training</h2>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train" disabled><label class="form-check-label" for="sw-train">Enable training</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train-cam" disabled><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
+            <div class="setting"><h2>Where</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local" disabled>This phone</button>
+              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="remote" disabled>Server</button>
+            </div></div>
+            <div class="setting"><h2>Segment to learn</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="ground" disabled>Street and sidewalk</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="houses" disabled>Houses</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="signs" disabled>Signs</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="green" disabled>Greens and trees</button>
+            </div></div>
+            <div class="setting"><h2>Model size</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny" disabled>Tiny</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small" disabled>Small</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium" disabled>Medium</button>
+            </div></div>
+            <div class="setting"><h2>Clip</h2>
+            <button id="train-clip" class="btn btn-primary w-100" disabled><i class="bi bi-mortarboard me-2"></i>Train on this clip</button></div>
+            <h2>Experiments</h2>
+<div class="setting"><h2>Motion (experimental)</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="motion" data-value="off">Off</button>
+              <button class="btn btn-outline-primary" data-group="motion" data-value="on">On</button>
+            </div></div>
             <h2>Latest message</h2>
             <pre id="pc-out">Loading…</pre>
             <button class="btn btn-outline-primary btn-sm" data-copy="pc-out"><i class="bi bi-clipboard me-1"></i>Copy</button>
@@ -329,7 +356,12 @@
             <pre id="pc-segout">Nothing run yet.</pre>
             <button class="btn btn-outline-primary btn-sm" data-copy="pc-segout"><i class="bi bi-clipboard me-1"></i>Copy</button>
             <h2>Statistics</h2>
-            <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy statistics</button>
+            <dl class="about" id="stats"></dl>
+            <div class="d-flex gap-2 mt-3">
+              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
+              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
+            </div>
+            </div>
           </section>
 
           <section class="pane" id="pane-about">
@@ -339,12 +371,6 @@
               <dt>WebGPU</dt><dd id="about-gpu">–</dd>
               <dt>Compute now</dt><dd id="about-backend">–</dd>
             </dl>
-            <h2>Statistics</h2>
-            <dl class="about" id="stats"></dl>
-            <div class="d-flex gap-2 mt-3">
-              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
-              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
-            </div>
             <h2>The project</h2>
             <dl class="about">
               <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>
