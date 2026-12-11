@@ -271,6 +271,75 @@ impl Dataset {
         added
     }
 
+    /// The whole collected set as one file (the fixed patch set): colours and masks as bytes (a patch is 2.5 KB), the run counter, the
+    /// test rule. `from_bytes` of these bytes gives a set with the same patches, the same train / test split and the same baselines every
+    /// time, so a training run can be repeated and compared with another one.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let n = P * P;
+        let mut keys: Vec<(i32, i32)> = self.patches.keys().copied().collect();
+        keys.sort();
+        let mut b = Vec::with_capacity(16 + keys.len() * (8 + (CH_IN + 4) * n));
+        b.extend_from_slice(b"FSDP");
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&self.run.to_le_bytes());
+        b.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        let q = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        for k in keys {
+            let p = &self.patches[&k];
+            b.extend_from_slice(&p.tag.0.to_le_bytes());
+            b.extend_from_slice(&p.tag.1.to_le_bytes());
+            b.extend(p.input.iter().map(|&v| q(v)));
+            b.extend(p.target.iter().map(|&v| q(v)));
+            b.extend(p.mask.iter().map(|&v| (v > 0.0) as u8));
+        }
+        b
+    }
+
+    /// A set from `to_bytes` (the capacity and the held-out rule are those of `new`).
+    pub fn from_bytes(bytes: &[u8], cap: usize, every: u32) -> Result<Self, String> {
+        let n = P * P;
+        let rd = |at: usize| -> Option<[u8; 4]> { bytes.get(at..at + 4)?.try_into().ok() };
+        if bytes.get(..4) != Some(b"FSDP") {
+            return Err("not a patch file".into());
+        }
+        if rd(4).map(u32::from_le_bytes) != Some(1) {
+            return Err("unknown patch file version".into());
+        }
+        let run = rd(8).map(i32::from_le_bytes).ok_or("short file")?;
+        let count = rd(12).map(u32::from_le_bytes).ok_or("short file")? as usize;
+        let each = 8 + (CH_IN + 4) * n;
+        if bytes.len() != 16 + count * each {
+            return Err("the file has the wrong length (another patch size?)".into());
+        }
+        let mut ds = Self::new(cap.max(count), every);
+        ds.run = run;
+        let f = |s: &[u8]| -> Vec<f32> { s.iter().map(|&v| v as f32 / 255.0).collect() };
+        for i in 0..count {
+            let at = 16 + i * each;
+            let tag = (
+                i32::from_le_bytes(bytes[at..at + 4].try_into().map_err(|_| "short")?),
+                i32::from_le_bytes(bytes[at + 4..at + 8].try_into().map_err(|_| "short")?),
+            );
+            let d = &bytes[at + 8..at + each];
+            let input = f(&d[..CH_IN * n]);
+            let target = f(&d[CH_IN * n..(CH_IN + 3) * n]);
+            let mask: Vec<f32> = d[(CH_IN + 3) * n..].iter().map(|&v| v as f32).collect();
+            let cells = mask.iter().filter(|&&m| m > 0.0).count();
+            ds.patches.insert(
+                tag,
+                Patch {
+                    tag,
+                    input,
+                    target,
+                    mask,
+                    cells,
+                },
+            );
+            ds.order.push_back(tag);
+        }
+        Ok(ds)
+    }
+
     pub fn n_train(&self) -> usize {
         self.patches.values().filter(|p| self.is_train(p)).count()
     }
@@ -338,7 +407,10 @@ impl Dataset {
         let n = P * P;
         let (mut sf, mut sn, mut sff, mut sfn, mut cnt) =
             ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3], [0.0f64; 3], 0.0f64);
-        for p in self.patches.values().filter(|p| self.is_train(p)) {
+        // in a fixed order: the sums (and so the baselines) are the same every time
+        let mut train: Vec<&Patch> = self.patches.values().filter(|p| self.is_train(p)).collect();
+        train.sort_by_key(|p| p.tag);
+        for p in train {
             for k in 0..n {
                 if p.mask[k] > 0.0 {
                     for c in 0..3 {
@@ -454,6 +526,32 @@ mod tests {
                 Some(&rgb),
             );
         }
+    }
+
+    #[test]
+    fn the_fixed_patch_set_round_trips_and_gives_the_same_split_and_baselines() {
+        let mut g = Grid::new(160, 0.25, 1.5);
+        drive(&mut g, 30);
+        let mut ds = Dataset::new(600, 5);
+        ds.begin_run();
+        ds.harvest(&g, 0.0, 12.0, 14.0);
+        let bytes = ds.to_bytes();
+        let a = Dataset::from_bytes(&bytes, 600, 5).unwrap();
+        // the file is the canonical form: writing the loaded set gives the same bytes
+        assert_eq!(a.to_bytes(), bytes);
+        assert_eq!(a.len(), ds.len());
+        assert_eq!(a.n_train(), ds.n_train());
+        assert_eq!(a.test_patches().len(), ds.test_patches().len());
+        // the baselines of the loaded set are the same every time, and within the byte rounding of the live set
+        let (b1, b2) = (
+            a.baselines(),
+            Dataset::from_bytes(&bytes, 600, 5).unwrap().baselines(),
+        );
+        assert_eq!(b1, b2);
+        let live = ds.baselines();
+        assert!((b1.affine - live.affine).abs() < 1.0, "{b1:?} {live:?}");
+        assert!(Dataset::from_bytes(&bytes[..bytes.len() - 1], 600, 5).is_err());
+        assert!(Dataset::from_bytes(b"nope", 600, 5).is_err());
     }
 
     #[test]

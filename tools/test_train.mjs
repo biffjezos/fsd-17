@@ -36,6 +36,9 @@ await tap('[data-group=source][data-value=file]');
 const maxS = Number(process.env.MAXS || 900);
 // IMPORT=<model file>: score a model trained elsewhere (for example on the phone) on these clips without training or saving anything
 const imported = process.env.IMPORT;
+// FREEZE=1: only collect patches (no training); SAVE_PATCHES=1: write the collected set to <out-dir>/fsd-patches.fsp after the clips
+const freeze = process.env.FREEZE === '1';
+if (freeze) await page.evaluate(() => { const c = document.getElementById('sw-freeze'); c.checked = true; c.dispatchEvent(new Event('change')); });
 if (imported) {
   await page.setInputFiles('#ground-file', imported);
   await page.waitForTimeout(1500);
@@ -64,6 +67,13 @@ for (const v of ['camera', 'classes']) {
   await page.screenshot({ path: path.join(outDir, 'train_' + v + '.png') });
 }
 await tap('[data-group=gview][data-value=learned]');
+if (process.env.SAVE_PATCHES === '1') {
+  const dlp = page.waitForEvent('download');
+  await tap('#patches-save');
+  const dp = await dlp; const fp = path.join(outDir, 'fsd-patches.fsp'); await dp.saveAs(fp);
+  console.log('patch set written: ' + fs.statSync(fp).size + ' bytes');
+  await browser.close(); server.close(); process.exit(0);
+}
 if (!process.env.NOCONTROL && !imported) {
   await tap('#train-control');
   const t1 = Date.now();

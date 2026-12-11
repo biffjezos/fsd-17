@@ -40,6 +40,7 @@ const T_PREV: f32 = 0.45;
 /// colour back and the global colour shift between the far and the near view is a small, centred target instead of the whole colour.
 const RES: f32 = 0.5;
 const STEPS_SCORE: usize = 8;
+const NET_SEED: u64 = 0x5eed_0017;
 const STEPS_PAINT: usize = 6;
 const SAMPLES_SCORE: usize = 4;
 /// Extra input channels of the noise predictor: the noisy colour (3) and the noise level (1).
@@ -55,6 +56,8 @@ pub struct GroundNet {
 
 impl GroundNet {
     fn new(size: usize, in_ch: usize, device: &Device) -> Self {
+        // the same start every time (a run can be repeated); the control run and the real run also start from the same weights
+        device.seed(NET_SEED);
         let w = WIDTH[size];
         let conv = |i: usize, o: usize| {
             Conv2dConfig::new([i, o], [3, 3])
@@ -1068,6 +1071,58 @@ fn export_file() {
     }
 }
 
+/// The collected patches as a file: the fixed patch set, so a later run (or another size or architecture) can be scored on the same data.
+fn save_patches() {
+    let bytes = with(|l| l.data.to_bytes());
+    let arr = js_sys::Uint8Array::from(bytes.as_slice());
+    let parts = js_sys::Array::new();
+    parts.push(&arr);
+    if let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence(&parts) {
+        if let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) {
+            if let Ok(a) = doc().create_element("a") {
+                let _ = a.set_attribute("href", &url);
+                let _ = a.set_attribute("download", "fsd-patches.fsp");
+                if let Ok(h) = a.dyn_into::<web_sys::HtmlElement>() {
+                    h.click();
+                }
+            }
+            let _ = web_sys::Url::revoke_object_url(&url);
+        }
+    }
+    let m = format!("Patch set written: {} patches.", with(|l| l.data.len()));
+    status(&m, false);
+    out(&m);
+}
+
+async fn load_patches() -> Result<(), JsValue> {
+    let f = el::<HtmlInputElement>("patches-file");
+    let Some(file) = f.files().and_then(|l| l.get(0)) else {
+        return Ok(());
+    };
+    let buf = JsFuture::from(file.array_buffer()).await?;
+    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+    let msg = with(|l| match Dataset::from_bytes(&bytes, 600, 5) {
+        Ok(ds) => {
+            l.data = ds;
+            l.held = None;
+            l.evaluate(false);
+            format!(
+                "Patch set loaded: {} patches ({} train, {} test, {} clips). It replaces the collected patches; the model is unchanged.",
+                l.data.len(),
+                l.data.n_train(),
+                l.data.test_patches().len(),
+                l.data.runs()
+            )
+        }
+        Err(e) => format!("This file is not a patch set: {e}"),
+    });
+    f.set_value("");
+    status(&msg, false);
+    out(&msg);
+    show_model();
+    Ok(())
+}
+
 /// The snapshot a server trained: `models/ground_<size>.bpk` next to the page (the server step of the plan puts it there).
 async fn load_server() -> Result<(), JsValue> {
     let s = size();
@@ -1211,6 +1266,15 @@ pub(crate) fn init() {
         });
     });
     click("train-control", || crate::spawn(control_run()));
+    click("patches-save", save_patches);
+    click("patches-load", || {
+        el::<HtmlInputElement>("patches-file").click();
+    });
+    {
+        let c = Closure::<dyn FnMut()>::new(|| crate::spawn(load_patches()));
+        el::<HtmlInputElement>("patches-file").set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    }
     click("ground-save", || {
         let m = match with(|l| l.save()) {
             Ok(n) => format!("Model saved in this browser ({} KB).", n / 1024 + 1),

@@ -1,0 +1,66 @@
+// Train and score on the FIXED patch set (no clips are played): the same data every time, so two runs can be compared.
+//   PATCHES=<file.fsp> [ARCH=diffusion] [STEPS=6000] node tools/test_fixed.mjs <size tiny|small|medium> [out-dir]
+// Loads the patch set, trains STEPS steps in phases of the page's "Train more" button, prints the page's report, then the shuffled-target control.
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
+const [size = 'tiny', outDir = '.'] = process.argv.slice(2);
+const steps = Number(process.env.STEPS || 6000);
+const arch = process.env.ARCH || 'regression';
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff' };
+const server = http.createServer((q, r) => {
+  const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
+  fs.readFile(f, (e, d) => {
+    if (e) { r.statusCode = 404; r.end(); return; }
+    r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream');
+    r.end(d);
+  });
+});
+await new Promise((ok) => server.listen(0, ok));
+const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+const page = await ctx.newPage();
+const logs = [];
+page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
+page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
+await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-ground-size', s); localStorage.setItem('fsd-ground-arch', a); }, [size, arch]);
+await page.goto('http://localhost:' + server.address().port + '/');
+await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
+await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+const tap = (sel) => page.dispatchEvent(sel, 'click');
+await page.setInputFiles('#patches-file', process.env.PATCHES);
+await page.waitForFunction(() => /Patch set loaded|not a patch set/.test(document.getElementById('pc-out').textContent), null, { timeout: 20000 });
+console.log(await page.evaluate(() => document.getElementById('pc-out').textContent));
+const t0 = Date.now();
+let done = 0;
+while (done < steps) {
+  const before = await page.evaluate(() => document.getElementById('train-out').textContent);
+  await tap('#train-more');
+  while (true) {
+    await page.waitForTimeout(1500);
+    const now = await page.evaluate(() => document.getElementById('train-out').textContent);
+    if (now !== before && /this phase/.test(now)) break;
+    if (Date.now() - t0 > 3600e3) throw new Error('timeout');
+  }
+  done += 600;
+}
+console.log('trained ' + done + ' steps in ' + Math.round((Date.now() - t0) / 1000) + ' s');
+console.log(await page.evaluate(() => document.getElementById('train-out').textContent));
+if (!process.env.NOCONTROL) {
+  await tap('#train-control');
+  const t1 = Date.now();
+  while ((Date.now() - t1) / 1000 < 1800) {
+    await page.waitForTimeout(4000);
+    const tr = await page.evaluate(() => document.getElementById('train-out').textContent);
+    if (/L2 control/.test(tr)) { console.log('---- control ----\n' + tr); break; }
+  }
+}
+const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
+console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
+await browser.close(); server.close();
