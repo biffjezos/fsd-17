@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const picture = process.argv[2];
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff' };
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.onnx': 'application/octet-stream' };
 const server = http.createServer((q, r) => {
   const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
@@ -33,7 +33,7 @@ async function open(ctxOpts, waitIso = false) {
   page.on('pageerror', (e) => errs.push(e.message));
   await page.goto(url);
   if (waitIso) await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
-  await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
   return { ctx, page, errs };
 }
 // the thread pool starts a moment after the page is up: read the statistics a few times until the thread count settles
@@ -77,27 +77,27 @@ async function runBoth(page) {
   // the thread count button reloads with half of the cores, and back
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=half]', 'click')]);
-  await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
   await page.waitForTimeout(1500);
   const sth = await about(page);
   const nth = Number(sth.match(/(\d+) compute thread/)?.[1]);
   check(nth === 2, 'Half the cores gives 2 compute threads on 4 cores (got ' + nth + ')');
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=threads][data-value=all]', 'click')]);
-  await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
   // 2. choosing WebGPU switches to the other build and chooses it again on the next load
   await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
   const gpuOff = await page.evaluate(() => document.getElementById('btn-gpu').disabled);
   if (!gpuOff) {
     await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('#btn-gpu', 'click')]);
-    await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+    await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
     const st2 = await about(page);
     check(/1 compute thread/.test(st2), 'WebGPU choice reloaded into the single-thread build with WebGPU');
     const backend = await page.evaluate(() => document.querySelector('[data-group=compute].active')?.dataset.value);
     check(backend === 'gpu', 'the WebGPU button is active after the reload');
     await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
     await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=compute][data-value=cpu]', 'click')]);
-    await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
+    await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 240000 });
     const st3 = await about(page);
     console.log('after CPU:', st3.slice(st3.indexOf('Device')), await page.evaluate(() => JSON.stringify({ key: localStorage.getItem('fsd-compute'), iso: crossOriginIsolated, url: location.href })));
     check(/(\d+) compute thread/.test(st3) && Number(st3.match(/(\d+) compute thread/)[1]) > 1, 'CPU choice went back to the threaded build');
