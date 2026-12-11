@@ -45,11 +45,16 @@ await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 300000 });
 await page.dispatchEvent('#menu-btn', 'click');
 await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
-const where = () => page.evaluate(() => {
+const where = async () => {
+  // the statistics are redrawn when the pane is opened
+  await page.dispatchEvent('.fsd-nav[data-pane=about]', 'click');
+  await page.dispatchEvent('.fsd-nav[data-pane=dev]', 'click');
+  return page.evaluate(() => {
   const dts = [...document.querySelectorAll('#stats dt')];
   const dt = dts.find((d) => d.textContent === 'Where the networks run');
   return dt ? dt.nextElementSibling.innerText : '';
-});
+  });
+};
 const t0 = Date.now();
 let line = '';
 while (Date.now() - t0 < 600e3) {
@@ -65,6 +70,9 @@ const c = Number((d.match(/CPU (\d+) ms/) || [])[1]);
 check(g > 0 && c > 0, `1. both places of the depth network measured by themselves in ${Math.round((Date.now() - t0) / 1000)} s (GPU ${g} ms, CPU ${c} ms)`);
 const goes = (d.match(/goes to (CPU|GPU)/) || [])[1];
 const faster = c < g ? 'CPU' : 'GPU';
+const sg = line.split('\n').find((l) => /^segmentation:/.test(l)) || '';
+console.log(sg);
+check(/GPU \d+ ms/.test(sg) && /CPU \d+ ms/.test(sg), '1b. the segmentation network is built and measured too');
 check(goes === faster && Math.min(g, c) < 0.8 * Math.max(g, c), `2. with no training the network goes to the faster place (${goes}, faster = ${faster})`);
 
 // training on the card

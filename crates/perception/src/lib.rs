@@ -932,6 +932,15 @@ fn preload() {
                     status("Loading the segmentation network…", false);
                     seg::ready().await?;
                 }
+                // the segmentation network of the screen's orientation is built now, not at the first picture
+                let w = win();
+                let portrait = w
+                    .inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    > w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                seg::prepare(portrait).await?;
                 Ok(())
             }
             .await;

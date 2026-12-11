@@ -168,6 +168,36 @@ pub struct Seg {
     pub ms: f64,
 }
 
+/// Makes sure the network of this tier and orientation is planned and built (the weights must be loaded). True when it was built now.
+async fn ensure_net(tier: usize, portrait: bool) -> Result<bool, JsValue> {
+    let (lh, lw) = (TIERS[tier].1, TIERS[tier].2);
+    let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
+    let model = SEG.with(|s| {
+        let s = s.borrow();
+        let st = s.as_ref().ok_or("segmentation weights are not loaded")?;
+        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.model.clone()))
+    })?;
+    let Some(model) = model else {
+        return Ok(false);
+    };
+    let plan = crate::net::plan(model, vec![1, 3, ih, iw], false)
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
+    let net = crate::net::Net::new(plan, crate::webgpu()).await?;
+    SEG.with(|s| {
+        if let Some(st) = s.borrow_mut().as_mut() {
+            st.nets.insert((tier, portrait), net);
+        }
+    });
+    Ok(true)
+}
+
+/// Builds the network for the screen's orientation right after the weights are loaded, so it is ready (and, with WebGPU, tested in the
+/// background) before the first picture.
+pub async fn prepare(portrait: bool) -> Result<(), JsValue> {
+    ensure_net(tier(), portrait).await.map(|_| ())
+}
+
 /// Runs the chosen tier once on an RGBA picture. `ready()` must have been awaited.
 pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let tier = tier();
@@ -176,23 +206,7 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
     // build the network for this tier and orientation once
     let t_build = now();
-    let model = SEG.with(|s| {
-        let s = s.borrow();
-        let st = s.as_ref().ok_or("segmentation weights are not loaded")?;
-        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.model.clone()))
-    })?;
-    let built = model.is_some();
-    if let Some(model) = model {
-        let plan = crate::net::plan(model, vec![1, 3, ih, iw], false)
-            .await
-            .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
-        let net = crate::net::Net::new(plan, crate::webgpu()).await?;
-        SEG.with(|s| {
-            if let Some(st) = s.borrow_mut().as_mut() {
-                st.nets.insert((tier, portrait), net);
-            }
-        });
-    }
+    let built = ensure_net(tier, portrait).await?;
     let build_ms = if built { now() - t_build } else { 0.0 };
     let mut input_chw = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, iw, ih);
     for c in 0..3 {
