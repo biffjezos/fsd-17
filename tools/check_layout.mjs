@@ -26,7 +26,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const sizes = [[390, 844], [360, 680], [820, 360], [820, 280], [1640, 720]];
-const MAIN = ['#speed', '#menu-btn', '#fs-btn', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar'];
+const MAIN = ['#speed', '#menu-btn', '#fs-btn', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar', '#build'];
 let fails = 0;
 const fail = (m) => { fails++; console.log('  FAIL', m); };
 
