@@ -1,0 +1,69 @@
+// What the user sees when a setting cannot be applied, in the isolated (threaded) page, with REAL mouse clicks:
+//   1. WebGPU click: a message in the settings window, the reload, the same window open afterwards with what is running now
+//   2. a full browser storage: a setting says NOT SAVED instead of silently vanishing
+//   3. a model that an earlier build kept as text in the settings storage moves to the cache storage and frees the space
+//   4. the networks load at start-up, not from a view click
+//   node tools/test_settings_feedback.mjs
+import { createRequire } from 'node:module';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const require = createRequire(import.meta.url);
+const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.gz': 'application/gzip' };
+const server = http.createServer((q, r) => {
+  const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
+  fs.readFile(f, (e, d) => { if (e) { r.statusCode = 404; r.end(); return; } r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream'); r.end(d); });
+});
+await new Promise((ok) => server.listen(0, ok));
+const url = 'http://localhost:' + server.address().port + '/';
+const browser = await chromium.launch();
+let fails = 0;
+const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL ') + msg); };
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-dev')) localStorage.setItem('fsd-dev', '1'); });
+const page = await ctx.newPage();
+const errs = []; page.on('pageerror', (e) => errs.push(e.message));
+const ready = async () => {
+  await page.waitForFunction(() => crossOriginIsolated || !navigator.serviceWorker, null, { timeout: 60000 });
+  await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.length > 0 && document.body.classList.contains('ready'), null, { timeout: 60000 });
+};
+await page.goto(url); await ready();
+const msg = () => page.textContent('#set-msg');
+const openDev = async () => { await page.click('#menu-btn'); await page.click('.fsd-nav[data-pane=dev]'); };
+
+// 4. start-up loading: the depth network is loaded without any view click (Phone sizes to keep it short)
+await page.evaluate(() => { localStorage.setItem('fsd-depthsize', '0'); localStorage.setItem('fsd-segsize', '0'); });
+await page.reload(); await ready();
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
+check(/Networks loaded/.test(await page.textContent('#fsd-status-t')), 'networks load at start-up without a click: ' + (await page.textContent('#fsd-status-t')));
+
+// 3. an old model in the settings storage moves away
+await page.evaluate(() => { localStorage.setItem('fsd-ground-tiny', 'AAAA'.repeat(1000)); localStorage.setItem('fsd-ground-tiny-steps', '12'); });
+await page.reload(); await ready();
+await page.waitForFunction(() => localStorage.getItem('fsd-ground-tiny') === null, null, { timeout: 30000 }).catch(() => {});
+check(await page.evaluate(() => localStorage.getItem('fsd-ground-tiny')) === null, 'old model text left the settings storage');
+check(await page.evaluate(async () => !!(await (await caches.open('fsd-models')).match('fsd-ground-tiny'))), 'and is in the cache storage');
+
+// 2. full storage
+await openDev();
+await page.evaluate(() => { let n = 0; for (let size = 1 << 20; size >= 1; size >>= 1) { for (;;) { try { localStorage.setItem('junk' + n++, 'x'.repeat(size)); } catch (e) { break; } } } });
+await page.click('[data-group=livenets][data-value=both]');
+check(/NOT SAVED/.test(await msg()) && await page.isVisible('#set-msg'), 'full storage: the settings window says NOT SAVED: ' + (await msg()).slice(0, 90));
+await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('junk')) localStorage.removeItem(k); });
+
+// 1. WebGPU click
+await page.click('[data-group=livenets][data-value=view]');
+await page.locator('#btn-gpu').scrollIntoViewIfNeeded();
+await page.click('#btn-gpu');
+check(/reloads in a moment/.test(await msg()), 'WebGPU click: message in the window before the reload: ' + (await msg()));
+await page.waitForFunction(() => document.querySelector('#settings')?.classList.contains('show') && /Compute: WebGPU/.test(document.getElementById('set-msg').textContent), null, { timeout: 60000 });
+check(true, 'after the reload the window is open and says: ' + (await msg()));
+check(await page.evaluate(() => localStorage.getItem('fsd-compute')) === 'gpu', 'compute=gpu stored');
+check(await page.evaluate(() => localStorage.getItem('fsd-livenets')) === 'view', 'other setting stored');
+check(errs.length === 0, 'no page errors ' + errs.join('|'));
+await browser.close(); server.close();
+console.log(fails ? fails + ' FAILED' : 'all passed');
+process.exit(fails ? 1 : 0);

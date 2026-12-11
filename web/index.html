@@ -115,6 +115,8 @@
   #fsd-status-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
   #viewcol:has(#viewbar.open) ~ #fsd-status { opacity: 0; }
   #fsd-status:has(#fsd-status-t:empty) { display: none; }
+  #set-msg { color: #c3ccdb; border-bottom: 1px solid rgba(255,255,255,.1); overflow-wrap: anywhere; }
+  #set-msg.bad { color: #ffb4b4; }
   #fsd-status.bad { color: #ffb4b4; border-color: rgba(255, 90, 90, .5); }
   #legend { position: fixed; z-index: 5; left: 50%; margin-left: -4.5rem; top: max(20px, env(safe-area-inset-top)); width: 9rem; font-size: .7rem; color: #c3ccdb; }
   #legend .bar { height: .45rem; border-radius: 9px; background: linear-gradient(90deg, #dc281e, #f0c828, #3cbe50, #28bedc, #323cbe); margin-bottom: .2rem; }
@@ -243,6 +245,7 @@
         <h1 class="modal-title fs-5 fw-semibold"><i class="bi bi-sliders2 me-2"></i>Settings</h1>
         <button type="button" id="settings-close" class="btn-close" aria-label="Close"></button>
       </div>
+      <div id="set-msg" class="d-none px-3 py-2 small"></div>
       <div class="d-flex flex-grow-1" style="min-height:0">
         <nav class="menu nav flex-column" id="menu">
           <button class="nav-link fsd-nav active" data-pane="view" title="Views"><i class="bi bi-layers"></i><span class="lbl">Views</span></button>

@@ -13,16 +13,56 @@ fn global(name: &str) -> js_sys::Function {
     get(&win().into(), name).unchecked_into()
 }
 
-async fn cache() -> Result<JsValue, JsValue> {
+async fn cache_named(name: &str) -> Result<JsValue, JsValue> {
     let storage = get(&win().into(), "caches");
     if storage.is_undefined() {
-        return Err("no cache storage".into());
+        return Err("this browser has no cache storage".into());
     }
-    let p: js_sys::Promise = call(&storage, "open", &[CACHE.into()])?.dyn_into()?;
+    let p: js_sys::Promise = call(&storage, "open", &[name.into()])?.dyn_into()?;
     JsFuture::from(p).await
 }
 
-/// Keeps `file` (replacing the one before). Errors (a full disk, a private window) are ignored: the file simply is not kept.
+async fn cache() -> Result<JsValue, JsValue> {
+    cache_named(CACHE).await
+}
+
+/// Stores bytes (a trained model) under `key` in the cache called `name`, with one short text `meta` next to them. The browser's
+/// settings storage (about 5 MB for everything) is not the place for data: a full one makes every setting fail to save.
+pub(crate) async fn put_bytes(
+    name: &str,
+    key: &str,
+    bytes: &[u8],
+    meta: &str,
+) -> Result<(), JsValue> {
+    let headers = Object::new();
+    Reflect::set(&headers, &"x-meta".into(), &meta.into())?;
+    let init = Object::new();
+    Reflect::set(&init, &"headers".into(), &headers)?;
+    let body = js_sys::Uint8Array::from(bytes);
+    let response = Reflect::construct(&global("Response"), &Array::of2(&body, &init))?;
+    let c = cache_named(name).await?;
+    let p: js_sys::Promise = call(&c, "put", &[key.into(), response])?.dyn_into()?;
+    JsFuture::from(p).await?;
+    Ok(())
+}
+
+/// The bytes and the text stored by `put_bytes`, if there are any.
+pub(crate) async fn get_bytes(name: &str, key: &str) -> Result<Option<(Vec<u8>, String)>, JsValue> {
+    let c = cache_named(name).await?;
+    let p: js_sys::Promise = call(&c, "match", &[key.into()])?.dyn_into()?;
+    let response = JsFuture::from(p).await?;
+    if response.is_undefined() || response.is_null() {
+        return Ok(None);
+    }
+    let meta = call(&get(&response, "headers"), "get", &["x-meta".into()])?
+        .as_string()
+        .unwrap_or_default();
+    let b: js_sys::Promise = call(&response, "arrayBuffer", &[])?.dyn_into()?;
+    let buf = JsFuture::from(b).await?;
+    Ok(Some((js_sys::Uint8Array::new(&buf).to_vec(), meta)))
+}
+
+/// Keeps `file` (replacing the one before). The caller says so when this fails (a full disk, a private window).
 pub(crate) async fn save(file: &web_sys::File) -> Result<(), JsValue> {
     let headers = Object::new();
     Reflect::set(

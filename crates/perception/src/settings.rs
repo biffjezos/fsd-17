@@ -222,8 +222,23 @@ pub fn set(key: &str, value: &str) -> bool {
     };
     VALUES.with(|v| v.borrow_mut().insert(d.key, value.to_string()));
     STORED.with(|s| s.borrow_mut().insert(d.key));
-    if let Some(st) = storage() {
-        let _ = st.set_item(&storage_key(key), value);
+    // a setting that cannot be stored is still applied for this visit, but never silently: the user is told it will be gone
+    match storage() {
+        Some(st) => {
+            if let Err(e) = st.set_item(&storage_key(key), value) {
+                crate::status(
+                    &format!(
+                        "NOT SAVED: the browser refused to store the setting {key} ({}). It is lost when the page reloads.",
+                        crate::err_text(&e)
+                    ),
+                    true,
+                );
+            }
+        }
+        None => crate::status(
+            &format!("NOT SAVED: this browser gives the page no storage, so {key} is lost when the page reloads."),
+            true,
+        ),
     }
     true
 }

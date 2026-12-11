@@ -63,6 +63,8 @@ for (const [W, H] of sizes) {
   await page.goto('http://localhost:' + server.address().port + '/');
   await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {}); // the page reloads once when the service worker takes over
   await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+  // the networks load at start-up and block the page for a while (one thread): measure the layout after that
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
   const tag = W + 'x' + H;
   console.log('== ' + tag);
   const shot = (n) => page.screenshot({ path: path.join(out, 'layout-' + tag + '-' + n + '.png') });

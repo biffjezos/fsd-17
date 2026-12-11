@@ -2,7 +2,7 @@
 //! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`) or, when Compute is WebGPU, on the graphics card (the steps, the loss and the optimizer; see `gpu`), on data the
 //! memory collects while a clip or the camera runs (`birdseye_core::learn`), and is saved, loaded, exported and imported like the depth and
 //! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
-use crate::{doc, el, now, out, set_class, settings, sleep, status, storage, win};
+use crate::{doc, el, err_text, keep, now, out, set_class, settings, sleep, status, storage, win};
 use birdseye_core::grid::Grid;
 use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
@@ -281,27 +281,23 @@ pub(crate) fn segment_of(class: u8) -> usize {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// bytes <-> text for the browser's storage (base64 by hand: 4 lines, no crate)
+// saved models: bytes in the browser's cache storage (not in the settings storage, which holds about 5 MB for everything and then
+// refuses every setting), kept in memory too so that making a net stays a plain function
+
+const MODEL_CACHE: &str = "fsd-models";
+
+thread_local! {
+    /// key -> (burnpack bytes, training steps)
+    static SAVED: RefCell<std::collections::HashMap<String, (Vec<u8>, usize)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+fn saved_model(size: usize, arch: usize) -> Option<(Vec<u8>, usize)> {
+    SAVED.with(|m| m.borrow().get(&key(size, arch)).cloned())
+}
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn b64(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        for k in 0..4 {
-            if k <= c.len() {
-                s.push(B64[(n >> (18 - 6 * k) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s
-}
-
+/// Models that earlier builds kept as text in the settings storage (only read once, to move them).
 fn unb64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
@@ -376,19 +372,9 @@ impl Learn {
         let init_bytes = weights_of(&net);
         let (mut steps, mut note) = (0, "random weights");
         // a saved model of this size is loaded like the depth and segmentation weights
-        if let Some(bytes) = storage()
-            .and_then(|s| s.get_item(&key(size, arch)).ok().flatten())
-            .and_then(|t| unb64(&t))
-        {
+        if let Some((bytes, saved_steps)) = saved_model(size, arch) {
             if load_weights(&mut net, &bytes).is_ok() {
-                steps = storage()
-                    .and_then(|s| {
-                        s.get_item(&format!("{}-steps", key(size, arch)))
-                            .ok()
-                            .flatten()
-                    })
-                    .and_then(|t| t.parse().ok())
-                    .unwrap_or(0);
+                steps = saved_steps;
                 note = "the saved model of this browser";
             }
         }
@@ -756,18 +742,17 @@ impl Learn {
         self.paint_ms = self.paint_at - t0;
     }
 
-    fn save(&mut self) -> Result<usize, String> {
+    /// Packs the net into the in-memory copy of the saved model; the caller writes it to the browser with `persist`.
+    fn pack(&mut self) -> Result<(String, Vec<u8>, usize), String> {
         let net = self.net.as_ref().ok_or("no model")?;
-        let text = b64(&weights_of(net));
-        let st = storage().ok_or("the browser has no storage")?;
-        st.set_item(&key(self.size, self.arch), &text)
-            .map_err(|_| "the browser refused to store the model (full?)".to_string())?;
-        let _ = st.set_item(
-            &format!("{}-steps", key(self.size, self.arch)),
-            &self.steps.to_string(),
-        );
+        let bytes = weights_of(net);
+        let k = key(self.size, self.arch);
+        SAVED.with(|m| {
+            m.borrow_mut()
+                .insert(k.clone(), (bytes.clone(), self.steps))
+        });
         self.saved_steps = self.steps;
-        Ok(text.len())
+        Ok((k, bytes, self.steps))
     }
 
     fn model_line(&self) -> String {
@@ -1172,8 +1157,15 @@ pub(crate) async fn finish_clip() {
 async fn report(steps_done: usize, control: Option<f64>) {
     let text = with(|l| {
         l.evaluate(false);
-        if !frozen() {
-            let _ = l.save();
+        let packed = if frozen() { None } else { Some(l.pack()) };
+        if let Some(Ok((k, bytes, steps))) = packed {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(e) = persist(k, bytes, steps).await {
+                    status(&format!("The model was NOT saved: {e}"), true);
+                }
+            });
+        } else if let Some(Err(e)) = packed {
+            status(&format!("The model was NOT saved: {e}"), true);
         }
         let held = l.held.unwrap_or_default();
         let base = l.base;
@@ -1329,6 +1321,83 @@ async fn import_file() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Writes a packed model to the browser. Says so when it fails: the model is then only in this page's memory.
+async fn persist(k: String, bytes: Vec<u8>, steps: usize) -> Result<usize, String> {
+    keep::put_bytes(MODEL_CACHE, &k, &bytes, &steps.to_string())
+        .await
+        .map_err(|e| format!("the browser refused to store the model: {}", err_text(&e)))?;
+    Ok(bytes.len())
+}
+
+/// Packs and stores the model, and tells the user how it went.
+pub(crate) fn save_model() {
+    match with(Learn::pack) {
+        Ok((k, bytes, steps)) => wasm_bindgen_futures::spawn_local(async move {
+            let (m, bad) = match persist(k, bytes, steps).await {
+                Ok(n) => (
+                    format!("Model saved in this browser ({} KB).", n / 1024 + 1),
+                    false,
+                ),
+                Err(e) => (format!("The model was NOT saved: {e}"), true),
+            };
+            status(&m, bad);
+            out(&m);
+            show_model();
+        }),
+        Err(e) => {
+            status(&e, true);
+            out(&e);
+        }
+    }
+}
+
+/// At start-up: models that an earlier build kept in the settings storage move to the cache storage (which also frees the space
+/// that made the settings fail), then every saved model is read into memory.
+pub(crate) async fn restore_models() {
+    let st = storage();
+    let mut problems: Vec<String> = vec![];
+    for size in 0..NAMES.len() {
+        for arch in 0..ARCH_NAMES.len() {
+            let k = key(size, arch);
+            let k_steps = format!("{k}-steps");
+            let old = st
+                .as_ref()
+                .and_then(|s| s.get_item(&k).ok().flatten())
+                .and_then(|t| unb64(&t));
+            if let (Some(bytes), Some(s)) = (old, &st) {
+                let steps: usize = s
+                    .get_item(&k_steps)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0);
+                match persist(k.clone(), bytes, steps).await {
+                    Ok(_) => {
+                        let _ = s.remove_item(&k);
+                        let _ = s.remove_item(&k_steps);
+                    }
+                    Err(e) => problems.push(format!("{k}: {e}")),
+                }
+            }
+            match keep::get_bytes(MODEL_CACHE, &k).await {
+                Ok(Some((bytes, meta))) => {
+                    SAVED.with(|m| m.borrow_mut().insert(k, (bytes, meta.parse().unwrap_or(0))));
+                }
+                Ok(None) => {}
+                Err(e) => problems.push(format!("{k}: {}", err_text(&e))),
+            }
+        }
+    }
+    // a net made before the saved ones were read starts again from them
+    L.with(|l| *l.borrow_mut() = None);
+    show_model();
+    if !problems.is_empty() {
+        let m = format!("Saved models could not be read: {}", problems.join("; "));
+        status(&m, true);
+        out(&m);
+    }
+}
+
 fn export_file() {
     let bytes = with(|l| l.net.as_ref().map(weights_of));
     let Some(bytes) = bytes else { return };
@@ -1471,37 +1540,17 @@ pub(crate) fn init() {
         el::<HtmlInputElement>("patches-file").set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
     }
-    click("ground-save", || {
-        let m = match with(|l| l.save()) {
-            Ok(n) => format!("Model saved in this browser ({} KB).", n / 1024 + 1),
-            Err(e) => e,
-        };
-        status(&m, false);
-        out(&m);
-        show_model();
-    });
+    click("ground-save", save_model);
     click("ground-load", || {
         let had = with(|l| {
-            let st = storage();
-            let Some(bytes) = st
-                .as_ref()
-                .and_then(|s| s.get_item(&key(l.size, l.arch)).ok().flatten())
-                .and_then(|t| unb64(&t))
-            else {
+            let Some((bytes, steps)) = saved_model(l.size, l.arch) else {
                 return false;
             };
             let mut net = l.new_net();
             if load_weights(&mut net, &bytes).is_err() {
                 return false;
             }
-            l.steps = st
-                .and_then(|s| {
-                    s.get_item(&format!("{}-steps", key(l.size, l.arch)))
-                        .ok()
-                        .flatten()
-                })
-                .and_then(|t| t.parse().ok())
-                .unwrap_or(0);
+            l.steps = steps;
             l.saved_steps = l.steps;
             l.net = Some(net);
             l.opt = None;
