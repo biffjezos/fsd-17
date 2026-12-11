@@ -60,7 +60,8 @@ let line = '';
 while (Date.now() - t0 < 600e3) {
   line = await where();
   const d = line.split('\n').find((l) => l.startsWith('depth:')) || '';
-  if (/GPU \d+ ms/.test(d) && /CPU \d+ ms/.test(d)) break;
+  const sg0 = line.split('\n').find((l) => /^segmentation:/.test(l)) || '';
+  if (/GPU \d+ ms/.test(d) && /CPU \d+ ms/.test(d) && /GPU \d+ ms/.test(sg0) && /CPU \d+ ms/.test(sg0)) break; // both networks, both places
   await page.waitForTimeout(2000);
 }
 console.log(line);
