@@ -39,6 +39,18 @@ struct Frame {
     patches: Vec<Patch>,
 }
 
+/// A training pair (development mode): the earlier pictures' patches seen from where the camera is now (`render`, RGBA, alpha 0 where no
+/// patch landed), and the picture the camera really took there (`truth`, RGB). The same size, `PAIR_W` wide.
+struct Pair {
+    w: usize,
+    h: usize,
+    render: Vec<u8>,
+    truth: Vec<u8>,
+}
+
+const PAIR_W: usize = 192;
+const PAIRS_SHOWN: usize = 3;
+
 struct Memory {
     grid: Grid,
     /// where the rider is, in the memory's own (metric, when the height scale works) coordinates
@@ -128,6 +140,7 @@ thread_local! {
     static VIEW: RefCell<View> = RefCell::new(View::default());
     static DRAW_MS: Cell<f64> = const { Cell::new(0.0) };
     static DRAW_CELLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static PAIRS: RefCell<std::collections::VecDeque<Pair>> = const { RefCell::new(std::collections::VecDeque::new()) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -255,6 +268,21 @@ pub fn integrate(
             rgb,
             hires,
         );
+        if crate::settings::on("dev") {
+            if let (Some(pair), true) = (
+                make_pair(&mem.frames, hfov_deg, pic, &r, &ps, hires),
+                !mem.frames.is_empty(),
+            ) {
+                PAIRS.with(|q| {
+                    let mut q = q.borrow_mut();
+                    q.push_back(pair);
+                    while q.len() > PAIRS_SHOWN {
+                        q.pop_front();
+                    }
+                });
+                show_pairs();
+            }
+        }
         let frame = make_frame(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, rgb, hires);
         mem.frames.push_back(frame);
         while mem.frames.len() > KEEP {
@@ -367,6 +395,110 @@ fn make_frame(
         }
     }
     frame
+}
+
+/// The patches of the kept pictures drawn as the camera at pose (`r`, `p`) would see them, next to the picture it really took there.
+/// None without the full camera picture.
+fn make_pair(
+    frames: &std::collections::VecDeque<Frame>,
+    hfov_deg: f64,
+    pic: (f64, f64),
+    r: &M3,
+    p: &V3,
+    hires: Option<(&[u8], usize, usize)>,
+) -> Option<Pair> {
+    let (buf, pw, ph) = hires.filter(|(b, w, h)| *w > 0 && *h > 0 && b.len() >= w * h * 3)?;
+    let w = PAIR_W;
+    let h = ((w as f64 * pic.1 / pic.0).round() as usize).max(8);
+    let f = (w as f64 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
+    let mut render = vec![0u8; w * h * 4];
+    let mut zb = vec![f32::INFINITY; w * h];
+    let mut who = vec![0u8; w * h];
+    for (k, fr) in frames.iter().enumerate() {
+        for pt in &fr.patches {
+            let d = [
+                pt.p[0] as f64 - p[0],
+                pt.p[1] as f64 - p[1],
+                pt.p[2] as f64 - p[2],
+            ];
+            // camera coordinates: the transpose of the pose rotation
+            let c = [0, 1, 2].map(|i| r[0][i] * d[0] + r[1][i] * d[1] + r[2][i] * d[2]);
+            if c[2] < 0.3 {
+                continue;
+            }
+            let (u, v) = (w as f64 / 2.0 + f * c[0] / c[2], h as f64 / 2.0 - f * c[1] / c[2]);
+            let s = (pt.side as f64 * f / c[2]).clamp(1.0, 12.0);
+            let (x0, x1) = ((u - s / 2.0).floor().max(0.0) as usize, ((u + s / 2.0).ceil().max(0.0) as usize).min(w));
+            let (y0, y1) = ((v - s / 2.0).floor().max(0.0) as usize, ((v + s / 2.0).ceil().max(0.0) as usize).min(h));
+            let fz = c[2] as f32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let o = y * w + x;
+                    if fz < zb[o] || (who[o] != k as u8 && fz <= zb[o] + 0.5) {
+                        zb[o] = fz;
+                        who[o] = k as u8;
+                        render[o * 4..o * 4 + 4].copy_from_slice(&[pt.col[0], pt.col[1], pt.col[2], 255]);
+                    }
+                }
+            }
+        }
+    }
+    // the real picture at the same size: the mean of 3 x 3 points inside every pixel
+    let mut truth = vec![0u8; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 3];
+            for (dy, dx) in (0..9).map(|i| (i / 3, i % 3)) {
+                let sx = (((x as f64 + (dx as f64 + 0.5) / 3.0) / w as f64) * pw as f64) as usize;
+                let sy = (((y as f64 + (dy as f64 + 0.5) / 3.0) / h as f64) * ph as f64) as usize;
+                let o = (sy.min(ph - 1) * pw + sx.min(pw - 1)) * 3;
+                for c in 0..3 {
+                    sum[c] += buf[o + c] as u32;
+                }
+            }
+            for c in 0..3 {
+                truth[(y * w + x) * 3 + c] = (sum[c] / 9) as u8;
+            }
+        }
+    }
+    Some(Pair { w, h, render, truth })
+}
+
+/// Draws the last pairs into the canvas of the Development pane: the patches on the left, the real picture on the right.
+fn show_pairs() {
+    let Some(cv) = doc().get_element_by_id("pairs-view").and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()) else {
+        return;
+    };
+    PAIRS.with(|q| {
+        let q = q.borrow();
+        let Some(first) = q.front() else { return };
+        let (w, h) = (first.w, first.h);
+        cv.set_width((2 * w) as u32);
+        cv.set_height((q.len() * h) as u32);
+        let Some(ctx) = cv
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok())
+        else {
+            return;
+        };
+        for (n, pair) in q.iter().enumerate() {
+            let mut left = pair.render.clone();
+            for px in left.chunks_exact_mut(4) {
+                px[3] = 255; // holes show black
+            }
+            let mut right = Vec::with_capacity(w * h * 4);
+            for px in pair.truth.chunks_exact(3) {
+                right.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            for (i, px) in [left, right].iter().enumerate() {
+                if let Ok(img) = crate::image_data(px, w as u32, h as u32) {
+                    let _ = ctx.put_image_data(&img, (i * w) as f64, (n * h) as f64);
+                }
+            }
+        }
+    });
 }
 
 /// Runs `f` on the memory's grid and the rider's position; None when there is no memory yet.

@@ -423,6 +423,9 @@
             <div class="setting"><h2>Training result</h2>
             <pre id="train-out">Nothing trained yet.</pre>
             <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
+            <h2 class="sect">Training pairs</h2>
+            <div class="setting"><div class="small mb-2">Left: the earlier pictures as patches, seen from where the camera is now (black = no patch there). Right: what the camera really sees now. Needs the Render view running on the camera or a video. A cleaning network will learn to turn the left into the right.</div>
+            <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>
             <h2 class="sect">Diagnostics</h2>
 <h2>Latest message</h2>
             <pre id="pc-out">Loading…</pre>
