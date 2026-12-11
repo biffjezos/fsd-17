@@ -76,7 +76,7 @@ const active = (g) => page.evaluate((g) => [...document.querySelectorAll('[data-
 const settle = () => page.waitForTimeout(1500);
 let fails = 0;
 const check = (name, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (info ? ' (' + info + ')' : '')); if (!ok) fails++; };
-const mode = async (seg, m) => { await tap('[data-group=trainseg][data-value=' + seg + ']'); await tap('[data-group=gview][data-value=' + m + ']'); await settle(); };
+const mode = async (seg, m) => { await tap('[data-group=colseg][data-value=' + seg + ']'); await tap('[data-group=gview][data-value=' + m + ']'); await settle(); };
 await tap('[data-group=gview][data-value=classes]'); // ground: classes
 await settle();
 await tap('[data-group=gview][data-value=classes]'); // a forced redraw first: the redraw after the clip differs a little from the timed one
@@ -112,14 +112,29 @@ const small = Math.min(changed.houses.size, changed.ground.size) || 1;
 check('4 houses and ground change different pixels', overlap / small < 0.2, overlap + ' shared of ' + small);
 // 1: the buttons follow the selection
 await mode('green', 'camera');
-await tap('[data-group=trainseg][data-value=houses]');
+await tap('[data-group=colseg][data-value=houses]');
 const a1 = await active('gview');
-await tap('[data-group=trainseg][data-value=green]');
+await tap('[data-group=colseg][data-value=green]');
 const a2 = await active('gview');
 check('1 houses shows classes, green shows camera', a1 === 'classes' && a2 === 'camera', 'houses ' + a1 + ', green ' + a2);
 // 5: stored per segment
 const keys = await page.evaluate(() => ({ green: localStorage.getItem('fsd-view-green'), houses: localStorage.getItem('fsd-view-houses'), ground: localStorage.getItem('fsd-ground-view') }));
 check('5 stored per segment', keys.green === 'camera' && keys.houses === 'classes' && keys.ground === 'classes', JSON.stringify(keys));
+// 6: where the controls live (view settings in Display, training settings in the Training tab, which exists only in development mode)
+const where = await page.evaluate(() => {
+  const inP = (sel, pane) => !!document.querySelector('#pane-' + pane + ' ' + sel);
+  const vis = (id) => { const e = document.getElementById(id); return !!e && !e.classList.contains('d-none'); };
+  const trainSeg = [...document.querySelectorAll('#pane-train [data-group=trainseg]')].map((e) => e.dataset.value + (e.disabled ? ':off' : ':on')).join(' ');
+  return { colInView: inP('[data-group=gview]', 'view') && inP('[data-group=colseg]', 'view') && inP('#sw-reuse', 'view'), colNotInTrain: !inP('[data-group=gview]', 'train') && !inP('[data-group=colseg]', 'train'), trainInTrain: inP('#sw-train', 'train') && inP('[data-group=trainarch]', 'train') && inP('#train-out', 'train') && inP('#ground-save', 'train'), trainNotInDev: !inP('#sw-train', 'dev') && !inP('[data-group=trainarch]', 'dev'), devKeeps: inP('#stats', 'dev') && inP('[data-group=motion]', 'dev') && inP('#sw-dev', 'dev'), tabOn: vis('nav-train'), trainSeg };
+});
+check('6 colours are in Display, not in Training', where.colInView && where.colNotInTrain);
+check('6 training controls are in Training, not in Development', where.trainInTrain && where.trainNotInDev);
+check('6 Development keeps switch, experiments, statistics', where.devKeeps);
+check('6 Training tab shown with development mode on', where.tabOn);
+check('6 only the ground can be trained', /ground:on/.test(where.trainSeg) && !/(houses|signs|green|vehicles|people):on/.test(where.trainSeg), where.trainSeg);
+await page.evaluate(() => document.getElementById('sw-dev').click());
+await page.waitForTimeout(300);
+check('6 Training tab hidden with development mode off', await page.evaluate(() => document.getElementById('nav-train').classList.contains('d-none')));
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
 console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
 console.log(fails ? fails + ' CHECKS FAILED' : 'all checks passed');

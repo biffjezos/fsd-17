@@ -115,8 +115,9 @@ for (const [W, H] of sizes) {
   // 3. settings dialog, every pane
   await page.evaluate(() => document.getElementById('menu-btn').dispatchEvent(new MouseEvent('click', { bubbles: true })));
   await page.waitForTimeout(300);
-  for (const pane0 of ['view', 'model', 'input', 'dev', 'dev-on', 'about']) {
+  for (const pane0 of ['view', 'model', 'input', 'dev', 'dev-on', 'train', 'about']) {
     // 'dev-on': the Development pane again, with development mode switched on (all training controls and diagnostics shown)
+    // 'train': the Training tab, which exists only while development mode is on (switched on by 'dev-on' just before)
     const pane = pane0 === 'dev-on' ? 'dev' : pane0;
     if (pane0 === 'dev-on') await page.evaluate(() => document.getElementById('sw-dev').click());
     await page.evaluate((p) => document.querySelector('.fsd-nav[data-pane=' + p + ']').dispatchEvent(new MouseEvent('click', { bubbles: true })), pane);

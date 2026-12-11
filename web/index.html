@@ -150,7 +150,7 @@
     #settings .panes { padding: .1rem .9rem .5rem; }
     #settings h2 { margin: .5rem 0 .3rem; }
     #settings .seg .btn { padding: .4rem .3rem; font-size: .85rem; }
-    .pane.active:not(#pane-about):not(#pane-dev) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
+    .pane.active:not(#pane-about):not(#pane-dev):not(#pane-train) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
   }
   .pane { display: none; }
   .pane.active { display: block; }
@@ -237,6 +237,7 @@
           <button class="nav-link fsd-nav" data-pane="quiet" title="Quiet"><i class="bi bi-moon-stars"></i><span class="lbl">Quiet</span></button>
           <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
           <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
+          <button class="nav-link fsd-nav d-none" id="nav-train" data-pane="train" title="Training"><i class="bi bi-mortarboard"></i><span class="lbl">Training</span></button>
           <button class="nav-link fsd-nav" data-pane="dev" title="Development"><i class="bi bi-tools"></i><span class="lbl">Development</span></button>
           <button class="nav-link fsd-nav" data-pane="about" title="About"><i class="bi bi-info-circle"></i><span class="lbl">About</span></button>
         </nav>
@@ -249,6 +250,21 @@
               <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>
               <button class="btn btn-outline-primary" data-group="units" data-value="mph">mph</button>
             </div></div>
+            <div class="setting"><h2>Colours in the Render view</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="ground">Street and sidewalk</button>
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="houses">Houses</button>
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="signs">Signs and poles</button>
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="green">Greens and trees</button>
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="vehicles">Vehicles</button>
+              <button class="btn btn-outline-primary" data-group="colseg" data-value="people">People and bikes</button>
+            </div>
+            <div class="seg mt-2" role="group">
+              <button class="btn btn-outline-primary" data-group="gview" data-value="classes">Classes</button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours</button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
+            </div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-reuse" checked><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
 </section>
 
           <section class="pane" id="pane-quiet">
@@ -321,11 +337,7 @@
 </section>
 
 
-          <section class="pane" id="pane-dev">
-            <div class="setting"><h2>Development mode</h2>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
-            <div id="dev-body" class="d-none">
-            <h2>Training</h2>
+          <section class="pane" id="pane-train">
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train-cam"><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
             <div class="setting"><h2>Where</h2>
@@ -333,20 +345,14 @@
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="remote" disabled>Server</button>
             </div></div>
-            <div class="setting"><h2>Segment</h2>
+            <div class="setting"><h2>Segment to learn</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="ground">Street and sidewalk</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="houses">Houses</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="signs">Signs and poles</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="green">Greens and trees</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="vehicles">Vehicles</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="people">People and bikes</button>
-            </div></div>
-            <div class="setting"><h2>Colours of this segment in the Render view</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="gview" data-value="classes">Classes</button>
-              <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours</button>
-              <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="houses" disabled>Houses</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="signs" disabled>Signs and poles</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="green" disabled>Greens and trees</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="vehicles" disabled>Vehicles</button>
+              <button class="btn btn-outline-primary" data-group="trainseg" data-value="people" disabled>People and bikes</button>
             </div></div>
             <div class="setting"><h2>Architecture</h2>
             <div class="seg" role="group">
@@ -354,7 +360,6 @@
               <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion</button>
             </div></div>
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-reuse" checked><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
             <div class="setting"><h2>Model size</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
@@ -385,6 +390,12 @@
             <div class="setting"><h2>Training result</h2>
             <pre id="train-out">Nothing trained yet.</pre>
             <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
+          </section>
+
+          <section class="pane" id="pane-dev">
+            <div class="setting"><h2>Development mode</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
+            <div id="dev-body" class="d-none">
             <h2>Experiments</h2>
 <div class="setting"><h2>Motion (experimental)</h2>
             <div class="seg" role="group">
@@ -399,6 +410,45 @@
             <button class="btn btn-outline-primary btn-sm" data-copy="pc-segout"><i class="bi bi-clipboard me-1"></i>Copy</button>
             <h2>Statistics</h2>
             <dl class="about" id="stats"></dl>
+            <div class="d-flex gap-2 mt-3">
+              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
+              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
+            </div>
+            </div>
+          </section>
+
+          <section class="pane" id="pane-about">
+            <h2>Full Space Drama 17</h2>
+            <dl class="about">
+              <dt>Build</dt><dd id="about-build">–</dd>
+              <dt>WebGPU</dt><dd id="about-gpu">–</dd>
+              <dt>Compute now</dt><dd id="about-backend">–</dd>
+            </dl>
+            <h2>The project</h2>
+            <dl class="about">
+              <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>
+              <dt>Done</dt><dd>Recorder, Replay, depth and segmentation networks on the CPU or WebGPU, live camera.</dd>
+              <dt>Next</dt><dd>Ego-motion, a rolling top-down memory, a learned renderer.</dd>
+              <dt>Source</dt><dd><a href="https://github.com/biffjezos/fsd-17" target="_blank" rel="noopener">github.com/biffjezos/fsd-17</a></dd>
+              <dt>Interface</dt><dd>Bootstrap 5.3 and Bootstrap Icons (styles and icons only)</dd>
+            </dl>
+          </section>
+
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  // The only script: it loads the Rust/WASM module, which wires up everything above. The multi-threaded CPU build needs a
+  // cross-origin isolated page (the Rust code gets there through sw.js and a reload) and is not the one with WebGPU.
+  const dir = self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' ? 'pkg-mt' : 'pkg-perception';
+  (await import(`./${dir}/birdseye_perception.js`).catch(() => import('./pkg-perception/birdseye_perception.js'))).default();
+</script>
+</body>
+</html>
+"></dl>
             <div class="d-flex gap-2 mt-3">
               <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
               <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>

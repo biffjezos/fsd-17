@@ -216,7 +216,7 @@ fn group_value(g: &str) -> String {
         "camheight" => format!("{}", render::camera_height()),
         "mapsize" => render::map_size().to_string(),
         "segsize" => seg::tier().to_string(),
-        "trainsize" | "trainarch" | "gview" | "trainwhere" | "trainseg" => {
+        "trainsize" | "trainarch" | "gview" | "trainwhere" | "trainseg" | "colseg" => {
             learn::group_value(g).unwrap_or_default()
         }
         "livenets" => if LIVE_BOTH.with(Cell::get) {
@@ -365,7 +365,7 @@ fn choose(group: &str, value: &str) {
         "trainsize" => learn::set_size(value),
         "trainarch" => learn::set_arch(value),
         "gview" => learn::set_gview(value),
-        "trainseg" => learn::set_seg(value),
+        "colseg" => learn::set_seg(value),
         "threads" => {
             if let Some(st) = storage() {
                 let _ = st.set_item(THREADS_KEY, value);
@@ -792,6 +792,7 @@ pub(crate) fn dev_enabled() -> bool {
 fn apply_dev() {
     let on = dev_enabled();
     set_class("dev-body", "d-none", !on);
+    set_class("nav-train", "d-none", !on);
     el::<HtmlInputElement>("sw-dev").set_checked(on);
     learn::update_label();
     if !on {

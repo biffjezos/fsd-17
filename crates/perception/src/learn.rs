@@ -129,7 +129,7 @@ thread_local! {
     static L: RefCell<Option<Learn>> = const { RefCell::new(None) };
     /// Colour mode per segment (0 classes, 1 camera, 2 learned), indexed like `SEGMENTS`
     static GVIEW: Cell<[u8; 6]> = const { Cell::new([0; 6]) };
-    /// The segment the settings buttons act on
+    /// The segment the colour buttons act on (Display, Colours in the Render view)
     static SEG: Cell<usize> = const { Cell::new(0) };
     static SIZE: Cell<usize> = const { Cell::new(0) };
     static ARCH: Cell<usize> = const { Cell::new(0) };
@@ -266,7 +266,8 @@ pub(crate) fn group_value(g: &str) -> Option<String> {
         "trainarch" => Some(["regression", "diffusion"][arch()].into()),
         "gview" => Some(gview().into()),
         "trainwhere" => Some("local".into()),
-        "trainseg" => Some(SEGMENTS[SEG.with(Cell::get)].into()),
+        "trainseg" => Some("ground".into()),
+        "colseg" => Some(SEGMENTS[SEG.with(Cell::get)].into()),
         _ => None,
     }
 }
