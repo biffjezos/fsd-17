@@ -55,6 +55,8 @@ let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
 await tap('#menu-btn');
 const where = async () => {
+  // the Live button closes the settings window, and the statistics are only redrawn while it is open
+  if (!(await page.evaluate(() => document.getElementById('settings').classList.contains('show')))) await tap('#menu-btn');
   await tap('.fsd-nav[data-pane=about]');
   await tap('.fsd-nav[data-pane=dev]');
   return page.evaluate(() => {
