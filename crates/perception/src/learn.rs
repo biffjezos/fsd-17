@@ -800,12 +800,22 @@ impl Learn {
         let text = b64(&weights_of(net));
         let st = storage().ok_or("the browser has no storage")?;
         st.set_item(&key(self.size, self.arch), &text)
-            .map_err(|_| "the browser refused to store the model (full?)".to_string())?;
+            .map_err(|e| {
+                format!(
+                    "the browser refused to store the model: {} (the browser's storage is full: other saved models or settings use it)",
+                    crate::err_text(&e)
+                )
+            })?;
         st.set_item(
             &format!("{}-steps", key(self.size, self.arch)),
             &self.steps.to_string(),
         )
-        .map_err(|_| "the browser refused to store the step count".to_string())?;
+        .map_err(|e| {
+            format!(
+                "the browser refused to store the step count: {}",
+                crate::err_text(&e)
+            )
+        })?;
         self.saved_steps = self.steps;
         Ok(text.len())
     }
@@ -1201,7 +1211,7 @@ async fn report(steps_done: usize, control: Option<f64>) {
         l.evaluate(false);
         if !frozen() {
             if let Err(e) = l.save() {
-                crate::status(&format!("The model was not saved: {e}"), true);
+                status(&format!("The model was NOT saved: {e}"), true);
             }
         }
         let held = l.held.unwrap_or_default();

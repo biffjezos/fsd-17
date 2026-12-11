@@ -5,7 +5,7 @@
 //  2 the reported bug: Speed off hides the speed number and unit, and the camera button stays visible and is the element under its own centre point
 //  3 the choices survive a reload (stored per switch)
 //  4 "Settings of one view" shows only the block of the chosen view; settings open on the view that is on screen
-//  5 the menu button has no switch and is never hidden
+//  5 the menu button has a switch; off makes it invisible (ui-ghost) but it is never display:none and can still be tapped
 //  6 the old Quiet tab is gone (its settings are under Views, Quiet)
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -90,8 +90,19 @@ await page.evaluate(() => document.getElementById('menu-btn').dispatchEvent(new 
 await page.waitForTimeout(300);
 check('4 with the Render view on screen the settings open on Render', (await blocks()) === 'render', await blocks());
 // 5 menu button
-const five = await page.evaluate(() => ({ sw: !!document.querySelector('#pane-view input[id*=menu]'), cls: document.getElementById('menu-btn').classList.contains('ui-off') }));
-check('5 the menu button has no switch and is shown', !five.sw && !five.cls);
+const five = await page.evaluate(async () => {
+  const sw = document.getElementById('sw-ui-menu');
+  const hadSwitch = !!sw;
+  sw.click();
+  await new Promise((r) => setTimeout(r, 200));
+  const b = document.getElementById('menu-btn');
+  const r = { hadSwitch, ghost: b.classList.contains('ui-ghost'), off: b.classList.contains('ui-off'), opacity: getComputedStyle(b).opacity, display: getComputedStyle(b).display };
+  sw.click();
+  await new Promise((r) => setTimeout(r, 200));
+  r.back = !b.classList.contains('ui-ghost');
+  return r;
+});
+check('5 the menu button has a switch; off = invisible but still there, on restores it', five.hadSwitch && five.ghost && !five.off && five.opacity === '0' && five.display !== 'none' && five.back, JSON.stringify(five));
 // 6 no Quiet tab
 check('6 no Quiet tab, no Quiet pane', await page.evaluate(() => !document.querySelector('.fsd-nav[data-pane=quiet]') && !document.getElementById('pane-quiet')));
 

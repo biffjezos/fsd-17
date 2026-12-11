@@ -75,11 +75,14 @@ pids=()
 for n in 196 266; do
   for scene in outdoor indoor; do
     src=$(find_bpk "metric_${scene}_$n.bpk")
-    gzip -6 -c "$src" > "$OUT/depth_${scene}_$n.bpk.gz" & pids+=($!)
+    gzip -6 -n -c "$src" > "$OUT/depth_${scene}_$n.bpk.gz" & pids+=($!)
   done
 done
-gzip -6 -c "$SEG" > "$OUT/seg_cityscapes_b0.bpk.gz" & pids+=($!)
+gzip -6 -n -c "$SEG" > "$OUT/seg_cityscapes_b0.bpk.gz" & pids+=($!)
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
 [ "$fail" = 0 ] || { echo "compressing the weights failed"; exit 4; }
+# the page keeps the downloaded weights in the browser and downloads again only when this list says the file changed
+# (gzip -n: no file name or time in the header, so the same weights give the same bytes)
+( cd "$OUT" && { echo "{"; sha256sum *.bpk.gz | awk '{printf "%s  \"%s\": \"%s\"", (NR>1?",\n":""), $2, $1}'; echo; echo "}"; } > weights.json )
 ls -la "$OUT"

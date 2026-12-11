@@ -191,6 +191,25 @@ fn set_class(id: &str, class: &str, on: bool) {
 fn status(text: &str, bad: bool) {
     el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(text));
     set_class("fsd-status", "bad", bad);
+    // the settings window covers the status line: the same message shows inside it. An error stays for a while, so that the progress
+    // messages of a network that loads in the background do not wipe it before it was read.
+    if bad {
+        hold_message();
+    }
+    if bad || now() >= HOLD_UNTIL.with(Cell::get) {
+        el::<web_sys::HtmlElement>("set-msg").set_text_content(Some(text));
+        set_class("set-msg", "d-none", text.is_empty());
+        set_class("set-msg", "bad", bad);
+    }
+}
+
+thread_local! {
+    static HOLD_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// The message in the settings window is not replaced by a plain progress message for the next 10 seconds.
+fn hold_message() {
+    HOLD_UNTIL.with(|h| h.set(now() + 10_000.0));
 }
 
 fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
@@ -268,6 +287,7 @@ fn sync_groups() {
 
 /// Switches the view (from the selector or the code), starts or stops the GPS as the map needs it.
 fn set_view(v: usize) {
+    status("", false); // a message of the last view does not follow to the next one
     settings::set("view", VIEW_NAMES[v]);
     sync_groups();
     show_view();
@@ -354,6 +374,7 @@ fn init_viewbar() {
 
 /// A button of a group was pressed.
 fn choose(group: &str, value: &str) {
+    HOLD_UNTIL.with(|h| h.set(0.0)); // a new action: its message replaces the old one
     let model_change = matches!(group, "compute" | "depthsize" | "segsize" | "scene");
     if model_change && BUSY.with(Cell::get) {
         status(
@@ -392,10 +413,6 @@ fn choose(group: &str, value: &str) {
             }
             settings::set("setview", VIEW_NAMES[v]);
         }
-        "source" => {
-            settings::set("source", if value == "file" { "file" } else { "cam" });
-            learn::update_label();
-        }
         _ => {
             let key = setting_key(group);
             if !settings::set(&key, value) || apply(&key) {
@@ -412,23 +429,21 @@ fn choose(group: &str, value: &str) {
 fn apply(key: &str) -> bool {
     match key {
         "compute" | "threads" if reload_needed(key, &settings::get(key)) => {
-            let _ = win().location().reload();
+            reload_with_notice(key);
             return true;
         }
         "compute" => {
             // networks loaded for the other backend are dropped
             LOADED.with(|l| *l.borrow_mut() = None);
             seg::reset();
-            status(
-                "Compute changed: the networks load again when they are needed",
-                false,
-            );
+            preload();
         }
         "depthsize" | "scene" => {
             LOADED.with(|l| *l.borrow_mut() = None);
-            status("The depth network loads again when it is needed", false);
+            preload();
         }
-        "segsize" => status("", false),
+        "segsize" => preload(),
+        "source" => learn::update_label(),
         "motion" => status(
             if settings::is("motion", "on") {
                 "Motion on: it starts with the next Live (it needs the depth network)"
@@ -785,7 +800,7 @@ fn depth_tier() -> usize {
 /// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches):
 /// the setting that shows it and the element. A hidden element only gets the class `ui-off`, so its own logic (training label, legend,
 /// centre button) goes on.
-const UI_TOGGLES: [(&str, &str); 8] = [
+const UI_TOGGLES: [(&str, &str); 15] = [
     ("ui-live", "pc-live"),
     ("ui-train", "pc-train"),
     ("ui-status", "fsd-status"),
@@ -794,11 +809,24 @@ const UI_TOGGLES: [(&str, &str); 8] = [
     ("ui-build", "build"),
     ("ui-legend", "legend"),
     ("ui-centre", "centerbtn"),
+    ("ui-menu", "menu-btn"),
+    ("ui-unit", "spd-unit"),
+    ("ui-hint", "hint"),
+    ("ui-qclock", "q-time"),
+    ("ui-qdate", "q-date"),
+    ("ui-qplayer", "q-player"),
+    ("ui-qtitle", "q-title"),
 ];
 
 fn apply_ui(key: &str) {
     if let Some((_, target)) = UI_TOGGLES.iter().find(|(s, _)| *s == key) {
-        set_class(target, "ui-off", !settings::on(key));
+        // the menu button stays where it is and can be tapped when it is invisible: the settings must stay reachable
+        let class = if key == "ui-menu" {
+            "ui-ghost"
+        } else {
+            "ui-off"
+        };
+        set_class(target, class, !settings::on(key));
     }
 }
 
@@ -865,6 +893,110 @@ fn is_isolated() -> bool {
         .ok()
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+}
+
+/// The page loads one of two builds, so a change of Compute or CPU threads reloads it. Says so first, and after the reload says what is
+/// running now (the settings window opens again on the same pane).
+fn reload_with_notice(key: &str) {
+    let what = match key {
+        "compute" if settings::is("compute", "gpu") => {
+            "Compute: WebGPU. The page reloaded to load the build with WebGPU."
+        }
+        "compute" => "Compute: CPU. The page reloaded to load the multi-threaded CPU build.",
+        _ => "CPU threads changed. The page reloaded to start the thread pool again.",
+    };
+    if let Some(s) = win().session_storage().ok().flatten() {
+        if let Err(e) = s.set_item("fsd-notice", what) {
+            status(
+                &format!(
+                    "Could not leave a note for after the reload: {}",
+                    err_text(&e)
+                ),
+                true,
+            );
+        }
+    }
+    status("Switching the build: the page reloads in a moment…", false);
+    wasm_bindgen_futures::spawn_local(async {
+        sleep(900).await;
+        if let Err(e) = win().location().reload() {
+            status(
+                &format!("The page could not reload: {}", err_text(&e)),
+                true,
+            );
+        }
+    });
+}
+
+/// After a reload that a setting asked for: says what happened and opens the settings window again.
+fn show_notice() {
+    let Some(s) = win().session_storage().ok().flatten() else {
+        return;
+    };
+    if let Ok(Some(text)) = s.get_item("fsd-notice") {
+        let _ = s.remove_item("fsd-notice");
+        open_settings();
+        show_pane("dev");
+        status(&format!("{text} (build: {})", backend_name()), false);
+        hold_message();
+    }
+}
+
+thread_local! {
+    static PRELOADING: Cell<bool> = const { Cell::new(false) };
+    static PRELOAD_AGAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Loads the networks the settings name (the depth network of the chosen scene and size, the segmentation weights) in the background.
+/// Called when the page starts and whenever such a setting changes; a view or the camera never starts a download.
+fn preload() {
+    if PRELOADING.with(|p| p.replace(true)) {
+        PRELOAD_AGAIN.with(|a| a.set(true)); // a load is running: look at the settings again when it ends
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        loop {
+            PRELOAD_AGAIN.with(|a| a.set(false));
+            let r: Result<(), JsValue> = async {
+                if LOADED.with(|l| l.borrow().is_none()) {
+                    status("Loading the depth network…", false);
+                    load().await?;
+                }
+                if !seg::loaded() {
+                    status("Loading the segmentation network…", false);
+                    seg::ready().await?;
+                }
+                Ok(())
+            }
+            .await;
+            match r {
+                Ok(()) => status("Networks loaded", false),
+                Err(e) => {
+                    let m = format!("Loading the networks failed: {}", err_text(&e));
+                    out(&m);
+                    status(&m, true);
+                }
+            }
+            if !PRELOAD_AGAIN.with(Cell::get) {
+                break;
+            }
+        }
+        PRELOADING.with(|p| p.set(false));
+    });
+}
+
+/// The networks a view needs must already be loaded (see `preload`): waits for a load that is running, says so when there is none.
+async fn need_networks(depth: bool, seg_net: bool) -> Result<(), JsValue> {
+    while PRELOADING.with(Cell::get) {
+        sleep(100).await;
+    }
+    if depth && LOADED.with(|l| l.borrow().is_none()) {
+        return Err("The depth network is not loaded. Change Depth scene or size in Settings to load it again.".into());
+    }
+    if seg_net && !seg::loaded() {
+        return Err("The segmentation network is not loaded. Change Segmentation size in Settings to load it again.".into());
+    }
+    Ok(())
 }
 
 /// Whether choosing this value for a setting reloads the page. The page loads one of two builds (the one-line loader in index.html looks
@@ -988,7 +1120,7 @@ pub fn main() {
             .and_then(|f| f.get(0))
             .is_some_and(|f| f.type_().starts_with("video"));
         if is_video && !LIVE.with(Cell::get) {
-            settings::set("source", "file");
+            let _ = settings::set("source", "file");
             sync_groups();
             show_speed();
         }
@@ -1000,7 +1132,7 @@ pub fn main() {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = keep::save(&f).await {
                     status(
-                        &format!("The picked file could not be kept for the next visit: {e:?}"),
+                        &format!("The file was not kept for the next visit: {}", err_text(&e)),
                         true,
                     );
                 }
@@ -1011,12 +1143,26 @@ pub fn main() {
     pick.forget();
     // the file picked in the last visit comes back
     wasm_bindgen_futures::spawn_local(async {
-        if let Ok(Some(f)) = keep::load().await {
-            let input = el::<HtmlInputElement>("pc-file");
-            if input.files().is_none_or(|l| l.length() == 0) {
-                let _ = keep::fill(&input, &f);
+        match keep::load().await {
+            Ok(Some(f)) => {
+                let input = el::<HtmlInputElement>("pc-file");
+                if input.files().is_none_or(|l| l.length() == 0) {
+                    if let Err(e) = keep::fill(&input, &f) {
+                        status(
+                            &format!("The kept file could not be put back: {}", err_text(&e)),
+                            true,
+                        );
+                    }
+                }
             }
+            Ok(None) => {}
+            Err(e) => status(
+                &format!("The kept file could not be read: {}", err_text(&e)),
+                true,
+            ),
         }
+        show_notice();
+        preload();
     });
     on("stats-reset", Box::new(stats::reset));
     each("[data-copy]", |e| {
@@ -1104,6 +1250,61 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
         }
         BUSY.with(|b| b.set(false));
     });
+}
+
+/// A text file that is always asked from the server (never from the browser's own cache).
+async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
+    let init = js_sys::Object::new();
+    js_sys::Reflect::set(&init, &"cache".into(), &"no-store".into())?;
+    let p: js_sys::Promise =
+        call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(p).await?.dyn_into()?;
+    if !r.ok() {
+        return Err(format!("{url}: HTTP {}", r.status()).into());
+    }
+    JsFuture::from(r.text()?)
+        .await?
+        .as_string()
+        .ok_or_else(|| JsValue::from_str(&format!("{url} is not text")))
+}
+
+/// A weights file of the build (`url` is `<dir>/<name>`). The download is kept in the browser's cache storage together with its
+/// sha256 from `<dir>/weights.json`, and is used again for as long as the build still publishes that sha256: the 57 MB come over the
+/// network once, not at every start and every new build.
+pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
+    let (dir, name) = url.rsplit_once('/').unwrap_or(("", url));
+    let manifest = js_sys::JSON::parse(&fetch_text_fresh(&format!("{dir}/weights.json")).await?)?;
+    let want = get(&manifest, name)
+        .as_string()
+        .ok_or_else(|| JsValue::from_str(&format!("{dir}/weights.json has no entry for {name}")))?;
+    match keep::get_bytes("fsd-weights", name).await {
+        Ok(Some((bytes, sha))) if sha == want => {
+            out(&format!(
+                "{name}: the copy kept in this browser is current ({:.0} MB).",
+                bytes.len() as f64 / 1e6
+            ));
+            return Ok(bytes);
+        }
+        Ok(_) => {}
+        Err(e) => status(
+            &format!(
+                "The kept copy of {name} could not be read: {}",
+                err_text(&e)
+            ),
+            true,
+        ),
+    }
+    let bytes = fetch_bytes(url).await?;
+    if let Err(e) = keep::put_bytes("fsd-weights", name, &bytes, &want).await {
+        status(
+            &format!(
+                "{name} could not be kept in this browser, it downloads again next time: {}",
+                err_text(&e)
+            ),
+            true,
+        );
+    }
+    Ok(bytes)
 }
 
 async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
@@ -1199,6 +1400,16 @@ async fn load() -> Result<(), JsValue> {
     LOADING.with(|b| b.set(true));
     let r = load_now().await;
     LOADING.with(|b| b.set(false));
+    // a setting changed while the weights came in: what arrived is not what is wanted now
+    let stale = LOADED.with(|l| {
+        l.borrow()
+            .as_ref()
+            .is_some_and(|x| x.tier != depth_tier() || x.backend != backend_name())
+    });
+    if r.is_ok() && stale {
+        LOADED.with(|l| *l.borrow_mut() = None);
+        return Err("A setting changed while the network was loading: it loads again".into());
+    }
     r
 }
 
@@ -1210,7 +1421,7 @@ async fn load_now() -> Result<(), JsValue> {
     let device: Device = crate::make_device(want_gpu).await?;
     let t1 = now();
     out("Downloading the network (about 50 MB)…");
-    let gz = fetch_bytes(DEPTH_TIERS[tier].2).await?;
+    let gz = fetch_weights(DEPTH_TIERS[tier].2).await?;
     let t2 = now();
     out(&format!("Unpacking {:.0} MB…", gz.len() as f64 / 1e6));
     let mut raw = Vec::with_capacity(gz.len() * 2);
@@ -1554,9 +1765,7 @@ async fn run() -> Result<(), JsValue> {
         .and_then(|f| f.get(0))
         .ok_or("Choose an image or a video first.")?;
     close_settings();
-    if LOADED.with(|l| l.borrow().is_none()) {
-        load().await?;
-    }
+    need_networks(true, false).await?;
     out("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
     let mut log = format!("{cut_note}\n");
@@ -1791,14 +2000,7 @@ async fn live() -> Result<(), JsValue> {
                 both || view == 2 || render || (settings::is("motion", "on") && view < 3),
                 both || view == 1 || render,
             );
-            if use_depth && LOADED.with(|l| l.borrow().is_none()) {
-                status("Loading the depth network (57 MB the first time)…", false);
-                load().await?;
-            }
-            if use_seg && !seg::loaded() {
-                status("Loading the segmentation network (14 MB the first time)…", false);
-                seg::ready().await?;
-            }
+            need_networks(use_depth, use_seg).await?;
             if view == 3 || view == 5 {
                 // the map, the render grid and the quiet view need no picture: keep the camera or video running, do not compute
                 stats::refresh();

@@ -59,6 +59,8 @@ pub static DEFS: &[Def] = &[
     // compute
     choice("compute", "cpu", &["cpu", "gpu"]),
     choice("threads", "all", &["all", "half"]),
+    // where the picture comes from: the camera or a video file
+    choice("source", "cam", &["cam", "file"]),
     // the networks
     choice("scene", "outdoor", &["outdoor", "indoor"]),
     choice("depthsize", "1", &["0", "1"]),
@@ -74,7 +76,6 @@ pub static DEFS: &[Def] = &[
     // what is on the screen: the view, the view whose settings are open, camera or video file
     choice("view", "camera", VIEWS),
     choice("setview", "camera", VIEWS),
-    choice("source", "cam", &["cam", "file"]),
     choice("units", "kmh", &["kmh", "mph"]),
     flag("speed", true),
     flag("ui-live", true),
@@ -85,6 +86,13 @@ pub static DEFS: &[Def] = &[
     flag("ui-build", true),
     flag("ui-legend", true),
     flag("ui-centre", true),
+    flag("ui-menu", true),
+    flag("ui-unit", true),
+    flag("ui-hint", true),
+    flag("ui-qclock", true),
+    flag("ui-qdate", true),
+    flag("ui-qplayer", true),
+    flag("ui-qtitle", true),
     // colours of the Render view, one per segment
     choice("colseg", "ground", SEGMENT_NAMES),
     choice("colour-ground", "classes", COLOURS),
@@ -227,15 +235,21 @@ pub fn set(key: &str, value: &str) -> bool {
     };
     VALUES.with(|v| v.borrow_mut().insert(d.key, value.to_string()));
     STORED.with(|s| s.borrow_mut().insert(d.key));
-    // a refused write (private mode, storage full) is said: the setting then holds for this visit only
+    // a setting that cannot be stored is still applied for this visit, but never silently: the user is told it will be gone
     match storage() {
         Some(st) => {
-            if st.set_item(&storage_key(key), value).is_err() {
-                crate::status(&format!("The browser refused to store the setting {key}: it holds until the page is closed"), true);
+            if let Err(e) = st.set_item(&storage_key(key), value) {
+                crate::status(
+                    &format!(
+                        "NOT SAVED: the browser refused to store the setting {key} ({}). It is lost when the page reloads.",
+                        crate::err_text(&e)
+                    ),
+                    true,
+                );
             }
         }
         None => crate::status(
-            "The browser has no storage: settings hold until the page is closed",
+            &format!("NOT SAVED: this browser gives the page no storage, so {key} is lost when the page reloads."),
             true,
         ),
     }
