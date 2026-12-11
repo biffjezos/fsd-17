@@ -14,10 +14,27 @@ Live: <https://biffjezos.github.io/fsd-17/>
 | Recorder and replay (video, motion sensors and GPS on one clock) | done |
 | Perception in Rust: depth and segmentation, live camera | done |
 | Ego-motion (how the camera moved, without a gyroscope) | library and experimental setting; not accurate enough yet |
-| Rolling top-down memory of the scene | not started |
-| Learned overhead renderer | not started (the Render view is an empty grid) |
+| Rolling top-down memory of the scene | built: the Render view draws it as coloured cells and boxes you can rotate and zoom; accuracy not yet measured on real rides |
+| Learned overhead renderer | not started |
 
-So today the app shows what the networks see in the camera picture. The overhead view itself is the next two stages.
+So today the app shows what the networks see and a rough 3D map built from them. The learned renderer that would redraw the scene realistically is the last stage.
+
+## Examples
+
+A phone video of a walk on a pavement beside a two-lane street (Input, Depth, Segmentation, then the Render view, which builds a map of the street from the pictures):
+
+| Input | Depth | Segmentation | Render |
+|---|---|---|---|
+| ![camera picture](docs/img/walk-input.png) | ![depth, near to far](docs/img/walk-depth.png) | ![segmentation](docs/img/walk-segmentation.png) | ![render, seen from above](docs/img/walk-render.png) |
+
+The map is rough: the street bends although the walk was straight (heading drift), the scale comes from the depth network and is only approximate,
+and a picture takes about 5 s on a budget phone, so the map is built from few pictures. The Render view can be turned, tilted and zoomed with one or two fingers.
+
+![render of the same walk, tilted, while playing](docs/img/walk-render-landscape.png)
+
+A generated (synthetic) video of a walk in the woods, rendered the same way:
+
+![render of a generated walk](docs/img/generated-walk-render.png)
 
 ## What the app does
 
