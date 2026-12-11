@@ -1477,7 +1477,8 @@ async fn start_camera() -> Result<JsValue, JsValue> {
     Err("the camera gave no picture".into())
 }
 
-/// Plays the picked video file (looping) in the hidden video element; the live loop reads its frames like a camera's.
+/// Opens the picked video file in the hidden video element (paused on its first picture); the live loop reads its frames like a camera's
+/// and sets its speed with `pace_video`.
 /// Black bars baked into a file are not cut here.
 async fn start_video() -> Result<JsValue, JsValue> {
     let file = el::<HtmlInputElement>("pc-file")
@@ -1487,12 +1488,15 @@ async fn start_video() -> Result<JsValue, JsValue> {
         .ok_or("Pick a video file in the menu under Input first.")?;
     let url = web_sys::Url::create_object_url_with_blob(&file)?;
     let v: web_sys::HtmlVideoElement = el("pc-video");
-    v.set_loop(true);
+    v.set_loop(false);
+    v.set_playback_rate(1.0);
     v.set_src(&url);
     let pl: js_sys::Promise = call(v.as_ref(), "play", &[])?.dyn_into()?;
     JsFuture::from(pl).await?;
     for _ in 0..100 {
         if v.video_width() > 0 {
+            // wait on the first picture: the networks may take half a minute to load, and the clip must not run meanwhile
+            let _ = call(v.as_ref(), "pause", &[]);
             return Ok(JsValue::from_str(&url));
         }
         sleep(50).await;
@@ -1567,6 +1571,24 @@ async fn motion_loop() {
     }
 }
 
+/// Clip seconds per picture the memory should get from a video file. About 0.5 s is half a metre of walking.
+const CLIP_S_PER_PICTURE: f64 = 0.5;
+
+/// Sets the speed of a video FILE so that the clip advances by about `CLIP_S_PER_PICTURE` while a network pass runs
+/// (`pass_ms` = whole time of the last picture, `None` = nothing is computed: real time). A phone needs 5 s per picture:
+/// at real time a 30 s clip would give 6 pictures and the tracker would work with depth that is seconds old in clip time.
+fn pace_video(pass_ms: Option<f64>) {
+    let v: web_sys::HtmlVideoElement = el("pc-video");
+    let rate = match pass_ms {
+        Some(ms) if ms > 0.0 => (CLIP_S_PER_PICTURE * 1000.0 / ms).clamp(0.0625, 1.0),
+        _ => 1.0,
+    };
+    v.set_playback_rate(rate);
+    if v.paused() && !v.ended() {
+        let _ = call(v.as_ref(), "play", &[]);
+    }
+}
+
 /// Camera loop: grab a frame, run what the view needs, draw it full screen, repeat until the button is pressed again.
 async fn live() -> Result<(), JsValue> {
     close_settings();
@@ -1601,6 +1623,7 @@ async fn live() -> Result<(), JsValue> {
     let (mut ema_gap, mut prev_start) = (0.0f64, None::<f64>);
     let mut last_text = String::new();
     let mut result: Result<(), JsValue> = Ok(());
+    let mut finished = false;
     while LIVE.with(Cell::get) {
         let t_frame = now();
         let mut idle = false;
@@ -1623,6 +1646,7 @@ async fn live() -> Result<(), JsValue> {
             if view == 3 || view == 5 {
                 // the map, the render grid and the quiet view need no picture: keep the camera or video running, do not compute
                 stats::refresh();
+                idle = true;
                 sleep(250).await;
                 return Ok(());
             }
@@ -1730,6 +1754,14 @@ async fn live() -> Result<(), JsValue> {
             result = Err(e);
             break;
         }
+        if from_file {
+            let v: web_sys::HtmlVideoElement = el("pc-video");
+            if v.ended() {
+                finished = true;
+                break;
+            }
+            pace_video(if idle { None } else { Some(ema_f) });
+        }
         // camera only: no network ran, so do not spin the CPU; about 60 pictures a second is plenty
         sleep(if idle { 16 } else { 0 }).await;
     }
@@ -1745,7 +1777,14 @@ async fn live() -> Result<(), JsValue> {
     show_speed();
     if result.is_ok() {
         status("", false);
-        out(&format!("Live stopped.\n{last_text}"));
+        out(&format!(
+            "{}\n{last_text}",
+            if finished {
+                "The video has ended."
+            } else {
+                "Live stopped."
+            }
+        ));
     }
     result
 }

@@ -103,7 +103,9 @@ pub fn speed_text(gps: Option<f64>) -> String {
         Some(path / span)
     });
     match (map, gps) {
-        (Some(a), Some(g)) if g > 0.3 => format!("speed: map {a:.1} m/s, GPS {g:.1} m/s (x{:.2})", a / g),
+        (Some(a), Some(g)) if g > 0.3 => {
+            format!("speed: map {a:.1} m/s, GPS {g:.1} m/s (x{:.2})", a / g)
+        }
         (Some(a), Some(g)) => format!("speed: map {a:.1} m/s, GPS {g:.1} m/s"),
         (Some(a), None) => format!("speed: map {a:.1} m/s, no GPS speed"),
         (None, _) => "speed: not enough path yet".into(),
@@ -179,7 +181,11 @@ pub fn reset() {
 
 /// How many people, riders, motorcycles and bicycles are tracked right now.
 pub fn movers_count() -> usize {
-    MEM.with(|m| m.borrow().as_ref().map_or(0, |m| m.movers.alive(m.grid.now).len()))
+    MEM.with(|m| {
+        m.borrow()
+            .as_ref()
+            .map_or(0, |m| m.movers.alive(m.grid.now).len())
+    })
 }
 
 /// How many pictures the memory holds, for the status line.
@@ -254,7 +260,8 @@ pub fn integrate(
         };
         d.z.iter_mut().for_each(|v| *v *= k);
         let ps = mem.advance(p, k, t_s);
-        mem.grid.integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
+        mem.grid
+            .integrate(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         mem.movers
             .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
         // where the camera looks, in the ground plane (right positive)
@@ -544,7 +551,13 @@ impl Cam {
         let right = dx * self.rh[0] + dz * self.rh[1];
         let fwd = along * self.cos_t - dy * self.sin_t;
         let up = along * self.sin_t + dy * self.cos_t;
-        (fwd > 0.5).then(|| (self.cx + self.f * right / fwd, self.cy - self.f * up / fwd, fwd))
+        (fwd > 0.5).then(|| {
+            (
+                self.cx + self.f * right / fwd,
+                self.cy - self.f * up / fwd,
+                fwd,
+            )
+        })
     }
 }
 
@@ -679,8 +692,17 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
     for &(_, x, z, v, half) in &tall {
         // a vehicle is not higher than a lorry; everything else is capped at 10 m
-        let top = (v.height as f64).min(if matches!(v.class, 13..=16) { 3.5 } else { 10.0 });
-        let corners = [(x - half, z - half), (x + half, z - half), (x + half, z + half), (x - half, z + half)];
+        let top = (v.height as f64).min(if matches!(v.class, 13..=16) {
+            3.5
+        } else {
+            10.0
+        });
+        let corners = [
+            (x - half, z - half),
+            (x + half, z - half),
+            (x + half, z + half),
+            (x - half, z + half),
+        ];
         // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
         let normals = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
         for k in 0..4 {
@@ -721,8 +743,16 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // the rider: an arrowhead on the ground pointing the way it travels
     let (s, c) = rider_yaw.to_radians().sin_cos();
-    let at = |right: f64, fwd: f64| cam.project(pos[0] + right * c + fwd * s, 0.0, pos[2] - right * s + fwd * c);
-    if let [Some(a), Some(b), Some(m), Some(d)] = [at(0.0, 1.6), at(0.55, -0.7), at(0.0, -0.2), at(-0.55, -0.7)] {
+    let at = |right: f64, fwd: f64| {
+        cam.project(
+            pos[0] + right * c + fwd * s,
+            0.0,
+            pos[2] - right * s + fwd * c,
+        )
+    };
+    if let [Some(a), Some(b), Some(m), Some(d)] =
+        [at(0.0, 1.6), at(0.55, -0.7), at(0.0, -0.2), at(-0.55, -0.7)]
+    {
         ctx.set_fill_style_str("rgba(90,140,255,.95)");
         ctx.set_shadow_color("rgba(90,140,255,.8)");
         ctx.set_shadow_blur(14.0);

@@ -50,6 +50,8 @@ page.on('pageerror', (e) => errs.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+// with service workers blocked the loading screen stays up until its 10 s fallback (the page waits for a reload that never comes)
+await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 40000 });
 let fails = 0;
 const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL ') + msg); };
 const click = (sel) => page.dispatchEvent(sel, 'click');
