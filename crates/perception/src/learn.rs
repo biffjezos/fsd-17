@@ -1405,13 +1405,16 @@ pub(crate) fn setting_changed(key: &str) {
                 if seg == 0 {
                     crate::render::with_grid(|g, p| with(|l| l.repaint(g, p)));
                 } else {
+                    // the buttons do not allow it; a stored value from elsewhere is refused loudly, not kept
+                    settings::set(key, "classes");
                     status(
                         &format!(
-                            "No model for {} yet: Learned keeps the class colours",
+                            "{}: Learned has no model, set back to Classes",
                             SEGMENTS[seg]
                         ),
-                        false,
+                        true,
                     );
+                    crate::sync_groups();
                 }
             }
             crate::render::redraw_now();

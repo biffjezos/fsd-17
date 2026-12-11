@@ -261,15 +261,80 @@ fn group_value(g: &str) -> String {
     settings::get(&setting_key(g))
 }
 
-/// Marks the active button of every button group.
+/// Why a choice cannot be made now (None = it can). The contradicting combinations are greyed out in the settings and refused
+/// in `choose`: Camera colours and Classes need no network; Learned needs a model, and only the street and sidewalk have one;
+/// which model paints it (Baseline, Regression, Diffusion) only matters while the street and sidewalk are Learned or being trained.
+fn blocked(group: &str, value: &str) -> Option<&'static str> {
+    let ground = settings::is("colseg", "ground");
+    match group {
+        "gview" if value == "learned" && !ground => Some(
+            "Only the street and sidewalk have a learned model; the other segments use Classes or Camera colours",
+        ),
+        "trainarch" if !ground => {
+            Some("The learned model paints the street and sidewalk: choose that segment")
+        }
+        "trainarch"
+            if !settings::is("colour-ground", "learned") && !settings::on("train") =>
+        {
+            Some("Set the colours of the street and sidewalk to Learned first (Classes and Camera colours need no model)")
+        }
+        _ => None,
+    }
+}
+
+/// The controls of the trainer that mean nothing for the Baseline (it has no network: nothing to train, save or size).
+const TRAINER_ONLY: &[&str] = &[
+    "train-more",
+    "train-control",
+    "ground-save",
+    "ground-load",
+    "ground-export",
+    "ground-import",
+    "ground-server",
+    "ground-reset",
+    "sw-freeze",
+];
+
+/// Marks the active button of every button group and greys out what cannot be chosen now.
 fn sync_groups() {
+    let baseline = learn::baseline_selected();
     each("[data-group]", |e| {
         let g = e.get_attribute("data-group").unwrap_or_default();
         let v = e.get_attribute("data-value").unwrap_or_default();
         let _ = e
             .class_list()
             .toggle_with_force("active", group_value(&g) == v);
+        let why = blocked(&g, &v).or(if g == "trainsize" && baseline {
+            Some("The Baseline has no network: it has no size")
+        } else {
+            None
+        });
+        if matches!(g.as_str(), "gview" | "trainarch" | "trainsize") {
+            if let Ok(b) = e.dyn_into::<web_sys::HtmlButtonElement>() {
+                b.set_disabled(why.is_some());
+                match why {
+                    Some(w) => b.set_title(w),
+                    None => {
+                        let _ = b.remove_attribute("title");
+                    }
+                }
+            }
+        }
     });
+    for id in TRAINER_ONLY {
+        if let Some(e) = doc().get_element_by_id(id) {
+            if let Some(b) = e.dyn_ref::<web_sys::HtmlButtonElement>() {
+                b.set_disabled(baseline);
+            } else if let Some(i) = e.dyn_ref::<HtmlInputElement>() {
+                i.set_disabled(baseline);
+            }
+            if baseline {
+                let _ = e.set_attribute("title", "The Baseline has no network: nothing to train");
+            } else {
+                let _ = e.remove_attribute("title");
+            }
+        }
+    }
     let sv = VIEW_NAMES[setview()];
     each(".vset", |e| {
         let _ = e
@@ -409,6 +474,10 @@ fn choose(group: &str, value: &str) {
             settings::set("setview", VIEW_NAMES[v]);
         }
         _ => {
+            if let Some(why) = blocked(group, value) {
+                status(why, true);
+                return;
+            }
             let key = setting_key(group);
             if !settings::set(&key, value) || apply(&key) {
                 return;
@@ -469,8 +538,14 @@ fn apply(key: &str) -> bool {
         "speed" => update_gps(),
         "dev" => apply_dev(),
         "quiet-show" => quiet::apply_show(settings::on("quiet-show")),
-        "trainsize" | "trainarch" | "train" | "train-cam" => learn::setting_changed(key),
-        k if k.starts_with("colour-") => learn::setting_changed(k),
+        "trainsize" | "trainarch" | "train" | "train-cam" => {
+            learn::setting_changed(key);
+            sync_groups();
+        }
+        k if k.starts_with("colour-") => {
+            learn::setting_changed(k);
+            sync_groups();
+        }
         k if UI_TOGGLES.iter().any(|(s, _)| *s == k) => apply_ui(k),
         _ => {}
     }
@@ -1208,6 +1283,17 @@ pub fn main() {
     }
     // the screen of the last visit
     set_view(view());
+    // a colour setting of an earlier build that no longer exists (Learned on a segment without a model): say so, never keep it
+    for seg in learn::SEGMENTS.iter().skip(1) {
+        let key = format!("colour-{seg}");
+        if settings::is(&key, "learned") {
+            settings::set(&key, "classes");
+            status(
+                &format!("{seg}: Learned has no model, set back to Classes"),
+                true,
+            );
+        }
+    }
     el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&format!(
         "WebGPU in this browser: {}.",
         if gpu { "available" } else { "not available" }

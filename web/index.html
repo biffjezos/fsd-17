@@ -316,9 +316,15 @@
               <button class="btn btn-outline-primary" data-group="colseg" data-value="people">People and bikes</button>
             </div>
             <div class="seg mt-2" role="group">
-              <button class="btn btn-outline-primary" data-group="gview" data-value="classes">Classes</button>
-              <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours</button>
-              <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="classes">Classes<small class="d-block opacity-75">no network</small></button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours<small class="d-block opacity-75">no network</small></button>
+              <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned<small class="d-block opacity-75">needs a model</small></button>
+            </div>
+            <h2 class="mt-3">Learned by</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainarch" data-value="baseline">Baseline<small class="d-block opacity-75">no network</small></button>
+              <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression<small class="d-block opacity-75">small network</small></button>
+              <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion<small class="d-block opacity-75">small network</small></button>
             </div></div>
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="reuse" role="switch" id="sw-reuse"><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
             </div>
@@ -412,12 +418,7 @@
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="vehicles" disabled>Vehicles</button>
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="people" disabled>People and bikes</button>
             </div></div>
-            <div class="setting"><h2>Learned by</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression</button>
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion</button>
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="baseline">Baseline</button>
-            </div></div>
+            <div class="setting"><h2>Model</h2><div class="small">Chosen under Views, Colours of one segment, Learned by. The line under Model file says which one trains.</div></div>
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="freeze" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
             <div class="setting"><h2>Model size</h2>
             <div class="seg" role="group">

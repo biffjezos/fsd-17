@@ -41,7 +41,7 @@ const ls = (page, k) => page.evaluate((k) => localStorage.getItem(k), k);
 // Settings a page cannot change while the camera is live, or that reload the page, are still plain choices here (the page is idle).
 const CHOICES = {
   scene: 'indoor', depthsize: '0', segsize: '0', livenets: 'both', motion: 'on', mapsize: '1', camheight: '1.6', units: 'mph',
-  colseg: 'houses', 'colour-houses': 'camera', 'colour-green': 'learned', 'colour-vehicles': 'camera', 'colour-people': 'learned', 'colour-signs': 'camera',
+  colseg: 'houses', 'colour-houses': 'camera', 'colour-green': 'camera', 'colour-vehicles': 'camera', 'colour-people': 'camera', 'colour-signs': 'camera', 'colour-ground': 'learned', // Learned only exists for the street and sidewalk, and "Learned by" needs it
   trainsize: 'medium', trainarch: 'diffusion', power: 'saving',
   setview: 'map', source: 'file',
 };

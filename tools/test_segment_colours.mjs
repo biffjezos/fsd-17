@@ -27,7 +27,7 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 await ctx.addInitScript(() => { Object.defineProperty(window, 'DeviceOrientationEvent', { value: window.DeviceOrientationEvent }); });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
-await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); if (!localStorage.getItem('fsd-compute')) localStorage.setItem('fsd-compute', 'cpu'); });
 const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
@@ -40,6 +40,8 @@ await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 const tap = (sel) => page.dispatchEvent(sel, 'click');
+// the networks load at start (never from a click): wait for them
+await page.waitForFunction(() => /Networks loaded|failed|cannot start/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 300000 });
 await tap('[data-group=source][data-value=file]');
 await page.setInputFiles('#pc-file', video);
 if (process.env.GRAV) {
@@ -135,7 +137,7 @@ const where = await page.evaluate(() => {
     colNotInDev: !inP('[data-group=gview]', 'dev') && !inP('[data-group=colseg]', 'dev'),
     renderSettings: inP('[data-group=camheight]', 'view') && inP('[data-group=mapsize]', 'view') && !inP('[data-group=camheight]', 'dev') && !inP('[data-group=mapsize]', 'dev'),
     camHeightInRender: !!document.querySelector('.vset[data-view=render] [data-group=camheight]'),
-    where: { compute: sectionOf('[data-group=compute]'), threads: sectionOf('[data-group=threads]'), enable: sectionOf('#sw-train'), arch: sectionOf('[data-group=trainarch]'), source: sectionOf('[data-group=source]'), file: sectionOf('#pc-file'), scene: sectionOf('[data-group=scene]'), depth: sectionOf('[data-group=depthsize]'), stats: sectionOf('#stats'), motion: sectionOf('[data-group=motion]') },
+    where: { compute: sectionOf('[data-group=compute]'), threads: sectionOf('[data-group=threads]'), enable: sectionOf('#sw-train'), arch: sectionOf('[data-group=trainarch]'), archInViews: !!document.querySelector('#pane-view [data-group=trainarch]') && !!document.querySelector('#pane-view [data-group=gview]'), source: sectionOf('[data-group=source]'), file: sectionOf('#pc-file'), scene: sectionOf('[data-group=scene]'), depth: sectionOf('[data-group=depthsize]'), stats: sectionOf('#stats'), motion: sectionOf('[data-group=motion]') },
     oldTabs: ['model', 'input', 'train'].filter((p) => document.querySelector('.fsd-nav[data-pane=' + p + ']') || document.getElementById('pane-' + p)),
     devKeeps: inP('#sw-dev', 'dev') && inP('#stats', 'dev'),
   };
@@ -145,7 +147,7 @@ check('6 map size and camera height are Render view settings (Views), not in Dev
 check('6 Development has the sections Input source, Networks, Training, Diagnostics', JSON.stringify(where.sect) === JSON.stringify(['Input source', 'Networks', 'Training', 'Diagnostics']), where.sect.join(','));
 const W = where.where;
 check('6 source and file are under Input source', W.source === 'Input source' && W.file === 'Input source', JSON.stringify(W));
-check('6 compute (backend) and CPU threads are under Training', W.compute === 'Training' && W.threads === 'Training' && W.enable === 'Training' && W.arch === 'Training');
+check('6 compute (backend) and CPU threads are under Training; "Learned by" is in Views next to the colours', W.compute === 'Training' && W.threads === 'Training' && W.enable === 'Training' && W.arch === null && W.archInViews);
 check('6 scene, depth size and motion are under Networks, statistics under Diagnostics', W.scene === 'Networks' && W.depth === 'Networks' && W.motion === 'Networks' && W.stats === 'Diagnostics');
 check('6 there are no Model, Input or Training tabs any more', where.oldTabs.length === 0, where.oldTabs.join(','));
 check('6 only the ground can be trained', /ground:on/.test(where.trainSeg) && !/(houses|signs|green|vehicles|people):on/.test(where.trainSeg), where.trainSeg);
