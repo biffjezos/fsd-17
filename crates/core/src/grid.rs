@@ -30,6 +30,9 @@ struct Cell {
     far_w: f32,
     near: [f32; 3],
     near_w: f32,
+    /// summed picture colour of EVERY class seen at any distance (what a standing thing, a car or a tree looked like in the camera)
+    any: [f32; 3],
+    any_w: f32,
 }
 
 /// Ground seen from at least this far counts as the far view, from at most `NEAR_MAX` as the near view (metres on the ground from the camera).
@@ -50,6 +53,19 @@ impl Cell {
             far_w: 0.0,
             near: [0.0; 3],
             near_w: 0.0,
+            any: [0.0; 3],
+            any_w: 0.0,
+        }
+    }
+    fn add_any(&mut self, rgb: [u8; 3]) {
+        for k in 0..3 {
+            self.any[k] += rgb[k] as f32;
+        }
+        self.any_w += 1.0;
+        if self.any_w > COLOUR_CAP {
+            let k = COLOUR_CAP / self.any_w;
+            self.any.iter_mut().for_each(|v| *v *= k);
+            self.any_w = COLOUR_CAP;
         }
     }
     fn add_colour(&mut self, rgb: [u8; 3], dist: f32) {
@@ -80,6 +96,9 @@ pub struct CellSample {
     pub far_w: f32,
     pub near: Option<[f32; 3]>,
     pub near_w: f32,
+    /// the colour of any class, any distance (for standing things)
+    pub any: Option<[f32; 3]>,
+    pub any_w: f32,
 }
 
 /// One usable pixel lifted into the world: x, y (up), z, class, vote weight, picture colour, ground distance from the camera.
@@ -110,6 +129,8 @@ pub struct Mover {
     pub t_last: f32,
     /// how many pictures saw it
     pub seen: u32,
+    /// the mean picture colour of its pixels (0..255); black when the picture had no colours
+    pub colour: [u8; 3],
 }
 
 /// Things that move are not baked into the static memory (`DYNAMIC`); they are tracked here instead: every picture's blobs of person, rider,
@@ -156,6 +177,7 @@ impl Movers {
         r: &M3,
         p: &V3,
         t: f32,
+        rgb: Option<&[u8]>,
     ) {
         self.list.retain(|m| t - m.t_last <= self.keep_s);
         if depth.w == 0 || depth.h == 0 || lw == 0 || lh == 0 {
@@ -218,6 +240,21 @@ impl Movers {
             let wx = r[0][0] * c[0] + r[0][1] * c[1] + r[0][2] * c[2] + p[0];
             let wz = r[2][0] * c[0] + r[2][1] * c[1] + r[2][2] * c[2] + p[2];
             let (wx, wz) = (wx as f32, wz as f32);
+            // the mean colour of the blob, read from the picture at the depth size
+            let colour = rgb
+                .filter(|c| c.len() >= depth.w * depth.h * 3)
+                .map(|c| {
+                    let mut sum = [0u32; 3];
+                    for &i in &px {
+                        let (x, y) = (i % lw, i / lw);
+                        let o = ((y * depth.h / lh) * depth.w + x * depth.w / lw) * 3;
+                        for k in 0..3 {
+                            sum[k] += c[o + k] as u32;
+                        }
+                    }
+                    sum.map(|v| (v / px.len() as u32) as u8)
+                })
+                .unwrap_or([0, 0, 0]);
             let near = self
                 .list
                 .iter_mut()
@@ -234,6 +271,10 @@ impl Movers {
                     m.class = class;
                     m.t_last = t;
                     m.seen += 1;
+                    if rgb.is_some() {
+                        m.colour =
+                            [0, 1, 2].map(|k| ((m.colour[k] as u16 + colour[k] as u16) / 2) as u8);
+                    }
                 }
                 None => self.list.push(Mover {
                     x: wx,
@@ -241,6 +282,7 @@ impl Movers {
                     class,
                     t_last: t,
                     seen: 1,
+                    colour,
                 }),
             }
         }
@@ -534,8 +576,11 @@ impl Grid {
                         }
                         c.w[q.3 as usize] += q.4;
                         c.sum += q.4;
-                        if q.6 >= 0.0 && is_ground(q.3) {
-                            c.add_colour(q.5, q.6);
+                        if q.6 >= 0.0 {
+                            c.add_any(q.5);
+                            if is_ground(q.3) {
+                                c.add_colour(q.5, q.6);
+                            }
                         }
                         c.hmax = c.hmax.max(ymax - self.ground_y);
                         c.t = t;
@@ -566,6 +611,8 @@ impl Grid {
             far_w: c.far_w,
             near: mean(c.near, c.near_w),
             near_w: c.near_w,
+            any: mean(c.any, c.any_w),
+            any_w: c.any_w,
         })
     }
 
@@ -959,6 +1006,79 @@ mod tests {
     }
 
     #[test]
+    fn standing_things_and_movers_keep_the_colour_the_camera_saw() {
+        // a wall (class building 2) 6 m ahead painted orange, a person blob painted blue in front of a grey road
+        let (w, h) = (48usize, 48usize);
+        let d = Depth {
+            w,
+            h,
+            z: vec![6.0; w * h],
+        };
+        let mut labels = vec![2u8; w * h];
+        for y in 20..28 {
+            for x in 22..26 {
+                labels[y * w + x] = 11;
+            }
+        }
+        let mut rgb = vec![0u8; w * h * 3];
+        for i in 0..w * h {
+            let c = if labels[i] == 11 {
+                [20, 30, 200]
+            } else {
+                [220, 120, 10]
+            };
+            rgb[i * 3..i * 3 + 3].copy_from_slice(&c);
+        }
+        let r: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut g = Grid::new(160, 0.25, 1.5);
+        g.integrate_rgb(
+            &d,
+            &labels,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+            Some(&rgb),
+        );
+        let tag = g.lattice_of(0.0, 6.0);
+        let s = g.sample(tag).expect("the wall cell is seen");
+        let any = s.any.expect("a standing class keeps its colour");
+        assert!(s.any_w >= 2.0 && any[0] > 180.0 && any[2] < 60.0, "{any:?}");
+        // a mover carries the colour of its own pixels, not of the wall behind
+        let mut m = Movers::new();
+        m.observe(
+            &d,
+            &labels,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+            Some(&rgb),
+        );
+        assert_eq!(m.list.len(), 1);
+        let c = m.list[0].colour;
+        assert!(c[2] > 150 && c[0] < 60, "{c:?}");
+        // without a picture the colour stays black and nothing is invented
+        let mut m2 = Movers::new();
+        m2.observe(
+            &d,
+            &labels,
+            (w, h),
+            70.0,
+            (48.0, 48.0),
+            &r,
+            &[0.0, 0.0, 0.0],
+            0.0,
+            None,
+        );
+        assert_eq!(m2.list[0].colour, [0, 0, 0]);
+    }
+
+    #[test]
     fn movers_are_placed_followed_and_forgotten() {
         // a wall 10 m ahead, a person blob in the middle of the picture
         let (w, h) = (48usize, 48usize);
@@ -984,6 +1104,7 @@ mod tests {
             &r,
             &[0.0, 0.0, 0.0],
             0.0,
+            None,
         );
         assert_eq!(m.list.len(), 1, "one blob, one mover");
         let a = m.list[0];
@@ -1011,6 +1132,7 @@ mod tests {
             &r,
             &[0.0, 0.0, 0.0],
             1.0,
+            None,
         );
         assert_eq!(m.list.len(), 1, "tracked, not duplicated");
         assert_eq!(m.list[0].seen, 2);
@@ -1032,6 +1154,7 @@ mod tests {
             &r,
             &[0.0, 0.0, 0.0],
             0.0,
+            None,
         );
         assert!(m2.list.is_empty());
     }

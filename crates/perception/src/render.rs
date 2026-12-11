@@ -264,7 +264,7 @@ pub fn integrate(
         mem.grid
             .integrate_rgb(&d, &labels, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
         mem.movers
-            .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s);
+            .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
         // where the camera looks, in the ground plane (right positive)
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
@@ -585,6 +585,11 @@ fn shade(v: &CellView, mul: f32) -> [u8; 3] {
     })
 }
 
+/// A camera colour made darker (or lighter) by `k`.
+fn scale(c: [u8; 3], k: f32) -> [u8; 3] {
+    c.map(|v| (v as f32 * k).clamp(0.0, 255.0) as u8)
+}
+
 fn rgb(c: [u8; 3]) -> String {
     format!("rgb({},{},{})", c[0], c[1], c[2])
 }
@@ -622,10 +627,19 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                         let cols: Vec<Option<[u8; 3]>> = cells
                             .iter()
                             .map(|&(x, z, v)| {
-                                if !matches!(v.class, 0 | 1 | 9) || mode == "classes" {
+                                if mode == "classes" {
                                     return None;
                                 }
                                 let tag = mem.grid.lattice_of(x, z);
+                                if !matches!(v.class, 0 | 1 | 9) {
+                                    // every other class: its camera colours; "learned" has a model for the ground only, so the rest keeps its class colour
+                                    if mode == "learned" {
+                                        return None;
+                                    }
+                                    return mem.grid.sample(tag).and_then(|s| {
+                                        s.any.filter(|_| s.any_w >= 2.0).map(|c| c.map(|v| v as u8))
+                                    });
+                                }
                                 if mode == "learned" {
                                     return crate::learn::paint(tag);
                                 }
@@ -649,6 +663,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             })
         })
     });
+    let camera_colours = crate::learn::gview() == "camera";
     let Some((pos, rider_yaw, cell, cells, movers)) = snap else {
         return false;
     };
@@ -662,7 +677,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // flat cells, batched by colour
     let mut flat: Flat = std::collections::HashMap::new();
-    let mut tall: Vec<(f64, f64, f64, CellView, f64)> = Vec::new();
+    let mut tall: Vec<(f64, f64, f64, CellView, f64, Option<[u8; 3]>)> = Vec::new();
     for &(x, z, v, own) in &cells {
         let (x, z) = (x as f64, z as f64);
         let ground = matches!(v.class, 0 | 1 | 9);
@@ -686,7 +701,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             }
         } else {
             let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
-            tall.push((d, x, z, v, half));
+            tall.push((d, x, z, v, half, own));
         }
     }
     // people and bicycles: small bright boxes at their last position, as high as the thing
@@ -703,7 +718,8 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             conf: 1.0,
             height,
         };
-        tall.push((d, x, z, v, 0.3));
+        let own = (camera_colours && m.colour != [0, 0, 0]).then_some(m.colour);
+        tall.push((d, x, z, v, 0.3, own));
     }
     let n_flat: usize = flat.values().map(Vec::len).sum();
     for (col, quads) in &flat {
@@ -737,7 +753,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // standing cells as boxes, far to near
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for &(_, x, z, v, half) in &tall {
+    for &(_, x, z, v, half, own) in &tall {
         // a vehicle is not higher than a lorry; everything else is capped at 10 m
         let top = (v.height as f64).min(if matches!(v.class, 13..=16) {
             3.5
@@ -768,7 +784,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
                 // sides facing the view direction are darker than those facing sideways
                 let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
-                ctx.set_fill_style_str(&rgb(shade(&v, lit)));
+                ctx.set_fill_style_str(&rgb(match own {
+                    Some(c) => scale(c, lit / 1.1),
+                    None => shade(&v, lit),
+                }));
                 ctx.begin_path();
                 quad(ctx, &[p0, p1, p2, p3]);
                 ctx.fill();
@@ -781,7 +800,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             cam.project(corners[3].0, top, corners[3].1),
         ];
         if let [Some(a), Some(b), Some(c), Some(d)] = t {
-            ctx.set_fill_style_str(&rgb(shade(&v, 1.1)));
+            ctx.set_fill_style_str(&rgb(match own {
+                Some(c) => c,
+                None => shade(&v, 1.1),
+            }));
             ctx.begin_path();
             quad(ctx, &[a, b, c, d]);
             ctx.fill();
