@@ -67,12 +67,6 @@ for (const video of videos.split(',')) {
 console.log('---- report after the last clip ----');
 console.log(await page.evaluate(() => document.getElementById('train-out').textContent));
 await page.screenshot({ path: path.join(outDir, 'train_learned.png') });
-for (const v of ['camera', 'classes']) {
-  await tap('[data-group=gview][data-value=' + v + ']');
-  await page.waitForTimeout(800);
-  await page.screenshot({ path: path.join(outDir, 'train_' + v + '.png') });
-}
-await tap('[data-group=gview][data-value=learned]');
 if (process.env.SAVE_PATCHES === '1') {
   const dlp = page.waitForEvent('download');
   await tap('#patches-save');

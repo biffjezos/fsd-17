@@ -6,10 +6,8 @@
 use crate::gpu_train::GpuNet;
 use crate::{doc, el, now, out, set_class, settings, sleep, status, storage};
 use birdseye_core::convnet::{fast, param_count, Adam, Layer, Lcg, Loss};
-use birdseye_core::grid::Grid;
-use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
+use birdseye_core::learn::{coverage, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -29,8 +27,6 @@ const FINAL_STEPS: usize = 600;
 const FINAL_MS: f64 = 60_000.0;
 /// A held-out test set smaller than this is "inconclusive" (CLAUDE.md, limit L1).
 const MIN_TEST_PATCHES: usize = 20;
-/// Cells (a side) of the region the net paints for the Render view.
-const PAINT: i32 = 128;
 /// Diffusion: noise levels t (cosine schedule, alpha_bar = cos^2(t pi / 2)), the sampling steps for scoring and for painting, samples averaged for the score.
 const T_MIN: f32 = 0.02;
 const T_MAX: f32 = 0.98;
@@ -41,7 +37,6 @@ const T_PREV: f32 = 0.45;
 const RES: f32 = 0.5;
 const STEPS_SCORE: usize = 8;
 const NET_SEED: u64 = 0x5eed_0017;
-const STEPS_PAINT: usize = 6;
 const SAMPLES_SCORE: usize = 4;
 /// Extra input channels of the noise predictor: the noisy colour (3) and the noise level (1).
 const DIFF_EXTRA: usize = 4;
@@ -216,11 +211,6 @@ struct Learn {
     held: Option<Held>,
     base: Baselines,
     cover: (usize, usize, usize, usize),
-    paint: HashMap<(i32, i32), [u8; 3]>,
-    paint_at: f64,
-    paint_ms: f64,
-    /// the baseline's gain and offset (colours 0..1) fitted on the collected patches, and the picture count it was fitted at
-    affine: Option<(usize, [f64; 3], [f64; 3])>,
     /// mean colour change (0..255) of the painted cells between the last two paintings, and how many cells it was measured on
     flicker: (f64, usize),
     saved_steps: usize,
@@ -237,44 +227,9 @@ thread_local! {
 /// Whether the net takes training steps now: development mode and "Enable training" on, not paused, and for a camera also "Train on the
 /// live camera". Patches are collected whenever training is enabled, paused or not.
 pub(crate) fn training_now(from_file: bool) -> bool {
-    enabled() && !baseline_selected() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
+    enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
 }
 
-/// "Learned by: Baseline": the Render view paints ground with the per-channel gain and offset fitted on the collected patches, a rule with
-/// two numbers per colour and no network. It is what a net has to beat (see the held-out score), so it is drawn the same way and can be
-/// compared by eye. Nothing is trained while it is chosen (patches are still collected).
-pub(crate) fn baseline_selected() -> bool {
-    settings::is("trainarch", "baseline")
-}
-
-/// The baseline's gain and offset per channel (colours 0..1), fitted on the collected patches; identity while there are none. Refitted
-/// once per picture at most.
-pub(crate) fn baseline_fit() -> ([f64; 3], [f64; 3]) {
-    L.with(|l| {
-        let mut l = l.borrow_mut();
-        let Some(x) = l.as_mut() else {
-            return ([1.0; 3], [0.0; 3]);
-        };
-        if let Some((at, g, o)) = x.affine {
-            if at == x.pictures {
-                return (g, o);
-            }
-        }
-        let (g, o) = x.data.affine_fit();
-        x.affine = Some((x.pictures, g, o));
-        (g, o)
-    })
-}
-
-/// A far colour (0..255) as the baseline expects it to look from close by.
-pub(crate) fn baseline_apply(fit: &([f64; 3], [f64; 3]), far: [f32; 3]) -> [u8; 3] {
-    let mut out = [0u8; 3];
-    for c in 0..3 {
-        let v = fit.0[c] * f64::from(far[c]) / 255.0 + fit.1[c];
-        out[c] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    }
-    out
-}
 
 /// The small label under the camera / video switch: hidden unless "Enable training" is on (in development mode), else "Training on" or
 /// "Training off"; a tap turns training on or off without touching the picture feed.
@@ -369,44 +324,6 @@ fn arch() -> usize {
     usize::from(settings::is("trainarch", "diffusion"))
 }
 
-/// The segments of the Render view; each has its own colour setting `colour-<segment>` (and, later, its own small model; only the ground
-/// has one now).
-pub(crate) const SEGMENTS: [&str; 6] = ["ground", "houses", "signs", "green", "vehicles", "people"];
-
-/// How a segment is coloured in the Render view.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Colours {
-    Classes,
-    Camera,
-    Learned,
-    /// not drawn at all (the memory still collects it)
-    Hidden,
-}
-
-/// The colour mode of every segment, read once per drawing.
-pub(crate) fn colour_modes() -> [Colours; 6] {
-    SEGMENTS.map(
-        |seg| match settings::get(&format!("colour-{seg}")).as_str() {
-            "camera" => Colours::Camera,
-            "learned" => Colours::Learned,
-            "hidden" => Colours::Hidden,
-            _ => Colours::Classes,
-        },
-    )
-}
-
-/// The segment a Cityscapes class belongs to.
-pub(crate) fn segment_of(class: u8) -> usize {
-    match class {
-        0 | 1 | 9 => 0,
-        5..=7 => 2,
-        8 => 3,
-        13..=16 => 4,
-        11 | 12 | 17 | 18 => 5,
-        _ => 1,
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // bytes <-> text for the browser's storage (base64 by hand: 4 lines, no crate)
 
@@ -498,10 +415,6 @@ impl Learn {
             held: None,
             base: Baselines::default(),
             cover: (0, 0, 0, 0),
-            paint: HashMap::new(),
-            paint_at: 0.0,
-            paint_ms: 0.0,
-            affine: None,
             flicker: (0.0, 0),
             saved_steps: steps,
         }
@@ -769,80 +682,6 @@ impl Learn {
         }
     }
 
-    /// Paints the ground around the rider with the net: the colour it expects the ground to have close up. A diffusion net is sampled with
-    /// the noise of every cell fixed by its place, so the picture does not flicker when the rider moves.
-    fn repaint(&mut self, grid: &Grid, pos: [f64; 3]) {
-        let t0 = now();
-        let (ci, cj) = grid.lattice_of(pos[0] as f32, pos[2] as f32);
-        let (i0, j0) = (ci - PAINT / 2, cj - PAINT / 2);
-        let w = PAINT as usize;
-        let (input, _, _) = region(grid, (i0, j0), (w, w), false);
-        let n = w * w;
-        let mut noise = Vec::new();
-        if self.arch == 1 {
-            noise = vec![0.0f32; 3 * n];
-            for y in 0..w {
-                for x in 0..w {
-                    let mut st = ((i0 + x as i32) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                        ^ ((j0 + y as i32) as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
-                        | 1;
-                    for c in 0..3 {
-                        noise[c * n + y * w + x] = gauss(&mut st);
-                    }
-                }
-            }
-        }
-        let Some(net) = &self.net else { return };
-        // the ground painted last time, noised and denoised again (cells never painted start from noise)
-        let (mut prev, mut has) = (vec![0.0f32; 3 * n], vec![false; n]);
-        if self.arch == 1 && settings::on("reuse") {
-            for y in 0..w {
-                for x in 0..w {
-                    if let Some(c) = self.paint.get(&(i0 + x as i32, j0 + y as i32)) {
-                        has[y * w + x] = true;
-                        for ch in 0..3 {
-                            prev[ch * n + y * w + x] = c[ch] as f32 / 255.0;
-                        }
-                    }
-                }
-            }
-        }
-        let out = self.colours(
-            net,
-            input.clone(),
-            noise,
-            (1, w, w),
-            STEPS_PAINT,
-            has.iter().any(|&h| h).then_some((&prev[..], &has[..])),
-        );
-        let old = std::mem::take(&mut self.paint);
-        let (mut change, mut both) = (0.0f64, 0usize);
-        for y in 0..w {
-            for x in 0..w {
-                let k = y * w + x;
-                // only where a far view exists: that is what the net was given
-                if input[3 * n + k] > 0.0 {
-                    let c = |ch: usize| (out[ch * n + k] * 255.0) as u8;
-                    let tag = (i0 + x as i32, j0 + y as i32);
-                    let col = [c(0), c(1), c(2)];
-                    if let Some(o) = old.get(&tag) {
-                        change += (0..3)
-                            .map(|i| (o[i] as f64 - col[i] as f64).abs())
-                            .sum::<f64>()
-                            / 3.0;
-                        both += 1;
-                    }
-                    self.paint.insert(tag, col);
-                }
-            }
-        }
-        if both > 0 {
-            self.flicker = (change / both as f64, both);
-        }
-        self.paint_at = now();
-        self.paint_ms = self.paint_at - t0;
-    }
-
     fn save(&mut self) -> Result<usize, String> {
         let net = self.net.as_ref().ok_or("no model")?;
         let text = b64(&weights_of(net));
@@ -869,14 +708,6 @@ impl Learn {
     }
 
     fn model_line(&self) -> String {
-        if baseline_selected() {
-            let (g, o) = self.data.affine_fit();
-            return format!(
-                "Baseline (no network, nothing to train): far colour x gain + offset per channel, fitted on {} patches · gain {:.2} {:.2} {:.2} · offset {:+.2} {:+.2} {:+.2}",
-                self.data.len(),
-                g[0], g[1], g[2], o[0], o[1], o[2]
-            );
-        }
         format!(
             "Model: {} {} · {} parameters · trains on the {} · {} training steps{}",
             ARCH_NAMES[self.arch],
@@ -905,7 +736,6 @@ fn with<R>(f: impl FnOnce(&mut Learn) -> R) -> R {
                 new.data = o.data;
                 new.pictures = o.pictures;
                 new.cover = o.cover;
-                new.paint_at = 0.0;
             }
             *l = Some(new);
         }
@@ -943,7 +773,7 @@ fn report_line(l: &Learn) -> String {
             "\npainting: change of the painted colour between pictures {:.1} on {} cells ({})\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2} (one sample {:.2})",
             l.flicker.0,
             l.flicker.1,
-            if l.arch == 1 && settings::on("reuse") { "starts from the previous picture" } else { "starts from noise" },
+            if l.arch == 1 { "starts from the previous picture" } else { "starts from noise" },
             l.base.copy, l.base.constant, l.base.affine, h.mae, h.single
         );
     }
@@ -974,7 +804,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     if !enabled() || !(from_file || on_camera()) {
         return;
     }
-    let train = !PAUSED.with(|p| p.get()) && !baseline_selected();
+    let train = !PAUSED.with(|p| p.get());
     let mut gpu_wanted = false;
     let Some((_, steps)) = crate::render::with_grid(|grid, pos| {
         with(|l| {
@@ -1000,12 +830,6 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
             if l.arch == 0 || l.pictures % 5 == 1 {
                 l.evaluate(true);
             }
-            if colour_modes()[0] == Colours::Learned
-                && !baseline_selected()
-                && now() - l.paint_at > (1500.0f64).max(4.0 * l.paint_ms)
-            {
-                l.repaint(grid, pos);
-            }
             (true, done)
         })
     }) else {
@@ -1027,10 +851,6 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     show_model();
 }
 
-/// The colour the Render view draws for a ground cell, or None to keep the class colour.
-pub(crate) fn paint(tag: (i32, i32)) -> Option<[u8; 3]> {
-    L.with(|l| l.borrow().as_ref().and_then(|x| x.paint.get(&tag).copied()))
-}
 
 /// A video clip ended: with training on (and not paused) the page trains a last phase on everything collected and writes the report.
 pub(crate) fn clip_requested() -> bool {
@@ -1146,12 +966,6 @@ fn gpu_failed(e: &str) {
 
 /// Trains up to `steps` steps (or `max_ms`), giving the page back to the browser every 150 ms; the status line shows the progress.
 async fn train_phase(steps: usize, max_ms: f64, shuffled: bool, label: &str) -> usize {
-    if baseline_selected() {
-        let m = "Learned by Baseline: nothing to train (the baseline is fitted from the collected patches). Choose Regression or Diffusion to train.";
-        out(m);
-        status(m, false);
-        return 0;
-    }
     if use_gpu() {
         return match gpu_steps(steps, max_ms, shuffled, label).await {
             Ok(n) => n,
@@ -1295,9 +1109,6 @@ async fn report(steps_done: usize, control: Option<f64>) {
     out(&full);
     status("", false);
     show_model();
-    // paint with the final weights
-    crate::render::with_grid(|g, p| with(|l| l.repaint(g, p)));
-    crate::render::redraw_now();
 }
 
 /// The control of CLAUDE.md (L2): a fresh net of the same size trained as long as the real one on shuffled targets.
@@ -1378,52 +1189,11 @@ pub(crate) fn setting_changed(key: &str) {
             status(&format!("Ground model size: {}", NAMES[size()]), false);
         }
         "trainarch" => {
-            with(|l| l.paint.clear());
             show_model();
-            status(
-                &if baseline_selected() {
-                    "Ground painted by the Baseline (gain and offset of the far colour, no network)"
-                        .to_string()
-                } else {
-                    format!("Ground model: {}", ARCH_NAMES[arch()])
-                },
-                false,
-            );
+            status(&format!("Ground model: {}", ARCH_NAMES[arch()]), false);
         }
-        "train" | "train-cam" => {
-            // the first time training is switched on, the Render view shows what the net paints
-            if key == "train" && settings::on("train") && !settings::is_set("colour-ground") {
-                settings::set("colour-ground", "learned");
-                crate::sync_groups();
-                setting_changed("colour-ground");
-            }
-            update_label();
-        }
-        _ => {
-            let Some(seg) = key
-                .strip_prefix("colour-")
-                .and_then(|n| SEGMENTS.iter().position(|s| *s == n))
-            else {
-                return;
-            };
-            if settings::is(key, "learned") {
-                if seg == 0 {
-                    crate::render::with_grid(|g, p| with(|l| l.repaint(g, p)));
-                } else {
-                    // the buttons do not allow it; a stored value from elsewhere is refused loudly, not kept
-                    settings::set(key, "classes");
-                    status(
-                        &format!(
-                            "{}: Learned has no model, set back to Classes",
-                            SEGMENTS[seg]
-                        ),
-                        true,
-                    );
-                    crate::sync_groups();
-                }
-            }
-            crate::render::redraw_now();
-        }
+        "train" | "train-cam" => update_label(),
+        _ => {}
     }
 }
 
@@ -1650,7 +1420,6 @@ pub(crate) fn init() {
         with(|l| {
             l.data.clear();
             l.held = None;
-            l.paint.clear();
         });
         status("Collected patches forgotten (the model stays).", false);
         el::<web_sys::HtmlElement>("train-out").set_text_content(Some("Nothing collected."));
@@ -1664,7 +1433,6 @@ pub(crate) fn init() {
             l.gpu = None;
             l.steps = 0;
             l.held = None;
-            l.paint.clear();
         });
         status(
             "Model reset to random weights (the saved copy stays until you save again).",

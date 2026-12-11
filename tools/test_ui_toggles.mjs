@@ -82,8 +82,8 @@ for (const v of ['depth', 'seg', 'map', 'render', 'quiet', 'camera']) {
   const vis = await page.evaluate(() => [...document.querySelectorAll('.vset')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.dataset.view).join(','));
   check('4 ' + v + ' shows only its own block', b === v && vis === v, 'on ' + b + ' visible ' + vis);
 }
-const content = await page.evaluate(() => ({ render: !!document.querySelector('.vset[data-view=render] [data-group=gview]'), quiet: !!document.querySelector('.vset[data-view=quiet] #q-list'), map: !!document.querySelector('.vset[data-view=map] #sw-ui-centre'), depth: !!document.querySelector('.vset[data-view=depth] #sw-ui-legend') }));
-check('4 colours under Render, playlist under Quiet, centre button under Map, legend under Depth', content.render && content.quiet && content.map && content.depth, JSON.stringify(content));
+const content = await page.evaluate(() => ({ render: !!document.querySelector('.vset[data-view=render] [data-group=camheight]'), quiet: !!document.querySelector('.vset[data-view=quiet] #q-list'), map: !!document.querySelector('.vset[data-view=map] #sw-ui-centre'), depth: !!document.querySelector('.vset[data-view=depth] #sw-ui-legend') }));
+check('4 camera height under Render, playlist under Quiet, centre button under Map, legend under Depth', content.render && content.quiet && content.map && content.depth, JSON.stringify(content));
 await page.evaluate(() => document.getElementById('settings-close').click()).catch(() => {});
 await page.evaluate(() => document.querySelector('#viewbar button[data-value=render]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
 await page.evaluate(() => document.getElementById('menu-btn').dispatchEvent(new MouseEvent('click', { bubbles: true })));

@@ -1,36 +1,42 @@
-//! Render view. While the camera is live it shows the rolling top-down memory (`birdseye_core::grid`, plan step 4) built from the depth
-//! network, the segmentation network and the camera pose of the Motion tracker: rider-up, the ground and what stands on it coloured by class,
-//! unseen places dark, old places faded. Without data it shows the empty stage, a perspective ground grid with the rider's marker.
-//! The learned overhead renderer (plan step 5) will replace this plain drawing.
+//! Render view. While the camera is live every picture becomes a cloud of small coloured patches in 3D: each sample of the picture sits at
+//! the distance the depth network gave it (scaled to metres by the camera height), placed with the camera pose of the Motion tracker, and
+//! keeps the colour the camera saw there. Nothing is averaged into cells and no class decides what is drawn. The last few pictures are
+//! drawn together, the newest on top. The view orbits the rider (fingers, wheel). Without data it shows the empty stage, a perspective
+//! ground grid with the rider's marker. The learned renderer (plan step 5) is meant to fill in what the camera never saw.
 
-use crate::learn::{colour_modes, segment_of, Colours};
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
-use birdseye_core::grid::{class_color, CellView, Grid, HeightScale, Movers, DYNAMIC};
+use birdseye_core::grid::{Grid, HeightScale, DYNAMIC, SKY};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-/// Memory: cells (and wall tiles) of 25 cm by default, 12 or 6 cm with the setting `tile`; a 40 m window around the rider (the default) or
-/// 100 m ("Large"), at most 400 x 400 cells, so the finer the tiles the smaller the window (6 cm: 24 m). The large window also
-/// keeps what was seen three times as long (half-life 60 s instead of 20 s), so the street just passed is still there behind the rider.
-fn cell_m() -> f32 {
-    match crate::settings::get("tile").as_str() {
-        "12" => 0.12,
-        "6" => 0.06,
-        _ => 0.25,
-    }
+/// The ground memory the trainer and the scale correction still read: 40 m window, 25 cm cells. It is not drawn.
+fn new_grid() -> Grid {
+    let mut g = Grid::new(160, 0.25, 1.4);
+    g.half_life = 20.0;
+    g.wall_tiles = false;
+    g
 }
 
-fn new_grid() -> Grid {
-    // the setting `mapsize`: 0 = 40 m window, 1 = 100 m window (changing it starts the memory again)
-    let large = crate::settings::is("mapsize", "1");
-    let cell = cell_m();
-    let n = (((if large { 100.0 } else { 40.0 }) / cell).round() as usize).min(400);
-    let mut g = Grid::new(n, cell, 1.4);
-    g.half_life = if large { 60.0 } else { 20.0 };
-    g
+/// Pictures kept as point clouds (the newest is drawn on top, older ones darker).
+const KEEP: usize = 5;
+/// Samples of one picture (about 26,000: 170 x 150 on a 4:3 picture).
+const SAMPLES: f64 = 26_000.0;
+/// Samples farther than this (metres, after the height scale) are dropped: the depth network is not right out there.
+const FAR_M: f32 = 60.0;
+
+/// One patch: world position (x right, y up, z forward), the side of its square in metres, its camera colour.
+#[derive(Clone, Copy)]
+struct Patch {
+    p: [f32; 3],
+    side: f32,
+    col: [u8; 3],
+}
+
+struct Frame {
+    patches: Vec<Patch>,
 }
 
 struct Memory {
@@ -42,8 +48,8 @@ struct Memory {
     /// metric scale from the camera height; `raw` is the tracker's position in the depth network's metres at the last call
     scale: HeightScale,
     raw: V3,
-    /// people, riders, motorcycles and bicycles, tracked apart from the static memory
-    movers: Movers,
+    /// the last pictures as patches
+    frames: std::collections::VecDeque<Frame>,
     /// recent positions (seconds, x, z) in memory metres, for the speed check against GPS
     trail: std::collections::VecDeque<(f32, f64, f64)>,
 }
@@ -122,7 +128,6 @@ thread_local! {
     static VIEW: RefCell<View> = RefCell::new(View::default());
     static DRAW_MS: Cell<f64> = const { Cell::new(0.0) };
     static DRAW_CELLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    static DRAW_UNTILED: Cell<usize> = const { Cell::new(0) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -136,8 +141,8 @@ struct View {
     last_tap: f64,
 }
 
-const DEF_TILT: f64 = 52.0;
-const DEF_DIST: f64 = 11.0;
+const DEF_TILT: f64 = 22.0;
+const DEF_DIST: f64 = 8.0;
 const MIN_DIST: f64 = 3.0;
 const MAX_DIST: f64 = 45.0;
 
@@ -153,32 +158,15 @@ impl Default for View {
     }
 }
 
-/// Patches one drawing may hold for wall tiles.
-const TILE_BUDGET: usize = 40_000;
-
-/// Standing cells with camera-colour tiles that were drawn as one mean-colour face because the patch budget was spent.
-pub fn untiled_walls() -> usize {
-    DRAW_UNTILED.with(Cell::get)
-}
-
-/// Milliseconds the last drawing of the memory took and how many cells it drew (ground, standing).
+/// Milliseconds the last drawing took, how many patches it drew and how many pictures they come from.
 pub fn draw_stats() -> (f64, usize, usize) {
-    let (g, b) = DRAW_CELLS.with(Cell::get);
-    (DRAW_MS.with(Cell::get), g, b)
+    let (p, f) = DRAW_CELLS.with(Cell::get);
+    (DRAW_MS.with(Cell::get), p, f)
 }
 
 /// A new, empty memory (Live starts).
 pub fn reset() {
     MEM.with(|m| *m.borrow_mut() = None);
-}
-
-/// How many people, riders, motorcycles and bicycles are tracked right now.
-pub fn movers_count() -> usize {
-    MEM.with(|m| {
-        m.borrow()
-            .as_ref()
-            .map_or(0, |m| m.movers.alive(m.grid.now).len())
-    })
 }
 
 /// How many pictures the memory holds, for the status line.
@@ -228,7 +216,7 @@ pub fn integrate(
             integrations: 0,
             scale: HeightScale::new(cam_h.max(0.1)),
             raw: p,
-            movers: Movers::new(),
+            frames: std::collections::VecDeque::new(),
             trail: std::collections::VecDeque::new(),
         });
         let mut d = Depth {
@@ -267,24 +255,123 @@ pub fn integrate(
             rgb,
             hires,
         );
-        mem.movers
-            .observe(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, t_s, rgb);
+        let frame = make_frame(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, rgb, hires);
+        mem.frames.push_back(frame);
+        while mem.frames.len() > KEEP {
+            mem.frames.pop_front();
+        }
         // where the camera looks, in the ground plane (right positive)
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
     });
 }
 
+/// One picture as patches: a grid of samples over the picture, each at its depth (already in metres), lifted into the world with the camera
+/// pose, coloured from the camera picture. Sky, samples beyond `FAR_M` and samples at a jump in depth (the edge of an object, where one
+/// patch would stretch from the near thing to the far one) are left out.
+#[allow(clippy::too_many_arguments)]
+fn make_frame(
+    d: &Depth,
+    label: &[u8],
+    (lw, lh): (usize, usize),
+    hfov_deg: f64,
+    pic: (f64, f64),
+    r: &M3,
+    p: &V3,
+    rgb: Option<&[u8]>,
+    hires: Option<(&[u8], usize, usize)>,
+) -> Frame {
+    let mut frame = Frame { patches: vec![] };
+    if d.w < 2 || d.h < 2 || lw == 0 || lh == 0 || pic.0 < 1.0 || pic.1 < 1.0 {
+        return frame;
+    }
+    let f = (pic.0 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
+    let aspect = pic.0 / pic.1;
+    let ny = (SAMPLES / aspect).sqrt().round().max(8.0) as usize;
+    let nx = ((ny as f64 * aspect).round() as usize).max(8);
+    let step_px = pic.0 / nx as f64;
+    // depth at every sample (bilinear over the depth map, NaN where any of the four neighbours is unknown)
+    let mut zs = vec![f32::NAN; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let fu = ((i as f64 + 0.5) / nx as f64 * d.w as f64 - 0.5).clamp(0.0, (d.w - 1) as f64);
+            let fv = ((j as f64 + 0.5) / ny as f64 * d.h as f64 - 0.5).clamp(0.0, (d.h - 1) as f64);
+            let (u0, v0) = (fu.floor() as usize, fv.floor() as usize);
+            let (u1, v1) = ((u0 + 1).min(d.w - 1), (v0 + 1).min(d.h - 1));
+            let (au, av) = ((fu - u0 as f64) as f32, (fv - v0 as f64) as f32);
+            let q = [
+                d.z[v0 * d.w + u0],
+                d.z[v0 * d.w + u1],
+                d.z[v1 * d.w + u0],
+                d.z[v1 * d.w + u1],
+            ];
+            if q.iter().all(|z| z.is_finite() && *z > 0.1) {
+                let top = q[0] * (1.0 - au) + q[1] * au;
+                let bot = q[2] * (1.0 - au) + q[3] * au;
+                zs[j * nx + i] = top * (1.0 - av) + bot * av;
+            }
+        }
+    }
+    let colour = |un: f64, vn: f64| -> [u8; 3] {
+        let (buf, w, h) = match (hires, rgb) {
+            (Some((b, w, h)), _) if b.len() >= w * h * 3 => (b, w, h),
+            (_, Some(b)) if b.len() >= d.w * d.h * 3 => (b, d.w, d.h),
+            _ => return [128, 128, 128],
+        };
+        // the mean of four points inside the sample's own square of the picture
+        let (mut s, hw, hh) = ([0u32; 3], 0.25 / nx as f64, 0.25 / ny as f64);
+        for (du, dv) in [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)] {
+            let x = (((un + du) * w as f64) as isize).clamp(0, w as isize - 1) as usize;
+            let y = (((vn + dv) * h as f64) as isize).clamp(0, h as isize - 1) as usize;
+            let o = (y * w + x) * 3;
+            for c in 0..3 {
+                s[c] += buf[o + c] as u32;
+            }
+        }
+        s.map(|v| (v / 4) as u8)
+    };
+    for j in 0..ny {
+        for i in 0..nx {
+            let z = zs[j * nx + i];
+            if !z.is_finite() || z > FAR_M {
+                continue;
+            }
+            let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
+            if label[(((vn * lh as f64) as usize).min(lh - 1)) * lw + ((un * lw as f64) as usize).min(lw - 1)] == SKY {
+                continue;
+            }
+            // an edge: a neighbour sample much nearer or farther than this one
+            let jump = |ii: isize, jj: isize| {
+                if ii < 0 || jj < 0 || ii >= nx as isize || jj >= ny as isize {
+                    return false;
+                }
+                let n = zs[jj as usize * nx + ii as usize];
+                n.is_finite() && (z - n).abs() > 0.2 * z.min(n) + 0.1
+            };
+            let (ii, jj) = (i as isize, j as isize);
+            if jump(ii - 1, jj) || jump(ii + 1, jj) || jump(ii, jj - 1) || jump(ii, jj + 1) {
+                continue;
+            }
+            let zd = z as f64;
+            let c = [(un - 0.5) * pic.0 / f * zd, -(vn - 0.5) * pic.1 / f * zd, zd];
+            let w = [
+                r[0][0] * c[0] + r[0][1] * c[1] + r[0][2] * c[2] + p[0],
+                r[1][0] * c[0] + r[1][1] * c[1] + r[1][2] * c[2] + p[1],
+                r[2][0] * c[0] + r[2][1] * c[1] + r[2][2] * c[2] + p[2],
+            ];
+            frame.patches.push(Patch {
+                p: [w[0] as f32, w[1] as f32, w[2] as f32],
+                side: (zd * step_px / f * 1.15) as f32,
+                col: colour(un, vn),
+            });
+        }
+    }
+    frame
+}
+
 /// Runs `f` on the memory's grid and the rider's position; None when there is no memory yet.
 pub fn with_grid<R>(f: impl FnOnce(&Grid, [f64; 3]) -> R) -> Option<R> {
     MEM.with(|m| m.borrow().as_ref().map(|mem| f(&mem.grid, mem.pos)))
-}
-
-/// Draws the Render view again now (when it is shown).
-pub fn redraw_now() {
-    if ON.with(Cell::get) {
-        redraw();
-    }
 }
 
 /// The camera now (the pose moves between pictures): keeps the arrow and the fading current.
@@ -524,14 +611,6 @@ pub fn redraw() {
     }
 }
 
-/// Flat cells grouped by colour: one canvas path per colour.
-/// A standing cell to draw after the ground: distance, position, the cell, its half size, its own colour.
-/// The last part: what a wall looked like at each height (camera colours of the houses segment only; empty otherwise).
-type Tiles = Vec<Option<[u8; 3]>>;
-type Standing = (f64, f64, f64, CellView, f64, Option<[u8; 3]>, Tiles);
-
-type Flat = std::collections::HashMap<[u8; 3], Vec<[(f64, f64, f64); 4]>>;
-
 /// The orbiting camera of the user's view.
 struct Cam {
     /// camera position (x, y up, z) in the world, ground at y = 0
@@ -583,389 +662,67 @@ impl Cam {
     }
 }
 
-/// Raw heights are the highest point seen in each 25 cm column, which makes a house a row of spikes. A wall cell takes the median height of the
-/// wall cells within about 75 cm (at most 4 cells), so a roof line is flat where the cells beside each other agree and a lone spike is gone.
-fn smooth_walls(cells: &mut [(f32, f32, CellView)], grid: &Grid) {
-    let is_wall = |c: u8| matches!(c, 2..=4);
-    let heights: std::collections::HashMap<(i32, i32), f32> = cells
-        .iter()
-        .filter(|c| is_wall(c.2.class))
-        .map(|&(x, z, v)| (grid.lattice_of(x, z), v.height))
-        .collect();
-    let r = ((0.75 / grid.cell).round() as i32).clamp(1, 4);
-    let mut near: Vec<f32> = Vec::new();
-    for c in cells.iter_mut().filter(|c| is_wall(c.2.class)) {
-        let (ci, cj) = grid.lattice_of(c.0, c.1);
-        near.clear();
-        for j in cj - r..=cj + r {
-            for i in ci - r..=ci + r {
-                if let Some(&h) = heights.get(&(i, j)) {
-                    near.push(h);
-                }
-            }
-        }
-        near.sort_by(f32::total_cmp);
-        c.2.height = near[near.len() / 2];
-    }
-}
 
-/// Colour of a cell: its class, lighter when it stands up, darker when old or thinly observed; `mul` darkens side faces.
-fn shade(v: &CellView, mul: f32) -> [u8; 3] {
-    let base = class_color(v.class);
-    let lift = (v.height / 3.0).clamp(0.0, 1.0) * 0.35;
-    let k = (0.3 + 0.7 * v.conf.clamp(0.0, 1.0)) * mul;
-    [0, 1, 2].map(|i| {
-        let b = base[i] as f32;
-        ((b + (255.0 - b) * lift) * k + 10.0 * (1.0 - k)).clamp(0.0, 255.0) as u8
-    })
-}
-
-/// A camera colour made darker (or lighter) by `k`.
-fn scale(c: [u8; 3], k: f32) -> [u8; 3] {
-    c.map(|v| (v as f32 * k).clamp(0.0, 255.0) as u8)
-}
-
-fn rgb(c: [u8; 3]) -> String {
-    format!("rgb({},{},{})", c[0], c[1], c[2])
-}
-
-fn quad(ctx: &CanvasRenderingContext2d, p: &[(f64, f64, f64); 4]) {
-    ctx.move_to(p[0].0, p[0].1);
-    for q in &p[1..] {
-        ctx.line_to(q.0, q.1);
-    }
-    ctx.close_path();
-}
-
-/// Ground and what stands on it, seen from the user's camera, drawn far to near. Flat cells (road, sidewalk, terrain, and anything lower
-/// than 0.6 m) are batched per colour; standing cells become boxes as high as the highest point seen there. False when the memory is empty.
+/// The patches of the last pictures seen from the user's camera, drawn into a pixel buffer with a depth test (the nearest patch wins; a
+/// newer picture wins over an older one within half a metre). False when there is nothing to draw yet.
 fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let t0 = crate::now();
-    let snap = MEM.with(|m| {
-        m.borrow().as_ref().and_then(|mem| {
-            let cell_size = mem.grid.cell;
-            let radius = VIEW.with(|v| {
-                (v.borrow().dist * 2.4).clamp(12.0, if mem.grid.n > 200 { 50.0 } else { 30.0 })
-            });
-            // fine tiles are many: a drawing holds at most about 60,000 cells, so the view reaches only as far as that allows
-            let radius = if cell_size < 0.2 {
-                radius.min((60_000.0 * (cell_size as f64).powi(2) / std::f64::consts::PI).sqrt())
-            } else {
-                radius
-            };
-            (mem.integrations > 0).then(|| {
-                (
-                    mem.pos,
-                    mem.yaw_deg,
-                    mem.grid.cell as f64,
-                    {
-                        let modes = colour_modes();
-                        // "Learned by: Baseline" paints the ground with a fitted gain and offset of the far colour (no network)
-                        let baseline = (modes[0] == Colours::Learned
-                            && crate::learn::baseline_selected())
-                        .then(crate::learn::baseline_fit);
-                        let mut cells = mem.grid.seen_cells(
-                            mem.pos[0] as f32,
-                            mem.pos[2] as f32,
-                            radius as f32,
-                        );
-                        // ground colours from the camera (what was seen close up, else far) or from the learned net, per cell
-                        let cols: Vec<Option<[u8; 3]>> = cells
-                            .iter()
-                            .map(|&(x, z, v)| {
-                                // each segment (ground, houses, signs, green, vehicles) has its own colour setting
-                                let mode = modes[segment_of(v.class)];
-                                if mode == Colours::Classes {
-                                    return None;
-                                }
-                                let tag = mem.grid.lattice_of(x, z);
-                                if !matches!(v.class, 0 | 1 | 9) {
-                                    // every other class: its camera colours; "learned" has a model for the ground only, so the rest keeps its class colour
-                                    if mode == Colours::Learned {
-                                        return None;
-                                    }
-                                    return mem.grid.sample(tag).and_then(|s| {
-                                        s.any.filter(|_| s.any_w >= birdseye_core::grid::ANY_MIN).map(|c| c.map(|v| v as u8))
-                                    });
-                                }
-                                if mode == Colours::Learned {
-                                    if let Some(fit) = &baseline {
-                                        // seen close up: the colour itself; only seen far away: what the baseline expects it to look like close up
-                                        return mem.grid.sample(tag).and_then(|s| {
-                                            s.near
-                                                .filter(|_| s.near_w >= 2.0)
-                                                .map(|c| c.map(|v| v as u8))
-                                                .or(s
-                                                    .far
-                                                    .filter(|_| s.far_w >= 2.0)
-                                                    .map(|f| crate::learn::baseline_apply(fit, f)))
-                                        });
-                                    }
-                                    return crate::learn::paint(tag);
-                                }
-                                mem.grid.sample(tag).and_then(|s| {
-                                    s.near
-                                        .filter(|_| s.near_w >= 2.0)
-                                        .or(s.far.filter(|_| s.far_w >= 2.0))
-                                        .map(|c| c.map(|v| v as u8))
-                                })
-                            })
-                            .collect();
-                        // a segment set to Hidden is not drawn (the memory keeps collecting it)
-                        cells.retain(|c| modes[segment_of(c.2.class)] != Colours::Hidden);
-                        smooth_walls(&mut cells, &mem.grid);
-                        cells.shrink_to_fit();
-                        // vertical tiles of walls: only where the houses segment shows the camera's colours
-                        let tiles: Vec<Tiles> = cells
-                            .iter()
-                            .map(|&(x, z, v)| {
-                                if modes[segment_of(v.class)] == Colours::Camera
-                                    && birdseye_core::grid::has_tiles(v.class)
-                                    && v.height >= 0.6
-                                {
-                                    mem.grid.wall_tiles_of(mem.grid.lattice_of(x, z))
-                                } else {
-                                    Vec::new()
-                                }
-                            })
-                            .collect();
-                        cells
-                            .into_iter()
-                            .zip(cols)
-                            .zip(tiles)
-                            .map(|(((x, z, v), c), t)| (x, z, v, c, t))
-                            .collect::<Vec<_>>()
-                    },
-                    {
-                        let modes = colour_modes();
-                        let mut m = mem.movers.alive(mem.grid.now);
-                        m.retain(|m| modes[segment_of(m.class)] != Colours::Hidden);
-                        m
-                    },
-                )
-            })
-        })
-    });
-    let camera_colours = colour_modes()[5] == Colours::Camera;
-    let Some((pos, rider_yaw, cell, cells, movers)) = snap else {
-        return false;
-    };
+    let (wi, hi) = (w as usize, h as usize);
     let (yaw_off, tilt, dist) = VIEW.with(|v| {
         let v = v.borrow();
         (v.yaw_off, v.tilt, v.dist)
     });
-    let target = [pos[0], pos[2]];
-    let cam = Cam::new(target, rider_yaw + yaw_off, tilt, dist, w, h);
-    let half = cell / 2.0;
-
-    // flat cells, batched by colour
-    let mut flat: Flat = std::collections::HashMap::new();
-    let mut tall: Vec<Standing> = Vec::new();
-    for (x, z, v, own, tiles) in cells {
-        let (x, z) = (x as f64, z as f64);
-        let ground = matches!(v.class, 0 | 1 | 9);
-        if ground || v.height < 0.6 {
-            let q = [
-                cam.project(x - half, 0.0, z - half),
-                cam.project(x + half, 0.0, z - half),
-                cam.project(x + half, 0.0, z + half),
-                cam.project(x - half, 0.0, z + half),
-            ];
-            if let [Some(a), Some(b), Some(c), Some(d)] = q {
-                // colours are quantised so that one path can hold many cells
-                let mut col = match own {
-                    Some(c) => c,
-                    None => shade(&v, 1.0),
+    let drawn = MEM.with(|m| {
+        let m = m.borrow();
+        let mem = m.as_ref()?;
+        if mem.frames.iter().all(|f| f.patches.is_empty()) {
+            return None;
+        }
+        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, w, h);
+        let gy = mem.grid.ground_y as f64;
+        let mut px = vec![0u8; wi * hi * 4];
+        let mut zb = vec![f32::INFINITY; wi * hi];
+        let mut who = vec![0u8; wi * hi];
+        let n = mem.frames.len();
+        let mut count = 0usize;
+        for (k, fr) in mem.frames.iter().enumerate() {
+            let shade = (1.0 - 0.1 * (n - 1 - k) as f32).max(0.55);
+            for pt in &fr.patches {
+                let Some((sx, sy, fwd)) = cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64) else {
+                    continue;
                 };
-                for c in col.iter_mut() {
-                    *c = (*c / 12) * 12;
-                }
-                flat.entry(col).or_default().push([a, b, c, d]);
-            }
-        } else {
-            let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
-            tall.push((d, x, z, v, half, own, tiles));
-        }
-    }
-    // people and bicycles: small bright boxes at their last position, as high as the thing
-    for m in &movers {
-        let (x, z) = (m.x as f64, m.z as f64);
-        let d = (x - cam.c[0]).powi(2) + (z - cam.c[2]).powi(2);
-        let height = match m.class {
-            18 => 1.1,
-            17 => 1.3,
-            _ => 1.7,
-        };
-        let v = CellView {
-            class: m.class,
-            conf: 1.0,
-            height,
-        };
-        let own = (camera_colours && m.colour != [0, 0, 0]).then_some(m.colour);
-        tall.push((d, x, z, v, 0.3, own, Vec::new()));
-    }
-    let n_flat: usize = flat.values().map(Vec::len).sum();
-    for (col, quads) in &flat {
-        ctx.set_fill_style_str(&rgb(*col));
-        ctx.begin_path();
-        for q in quads {
-            quad(ctx, q);
-        }
-        ctx.fill();
-    }
-
-    // distance rings around the rider (in the depth network's metres)
-    ctx.set_line_width(1.0);
-    for r in [5.0f64, 10.0, 20.0] {
-        ctx.set_stroke_style_str("rgba(150,175,215,.16)");
-        ctx.begin_path();
-        let mut pen = false;
-        for k in 0..=64 {
-            let a = k as f64 / 64.0 * std::f64::consts::TAU;
-            match cam.project(pos[0] + r * a.sin(), 0.0, pos[2] + r * a.cos()) {
-                Some(p) if !pen => {
-                    ctx.move_to(p.0, p.1);
-                    pen = true;
-                }
-                Some(p) => ctx.line_to(p.0, p.1),
-                None => pen = false,
-            }
-        }
-        ctx.stroke();
-    }
-
-    // standing cells as boxes, far to near
-    tall.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // a vehicle is not higher than a lorry; everything else is capped at 10 m
-    let top_of = |v: &CellView| {
-        (v.height as f64).min(if matches!(v.class, 13..=16) {
-            3.5
-        } else {
-            10.0
-        })
-    };
-    // a face next to a standing cell that is at least as high is inside the wall: nobody sees it, so nobody draws it
-    let key = |x: f64, z: f64| ((x / cell).floor() as i64, (z / cell).floor() as i64);
-    let standing: std::collections::HashMap<(i64, i64), f64> =
-        tall.iter().map(|t| (key(t.1, t.2), top_of(&t.3))).collect();
-    // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
-    let normals = [(0.0f64, -1.0f64), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
-    let visible = |x: f64, z: f64, half: f64, top: f64, k: usize| {
-        let n = normals[k];
-        // the side is seen when the camera is on its outer side, and no standing cell as high stands in front of it
-        (cam.c[0] - x) * n.0 + (cam.c[2] - z) * n.1 > half
-            && standing
-                .get(&key(x + n.0 * 2.0 * half, z + n.1 * 2.0 * half))
-                .is_none_or(|h| *h < top - 0.05)
-    };
-    // wall tiles as bands, with tiles smaller than about 2.5 screen pixels averaged together; far cells need few patches
-    let bands: Vec<Vec<(usize, usize, [u8; 3])>> = tall
-        .iter()
-        .map(|(_, x, z, v, half, own, tiles)| match own {
-            Some(own) if !tiles.is_empty() => {
-                let top = top_of(v);
-                let nb = ((top / cell).ceil() as usize).max(1);
-                let px_per_tile = cam
-                    .project(*x, top / 2.0, *z)
-                    .map_or(f64::MAX, |p| cam.f * cell / p.2);
-                let group = ((2.5 / px_per_tile).ceil() as usize).clamp(1, 64);
-                let _ = half;
-                birdseye_core::grid::tile_bands(tiles, *own, nb, group)
-            }
-            _ => Vec::new(),
-        })
-        .collect();
-    // the patch budget of one drawing goes to the nearest walls first; the rest get one mean-colour face each
-    let wants: Vec<usize> = tall
-        .iter()
-        .zip(&bands)
-        .map(|(t, bd)| {
-            let top = top_of(&t.3);
-            let faces = (0..4).filter(|&k| visible(t.1, t.2, t.4, top, k)).count();
-            faces * bd.len()
-        })
-        .collect();
-    let tiled = birdseye_core::grid::tile_budget(&wants, TILE_BUDGET);
-    let untiled = bands
-        .iter()
-        .zip(&tiled)
-        .filter(|(bd, ok)| !bd.is_empty() && !**ok)
-        .count();
-    for (idx, (_, x, z, v, half, own, _)) in tall.iter().enumerate() {
-        let (x, z, v, half, own) = (*x, *z, *v, *half, *own);
-        let top = top_of(&v);
-        let corners = [
-            (x - half, z - half),
-            (x + half, z - half),
-            (x + half, z + half),
-            (x - half, z + half),
-        ];
-        for k in 0..4 {
-            let (a, b_pt) = (corners[k], corners[(k + 1) % 4]);
-            let n = normals[k];
-            if !visible(x, z, half, top, k) {
-                continue;
-            }
-            // sides facing the view direction are darker than those facing sideways
-            let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
-            if tiled[idx] && !bands[idx].is_empty() {
-                // a wall: one patch per band of tiles from the ground up; above the tiles that were seen, the cell's mean colour
-                for &(t0, t1, c) in &bands[idx] {
-                    let (y0, y1) = (t0 as f64 * cell, (t1 as f64 * cell).min(top));
-                    let q = [
-                        cam.project(a.0, y0, a.1),
-                        cam.project(b_pt.0, y0, b_pt.1),
-                        cam.project(b_pt.0, y1, b_pt.1),
-                        cam.project(a.0, y1, a.1),
-                    ];
-                    if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
-                        ctx.set_fill_style_str(&rgb(scale(c, lit / 1.1)));
-                        ctx.begin_path();
-                        quad(ctx, &[p0, p1, p2, p3]);
-                        ctx.fill();
+                let s = (pt.side as f64 * cam.f / fwd).clamp(1.5, 26.0);
+                let (x0, x1) = ((sx - s / 2.0).floor().max(0.0) as usize, ((sx + s / 2.0).ceil().max(0.0) as usize).min(wi));
+                let (y0, y1) = ((sy - s / 2.0).floor().max(0.0) as usize, ((sy + s / 2.0).ceil().max(0.0) as usize).min(hi));
+                let col = pt.col.map(|c| (c as f32 * shade) as u8);
+                let fz = fwd as f32;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let o = y * wi + x;
+                        if fz < zb[o] || (who[o] != k as u8 && fz <= zb[o] + 0.5) {
+                            zb[o] = fz;
+                            who[o] = k as u8;
+                            px[o * 4..o * 4 + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+                        }
                     }
                 }
-                continue;
-            }
-            let q = [
-                cam.project(a.0, 0.0, a.1),
-                cam.project(b_pt.0, 0.0, b_pt.1),
-                cam.project(b_pt.0, top, b_pt.1),
-                cam.project(a.0, top, a.1),
-            ];
-            if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
-                ctx.set_fill_style_str(&rgb(match own {
-                    Some(c) => scale(c, lit / 1.1),
-                    None => shade(&v, lit),
-                }));
-                ctx.begin_path();
-                quad(ctx, &[p0, p1, p2, p3]);
-                ctx.fill();
+                count += 1;
             }
         }
-        let t = [
-            cam.project(corners[0].0, top, corners[0].1),
-            cam.project(corners[1].0, top, corners[1].1),
-            cam.project(corners[2].0, top, corners[2].1),
-            cam.project(corners[3].0, top, corners[3].1),
-        ];
-        if let [Some(a), Some(b), Some(c), Some(d)] = t {
-            ctx.set_fill_style_str(&rgb(match own {
-                Some(c) => c,
-                None => shade(&v, 1.1),
-            }));
-            ctx.begin_path();
-            quad(ctx, &[a, b, c, d]);
-            ctx.fill();
-        }
+        Some((px, mem.pos, mem.yaw_deg, cam, count, n))
+    });
+    let Some((px, pos, rider_yaw, cam, count, frames)) = drawn else {
+        return false;
+    };
+    if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
+        let _ = ctx.put_image_data(&img, 0.0, 0.0);
     }
-
     // the rider: an arrowhead on the ground pointing the way it travels
     let (s, c) = rider_yaw.to_radians().sin_cos();
     let at = |right: f64, fwd: f64| {
         cam.project(
             pos[0] + right * c + fwd * s,
-            0.0,
+            0.02,
             pos[2] - right * s + fwd * c,
         )
     };
@@ -976,12 +733,15 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         ctx.set_shadow_color("rgba(90,140,255,.8)");
         ctx.set_shadow_blur(14.0);
         ctx.begin_path();
-        quad(ctx, &[a, b, m, d]);
+        ctx.move_to(a.0, a.1);
+        for q in [b, m, d] {
+            ctx.line_to(q.0, q.1);
+        }
+        ctx.close_path();
         ctx.fill();
         ctx.set_shadow_blur(0.0);
     }
     DRAW_MS.with(|m| m.set(crate::now() - t0));
-    DRAW_CELLS.with(|m| m.set((n_flat, tall.len())));
-    DRAW_UNTILED.with(|m| m.set(untiled));
+    DRAW_CELLS.with(|m| m.set((count, frames)));
     true
 }

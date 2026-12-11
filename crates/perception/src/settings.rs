@@ -51,8 +51,6 @@ const fn text(key: &'static str, default: &'static str) -> Def {
 
 /// The screens, in the order of the selector.
 pub const VIEWS: &[&str] = &["camera", "seg", "depth", "map", "render", "quiet"];
-const COLOURS: &[&str] = &["classes", "camera", "learned", "hidden"];
-const SEGMENT_NAMES: &[&str] = &["ground", "houses", "signs", "green", "vehicles", "people"];
 
 /// Every setting. The page's `data-group="<key>"` buttons and `data-setting="<key>"` switches are bound to these keys.
 pub static DEFS: &[Def] = &[
@@ -69,8 +67,6 @@ pub static DEFS: &[Def] = &[
     choice("power", "balanced", &["full", "balanced", "saving"]),
     choice("motion", "off", &["off", "on"]),
     // the map and the memory
-    choice("mapsize", "0", &["0", "1"]),
-    choice("tile", "25", &["25", "12", "6"]),
     choice("camheight", "1.4", &["0", "1.2", "1.4", "1.6"]),
     text("fov-long", ""),
     // what is on the screen: the view, the view whose settings are open, camera or video file
@@ -93,15 +89,6 @@ pub static DEFS: &[Def] = &[
     flag("ui-qdate", true),
     flag("ui-qplayer", true),
     flag("ui-qtitle", true),
-    // colours of the Render view, one per segment
-    choice("colseg", "ground", SEGMENT_NAMES),
-    choice("colour-ground", "classes", COLOURS),
-    choice("colour-houses", "classes", COLOURS),
-    choice("colour-signs", "classes", COLOURS),
-    choice("colour-green", "classes", COLOURS),
-    choice("colour-vehicles", "classes", COLOURS),
-    choice("colour-people", "classes", COLOURS),
-    flag("reuse", true),
     // quiet view
     text("quiet-list", ""),
     flag("quiet-show", false),
@@ -114,7 +101,7 @@ pub static DEFS: &[Def] = &[
     choice(
         "trainarch",
         "regression",
-        &["regression", "diffusion", "baseline"],
+        &["regression", "diffusion"],
     ),
     choice("trainseg", "ground", &["ground"]),
     choice("trainwhere", "local", &["local"]),
@@ -124,14 +111,6 @@ pub static DEFS: &[Def] = &[
 const LEGACY: &[(&str, &str)] = &[
     ("fsd-ground-size", "fsd-trainsize"),
     ("fsd-ground-arch", "fsd-trainarch"),
-    ("fsd-ground-view", "fsd-colour-ground"),
-    ("fsd-view-houses", "fsd-colour-houses"),
-    ("fsd-view-signs", "fsd-colour-signs"),
-    ("fsd-view-green", "fsd-colour-green"),
-    ("fsd-view-vehicles", "fsd-colour-vehicles"),
-    ("fsd-view-people", "fsd-colour-people"),
-    ("fsd-ground-reuse", "fsd-reuse"),
-    ("fsd-map", "fsd-mapsize"),
     ("fsd-cam-height", "fsd-camheight"),
     ("fsd-depth-tier", "fsd-depthsize"),
     ("fsd-seg-tier", "fsd-segsize"),
@@ -195,11 +174,6 @@ pub fn init() {
             v.insert(d.key, found.unwrap_or_else(|| d.default.to_string()));
         }
     });
-}
-
-/// True when the setting has been given a value by the user (or an older build), as opposed to still having its default.
-pub fn is_set(key: &str) -> bool {
-    STORED.with(|s| s.borrow().contains(key))
 }
 
 /// The value of a setting.
