@@ -40,7 +40,7 @@ fn block_hash(bi: i32, bj: i32) -> u32 {
 
 /// Whether the 16-cell block holding this lattice position is a held-out test block (one in `every`).
 pub fn is_test_block(i: i32, j: i32, every: u32) -> bool {
-    block_hash(i.div_euclid(BLOCK), j.div_euclid(BLOCK)) % every.max(2) == 0
+    block_hash(i.div_euclid(BLOCK), j.div_euclid(BLOCK)).is_multiple_of(every.max(2))
 }
 
 impl Patch {
@@ -138,6 +138,9 @@ pub fn coverage(grid: &Grid, x: f32, z: f32, radius: f32) -> (usize, usize, usiz
     }
     (g, f, n, b)
 }
+
+/// Inputs, targets, masks (flat batches) and the number of patches.
+pub type Batch = (Vec<f32>, Vec<f32>, Vec<f32>, usize);
 
 /// The held-out score: mean absolute colour error (0..255) over the scored cells, with the number of patches and cells.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -387,7 +390,7 @@ impl Dataset {
     }
 
     /// Test inputs / targets / masks as one batch (for scoring a net).
-    pub fn test_batch(&self) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, usize)> {
+    pub fn test_batch(&self) -> Option<Batch> {
         let tests = self.test_patches();
         if tests.is_empty() {
             return None;
@@ -428,7 +431,7 @@ mod tests {
                         z[v * w + u] = zz as f32;
                         lab[v * w + u] = ROAD;
                         let wx = ((u as f64 + 0.5) / w as f64 - 0.5) * w as f64 / f * zz;
-                        let wz = zz + zc as f64;
+                        let wz = zz + zc;
                         // a smooth texture: stripes across and along
                         let a = 128.0 + 90.0 * (wx * 1.1).sin();
                         let b = 128.0 + 90.0 * (wz * 0.7).sin();
