@@ -186,7 +186,10 @@ impl Net {
         cpu: bool,
     ) -> Result<Arc<Net>, JsValue> {
         if !gpu && !cpu {
-            return Err("no place to run the network: neither the card nor the CPU worker is available".into());
+            return Err(
+                "no place to run the network: neither the card nor the CPU worker is available"
+                    .into(),
+            );
         }
         let input_len = shape.iter().product();
         let cpu_part = async {
@@ -197,7 +200,9 @@ impl Net {
             r.load(&w.bytes, &shape, &w.name)
                 .await
                 .map(|(id, _work)| Some(id))
-                .map_err(|e| JsValue::from_str(&format!("{} on the CPU worker: {}", w.name, err_text(&e))))
+                .map_err(|e| {
+                    JsValue::from_str(&format!("{} on the CPU worker: {}", w.name, err_text(&e)))
+                })
         };
         #[cfg(feature = "gpu")]
         let gpu_part = async {
@@ -412,7 +417,8 @@ impl Test for Weak<Net> {
                     sleep(1500).await;
                     let Some(net) = weak.upgrade() else { return };
                     let last = f64::from_bits(net.last_ms[p.ix()].load(Relaxed));
-                    let stale = net.runs[p.ix()].load(Relaxed) < MEASURED || now() - last > RENEW_MS;
+                    let stale =
+                        net.runs[p.ix()].load(Relaxed) < MEASURED || now() - last > RENEW_MS;
                     if !stale || busy(p) || !net.usable(p) {
                         continue;
                     }

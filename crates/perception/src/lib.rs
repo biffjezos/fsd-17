@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+mod cpu_worker;
 #[cfg(feature = "gpu")]
 mod gpu_nn;
 #[cfg(feature = "gpu")]
@@ -16,7 +17,6 @@ mod gpu_train;
 #[cfg(not(feature = "gpu"))]
 #[path = "gpu_train_none.rs"]
 mod gpu_train;
-mod cpu_worker;
 mod gravity;
 mod keep;
 mod learn;

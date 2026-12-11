@@ -49,44 +49,88 @@ mod tests {
     #[test]
     fn default_stays_when_nothing_is_measured_better() {
         // both free, the other place slower: default
-        assert!(!pick_other(st(true, Some(100.0), 0.0), st(true, Some(300.0), 0.0), M));
+        assert!(!pick_other(
+            st(true, Some(100.0), 0.0),
+            st(true, Some(300.0), 0.0),
+            M
+        ));
         // the other place only a little faster (inside the margin): default, no flapping
-        assert!(!pick_other(st(true, Some(100.0), 0.0), st(true, Some(90.0), 0.0), M));
+        assert!(!pick_other(
+            st(true, Some(100.0), 0.0),
+            st(true, Some(90.0), 0.0),
+            M
+        ));
     }
 
     #[test]
     fn measured_faster_other_place_takes_over() {
-        assert!(pick_other(st(true, Some(300.0), 0.0), st(true, Some(100.0), 0.0), M));
+        assert!(pick_other(
+            st(true, Some(300.0), 0.0),
+            st(true, Some(100.0), 0.0),
+            M
+        ));
     }
 
     #[test]
     fn busy_default_overflows_to_a_slower_place_and_comes_back() {
         // the default (150 ms pass) is busy for 400 more ms: the other place (300 ms, free) finishes sooner, though it is slower
-        assert!(pick_other(st(true, Some(150.0), 400.0), st(true, Some(300.0), 0.0), M));
+        assert!(pick_other(
+            st(true, Some(150.0), 400.0),
+            st(true, Some(300.0), 0.0),
+            M
+        ));
         // a moment later the default is free again: the next pass goes back to it
-        assert!(!pick_other(st(true, Some(150.0), 0.0), st(true, Some(300.0), 0.0), M));
+        assert!(!pick_other(
+            st(true, Some(150.0), 0.0),
+            st(true, Some(300.0), 0.0),
+            M
+        ));
         // the default is busy only for 50 ms: waiting is better than the slower place
-        assert!(!pick_other(st(true, Some(150.0), 50.0), st(true, Some(300.0), 0.0), M));
+        assert!(!pick_other(
+            st(true, Some(150.0), 50.0),
+            st(true, Some(300.0), 0.0),
+            M
+        ));
         // both busy: the one that ends first in total
-        assert!(pick_other(st(true, Some(150.0), 600.0), st(true, Some(300.0), 100.0), M));
+        assert!(pick_other(
+            st(true, Some(150.0), 600.0),
+            st(true, Some(300.0), 100.0),
+            M
+        ));
     }
 
     #[test]
     fn an_unmeasured_other_place_is_never_a_guess() {
-        assert!(!pick_other(st(true, Some(150.0), 5000.0), st(true, None, 0.0), M));
+        assert!(!pick_other(
+            st(true, Some(150.0), 5000.0),
+            st(true, None, 0.0),
+            M
+        ));
         assert!(!pick_other(st(true, None, 5000.0), st(true, None, 0.0), M));
     }
 
     #[test]
     fn an_unmeasured_default_is_used_so_that_it_gets_measured() {
-        assert!(!pick_other(st(true, None, 0.0), st(true, Some(100.0), 0.0), M));
+        assert!(!pick_other(
+            st(true, None, 0.0),
+            st(true, Some(100.0), 0.0),
+            M
+        ));
     }
 
     #[test]
     fn a_reserved_place_is_not_used() {
         // the card reserved for training (default unusable): the other place, whatever it measured
-        assert!(pick_other(st(false, Some(10.0), 0.0), st(true, Some(900.0), 0.0), M));
-        assert!(!pick_other(st(true, Some(900.0), 0.0), st(false, Some(10.0), 0.0), M));
+        assert!(pick_other(
+            st(false, Some(10.0), 0.0),
+            st(true, Some(900.0), 0.0),
+            M
+        ));
+        assert!(!pick_other(
+            st(true, Some(900.0), 0.0),
+            st(false, Some(10.0), 0.0),
+            M
+        ));
         // only the default exists
         assert!(!pick_other(st(true, None, 0.0), st(false, None, 0.0), M));
     }

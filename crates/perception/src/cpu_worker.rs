@@ -63,7 +63,9 @@ pub(crate) async fn start() -> Result<usize, JsValue> {
         return Ok(r.threads.get());
     }
     if let Some(why) = unavailable() {
-        return Err(JsValue::from_str(&format!("The CPU worker cannot start: {why}")));
+        return Err(JsValue::from_str(&format!(
+            "The CPU worker cannot start: {why}"
+        )));
     }
     STARTING.with(|s| s.set(true));
     let r = start_now().await;
@@ -87,10 +89,12 @@ async fn start_now() -> Result<usize, JsValue> {
         me.waiting.borrow_mut().insert(0, (res, rej));
     });
     let m = me.clone();
-    let on_msg = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
-        m.reply(e.data())
-    });
-    me.worker.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
+    let on_msg =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
+            m.reply(e.data())
+        });
+    me.worker
+        .set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
     on_msg.forget();
     let m = me.clone();
     let on_err = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
@@ -160,7 +164,11 @@ impl Remote {
         status(&m, true);
     }
 
-    async fn call(&self, msg: &js_sys::Object, transfer: &js_sys::Array) -> Result<JsValue, JsValue> {
+    async fn call(
+        &self,
+        msg: &js_sys::Object,
+        transfer: &js_sys::Array,
+    ) -> Result<JsValue, JsValue> {
         if let Some(why) = self.dead.borrow().clone() {
             return Err(JsValue::from_str(&format!("the CPU worker stopped: {why}")));
         }
@@ -242,7 +250,11 @@ mod worker_side {
 
     fn post(msg: &js_sys::Object, transfer: &js_sys::Array) {
         let scope = js_sys::global();
-        if let Err(e) = call(&scope, "postMessage", &[msg.clone().into(), transfer.clone().into()]) {
+        if let Err(e) = call(
+            &scope,
+            "postMessage",
+            &[msg.clone().into(), transfer.clone().into()],
+        ) {
             // nothing else can be done from here: the page times out on the missing answer and says so
             let _ = call(&get(&scope, "console"), "error", &[e]);
         }
@@ -329,7 +341,10 @@ mod worker_side {
                 let net = get(&data, "net").as_f64().unwrap_or(0.0) as u32;
                 NETS.with(|n| n.borrow_mut().remove(&net));
             }
-            other => fail(id, &format!("the worker does not know the message {other:?}")),
+            other => fail(
+                id,
+                &format!("the worker does not know the message {other:?}"),
+            ),
         }
     }
 
