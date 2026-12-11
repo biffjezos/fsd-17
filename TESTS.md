@@ -156,3 +156,7 @@ Pick a walking video (Input, Source, Video file), Render view, Live. Expected no
 
 ## T15b Quiet player after the isolated-page fix
 Open the app (a visit after the first one, so it is isolated), Quiet view, Settings, Quiet: a playlist, Play. Expected: the title appears and music plays; after closing and reopening the app it plays again. If not, say what the status line says. Also try with the screen off and with the Quiet settings switch "Show the YouTube player" on.
+
+## T23 Training on a long live walk (11 Dec 2026, 10 to 20 minutes outdoors)
+Settings, Development on, Enable training and Train on the live camera on, Architecture Regression, Size Tiny, Render view, Live. Walk as long as you like WITHOUT stopping the camera: the memory keeps collecting patches around you (the newest 600 are kept) and the net trains in short bursts between pictures. Stop live, press "Train more on the collected data", copy "Training result" and send it. Restarting Live starts a new run and clears the memory (the patches stay).
+Limits decided before (same as the clips, CLAUDE.md "Tiny ground trainer"): L1 trained <= 0.90 x S needs at least 20 test patches; I expect it to fail as on the clips. What I need to know: patches collected per minute on your phone, ms per training step, whether the page stays usable and the phone does not overheat.
