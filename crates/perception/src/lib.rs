@@ -17,6 +17,7 @@ mod motion;
 mod quiet;
 mod render;
 mod seg;
+mod settings;
 mod stats;
 
 mod net196 {
@@ -86,9 +87,6 @@ struct Loaded {
 
 thread_local! {
     static LOADED: RefCell<Option<Loaded>> = const { RefCell::new(None) };
-    static WEBGPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// 0 = Phone 196 px, 1 = Standard 266 px (the default, remembered in `fsd-depth-tier`)
-    static DEPTH_TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
     /// a load is running: a second caller waits for it instead of downloading the weights again
     static LOADING: Cell<bool> = const { Cell::new(false) };
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -143,8 +141,15 @@ fn out(text: &str) {
         status(text.lines().next().unwrap_or(""), false);
     }
 }
+/// WebGPU is in use: chosen in Settings, in a build that has it, on a browser that offers it.
+pub(crate) fn webgpu() -> bool {
+    cfg!(feature = "gpu")
+        && settings::is("compute", "gpu")
+        && !get(&win().navigator().into(), "gpu").is_undefined()
+}
+
 fn backend_name() -> &'static str {
-    if WEBGPU.with(std::cell::Cell::get) {
+    if webgpu() {
         "WebGPU"
     } else {
         "CPU"
@@ -156,16 +161,11 @@ thread_local! {
     static VIEW: Cell<usize> = const { Cell::new(0) };
     /// The view whose settings the Views pane shows (same numbering as VIEW)
     static SETVIEW: Cell<usize> = const { Cell::new(0) };
-    static LIVE_BOTH: Cell<bool> = const { Cell::new(false) };
     /// 0 = the camera, 1 = a video file
     static SOURCE: Cell<u8> = const { Cell::new(0) };
     static BAR_OPEN: Cell<bool> = const { Cell::new(false) };
     static BAR_SWALLOW: Cell<bool> = const { Cell::new(false) };
     static BAR_TIMER: Cell<Option<i32>> = const { Cell::new(None) };
-    static MPH: Cell<bool> = const { Cell::new(false) };
-    static SHOW_SPEED: Cell<bool> = const { Cell::new(true) };
-    /// Development mode (Settings, Development): training, diagnostics and experiments are shown only when it is on.
-    static DEV: Cell<bool> = const { Cell::new(false) };
     static HAVE_FRAME: Cell<bool> = const { Cell::new(false) };
     static DEPTH_DRAWN: Cell<bool> = const { Cell::new(false) };
     /// Last GPS speed in m/s and the time it arrived (ms on the page clock).
@@ -212,6 +212,16 @@ pub(crate) fn show_view_settings(v: usize) {
     show_pane("view");
 }
 
+/// The setting a button group sets: the colour buttons set the colour of the segment chosen above them.
+fn setting_key(group: &str) -> String {
+    if group == "gview" {
+        format!("colour-{}", settings::get("colseg"))
+    } else {
+        group.to_string()
+    }
+}
+
+/// The value a button group shows: what is not a setting is the page's own state, the rest is the setting.
 fn group_value(g: &str) -> String {
     match g {
         "view" => VIEW_NAMES[VIEW.with(Cell::get)].into(),
@@ -222,25 +232,7 @@ fn group_value(g: &str) -> String {
             "cam"
         }
         .into(),
-        "units" => if MPH.with(Cell::get) { "mph" } else { "kmh" }.into(),
-        "backend" => if WEBGPU.with(Cell::get) { "gpu" } else { "cpu" }.into(),
-        "threads" => if half_threads() { "half" } else { "all" }.into(),
-        "depthsize" => DEPTH_TIER.with(Cell::get).to_string(),
-        "scene" => if indoor() { "indoor" } else { "outdoor" }.into(),
-        "motion" => if motion::enabled() { "on" } else { "off" }.into(),
-        "camheight" => format!("{}", render::camera_height()),
-        "mapsize" => render::map_size().to_string(),
-        "segsize" => seg::tier().to_string(),
-        "trainsize" | "trainarch" | "gview" | "trainwhere" | "trainseg" | "colseg" => {
-            learn::group_value(g).unwrap_or_default()
-        }
-        "livenets" => if LIVE_BOTH.with(Cell::get) {
-            "both"
-        } else {
-            "view"
-        }
-        .into(),
-        _ => String::new(),
+        _ => settings::get(&setting_key(g)),
     }
 }
 
@@ -350,10 +342,17 @@ fn init_viewbar() {
 
 /// A button of a group was pressed.
 fn choose(group: &str, value: &str) {
-    let model_change = matches!(group, "backend" | "depthsize" | "segsize" | "scene");
+    let model_change = matches!(group, "compute" | "depthsize" | "segsize" | "scene");
     if model_change && BUSY.with(Cell::get) {
         status(
             "Stop the camera or wait for the run to end before changing the model",
+            true,
+        );
+        return;
+    }
+    if reload_needed(group, value) && LIVE.with(Cell::get) {
+        status(
+            &format!("Stop the camera first: changing {group} reloads the page"),
             true,
         );
         return;
@@ -370,46 +369,33 @@ fn choose(group: &str, value: &str) {
             SETVIEW.with(|x| x.set(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0)));
         }
         "view" => {
-            set_view(match value {
-                "seg" => 1,
-                "depth" => 2,
-                "map" => 3,
-                "render" => 4,
-                "quiet" => 5,
-                _ => 0,
-            });
+            set_view(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0));
             return;
         }
         "source" => {
             SOURCE.with(|x| x.set(u8::from(value == "file")));
             learn::update_label();
         }
-        "units" => MPH.with(|m| m.set(value == "mph")),
-        "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
-        "trainsize" => learn::set_size(value),
-        "trainarch" => learn::set_arch(value),
-        "gview" => learn::set_gview(value),
-        "colseg" => learn::set_seg(value),
-        "threads" => {
-            if let Some(st) = storage() {
-                let _ = st.set_item(THREADS_KEY, value);
-            }
-            // the thread pool is created once per page load
-            if LIVE.with(Cell::get) {
-                status(
-                    "Stop the camera first: changing the threads reloads the page",
-                    true,
-                );
-            } else if threads() > 1 || cfg!(feature = "threads") {
-                let _ = win().location().reload();
-            }
-            return;
-        }
-        "backend" => {
-            if switch_build(value == "gpu") {
+        _ => {
+            let key = setting_key(group);
+            if !settings::set(&key, value) || apply(&key) {
                 return;
             }
-            WEBGPU.with(|c| c.set(value == "gpu"));
+        }
+    }
+    sync_groups();
+    show_view();
+    show_speed();
+}
+
+/// What has to happen after a setting changed, from a button or from a switch. True when the page reloads (nothing else is to be done then).
+fn apply(key: &str) -> bool {
+    match key {
+        "compute" | "threads" if reload_needed(key, &settings::get(key)) => {
+            let _ = win().location().reload();
+            return true;
+        }
+        "compute" => {
             // networks loaded for the other backend are dropped
             LOADED.with(|l| *l.borrow_mut() = None);
             seg::reset();
@@ -418,32 +404,23 @@ fn choose(group: &str, value: &str) {
                 false,
             );
         }
-        "depthsize" => {
-            DEPTH_TIER.with(|t| t.set(value.parse().unwrap_or(1)));
-            if let Some(st) = storage() {
-                let _ = st.set_item("fsd-depth-tier", value);
-            }
+        "depthsize" | "scene" => {
             LOADED.with(|l| *l.borrow_mut() = None);
-            status(
-                "Depth size changed: the network loads again when it is needed",
-                false,
-            );
+            status("The depth network loads again when it is needed", false);
         }
-        "motion" => {
-            motion::set_enabled(value == "on");
-            status(
-                if value == "on" {
-                    "Motion on: it starts with the next Live (it needs the depth network)"
-                } else {
-                    "Motion off"
-                },
-                false,
-            );
-        }
+        "segsize" => status("", false),
+        "motion" => status(
+            if settings::is("motion", "on") {
+                "Motion on: it starts with the next Live (it needs the depth network)"
+            } else {
+                "Motion off"
+            },
+            false,
+        ),
         "mapsize" => {
-            render::set_map_size(value);
+            render::reset();
             status(
-                if value == "1" {
+                if settings::is("mapsize", "1") {
                     "Map size 100 m: the map starts again and keeps the street behind you three times as long"
                 } else {
                     "Map size 40 m: the map starts again"
@@ -451,39 +428,23 @@ fn choose(group: &str, value: &str) {
                 false,
             );
         }
-        "camheight" => {
-            render::set_camera_height(value);
-            status(
-                if value == "0" {
-                    "Scale correction off: the map keeps the depth network's own scale"
-                } else {
-                    "Camera height set: the next Live (or the next picture) uses it"
-                },
-                false,
-            );
-        }
-        "scene" => {
-            if let Some(st) = storage() {
-                let _ = st.set_item(SCENE_KEY, value);
-            }
-            LOADED.with(|l| *l.borrow_mut() = None);
-            status(
-                "Scene changed: the depth network loads again when it is needed",
-                false,
-            );
-        }
-        "segsize" => {
-            seg::set_tier(value.parse().unwrap_or(1));
-            if let Some(st) = storage() {
-                let _ = st.set_item("fsd-seg-tier", value);
-            }
-            status("", false);
-        }
+        "camheight" => status(
+            if settings::is("camheight", "0") {
+                "Scale correction off: the map keeps the depth network's own scale"
+            } else {
+                "Camera height set: the next Live (or the next picture) uses it"
+            },
+            false,
+        ),
+        "speed" => update_gps(),
+        "dev" => apply_dev(),
+        "quiet-show" => quiet::apply_show(settings::on("quiet-show")),
+        "trainsize" | "trainarch" | "train" | "train-cam" => learn::setting_changed(key),
+        k if k.starts_with("colour-") => learn::setting_changed(k),
+        k if UI_TOGGLES.iter().any(|(s, _)| *s == k) => apply_ui(k),
         _ => {}
     }
-    sync_groups();
-    show_view();
-    show_speed();
+    false
 }
 
 /// Copies the text of a diagnostics box (or the statistics) to the clipboard, with the build id on top.
@@ -684,8 +645,8 @@ fn init_fullscreen() {
 
 fn show_speed() {
     // only the number and the unit follow the speed switch; the camera button and the training label have their own
-    set_class("speed-read", "d-none", !SHOW_SPEED.with(Cell::get));
-    let mph = MPH.with(Cell::get);
+    set_class("speed-read", "d-none", !settings::on("speed"));
+    let mph = settings::is("units", "mph");
     let num = match SPEED.with(Cell::get) {
         Some((ms, t)) if now() - t < 8000.0 => {
             format!("{:.0}", ms * if mph { 2.236_94 } else { 3.6 })
@@ -711,8 +672,7 @@ fn show_speed() {
 
 /// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).
 fn update_gps() {
-    let live_speed =
-        LIVE.with(Cell::get) && SOURCE.with(Cell::get) == 0 && SHOW_SPEED.with(Cell::get);
+    let live_speed = LIVE.with(Cell::get) && SOURCE.with(Cell::get) == 0 && settings::on("speed");
     if live_speed || VIEW.with(Cell::get) == 3 {
         start_gps();
     } else {
@@ -792,84 +752,65 @@ fn stop_gps() {
 
 thread_local! { static THREADS: Cell<usize> = const { Cell::new(1) }; }
 
-const COMPUTE_KEY: &str = "fsd-compute";
-const THREADS_KEY: &str = "fsd-threads";
-
-const SCENE_KEY: &str = "fsd-scene";
-
-/// The depth network for rooms (true) or for the outdoors (false, the default), a Settings button.
-fn indoor() -> bool {
-    storage()
-        .and_then(|s| s.get_item(SCENE_KEY).ok().flatten())
-        .as_deref()
-        == Some("indoor")
-}
-
 /// Index into `DEPTH_TIERS` of the chosen scene and size.
 fn depth_tier() -> usize {
-    DEPTH_TIER.with(Cell::get) + if indoor() { 2 } else { 0 }
+    settings::index("depthsize")
+        + if settings::is("scene", "indoor") {
+            2
+        } else {
+            0
+        }
 }
 
-fn half_threads() -> bool {
-    storage()
-        .and_then(|s| s.get_item(THREADS_KEY).ok().flatten())
-        .as_deref()
-        == Some("half")
-}
-
-/// True when development mode is on (stored under `fsd-dev`).
-pub(crate) fn dev_enabled() -> bool {
-    DEV.with(Cell::get)
-}
-
-/// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches).
-/// Each choice is remembered; a hidden element only gets the class `ui-off`, so its own logic (training label, legend, centre button) goes on.
-const UI_TOGGLES: [(&str, &str); 7] = [
-    ("sw-ui-live", "pc-live"),
-    ("sw-ui-train", "pc-train"),
-    ("sw-ui-status", "fsd-status"),
-    ("sw-ui-viewbar", "viewbar"),
-    ("sw-ui-fs", "fs-btn"),
-    ("sw-ui-build", "build"),
-    ("sw-ui-legend", "legend"),
+/// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches):
+/// the setting that shows it and the element. A hidden element only gets the class `ui-off`, so its own logic (training label, legend,
+/// centre button) goes on.
+const UI_TOGGLES: [(&str, &str); 8] = [
+    ("ui-live", "pc-live"),
+    ("ui-train", "pc-train"),
+    ("ui-status", "fsd-status"),
+    ("ui-viewbar", "viewbar"),
+    ("ui-fs", "fs-btn"),
+    ("ui-build", "build"),
+    ("ui-legend", "legend"),
+    ("ui-centre", "centerbtn"),
 ];
 
-fn init_ui_toggles() {
-    let saved = |key: &str| -> bool {
-        storage()
-            .and_then(|st| st.get_item(key).ok().flatten())
-            .is_none_or(|v| v != "0")
-    };
-    let speed_on = saved("fsd-ui-sw-speed");
-    el::<HtmlInputElement>("sw-speed").set_checked(speed_on);
-    SHOW_SPEED.with(|s| s.set(speed_on));
-    let mut all: Vec<(&'static str, &'static str)> = UI_TOGGLES.to_vec();
-    all.push(("sw-ui-centre", "centerbtn"));
-    for (sw, target) in all {
-        let on = saved(&format!("fsd-ui-{sw}"));
-        el::<HtmlInputElement>(sw).set_checked(on);
-        set_class(target, "ui-off", !on);
-        let c = Closure::<dyn FnMut()>::new(move || {
-            let on = el::<HtmlInputElement>(sw).checked();
-            set_class(target, "ui-off", !on);
-            if let Some(st) = storage() {
-                let _ = st.set_item(&format!("fsd-ui-{sw}"), if on { "1" } else { "0" });
+fn apply_ui(key: &str) {
+    if let Some((_, target)) = UI_TOGGLES.iter().find(|(s, _)| *s == key) {
+        set_class(target, "ui-off", !settings::on(key));
+    }
+}
+
+/// Binds every switch of the page (`<input data-setting="key">`) to its setting: it shows the setting, and a change stores it and applies it.
+fn bind_switches() {
+    each("input[data-setting]", |e| {
+        let Ok(input) = e.dyn_into::<HtmlInputElement>() else {
+            return;
+        };
+        let key = input.get_attribute("data-setting").unwrap_or_default();
+        input.set_checked(settings::on(&key));
+        let c = Closure::<dyn FnMut()>::new({
+            let (key, input) = (key.clone(), input.clone());
+            move || {
+                let _ = settings::set(&key, if input.checked() { "1" } else { "0" });
+                apply(&key);
+                show_speed();
             }
         });
-        el::<HtmlInputElement>(sw).set_onchange(Some(c.as_ref().unchecked_ref()));
+        input.set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
-    }
+    });
 }
 
 /// Shows or hides everything that belongs to development mode and keeps the switch in step.
 fn apply_dev() {
-    let on = dev_enabled();
+    let on = settings::on("dev");
     set_class("dev-body", "d-none", !on);
     // Training, Input and Model are development-mode tabs
     for id in ["nav-train", "nav-input", "nav-model"] {
         set_class(id, "d-none", !on);
     }
-    el::<HtmlInputElement>("sw-dev").set_checked(on);
     learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
@@ -894,34 +835,16 @@ fn is_isolated() -> bool {
         .unwrap_or(false)
 }
 
-/// The page loads one of two builds (the one-line loader in index.html looks at the same key): the multi-threaded CPU build,
-/// or the build with WebGPU (wgpu cannot be combined with shared-memory threads). Picking the compute that the running build
-/// does not have stores the choice and reloads the page. Returns true when it reloaded.
-fn switch_build(want_gpu: bool) -> bool {
-    let need = if want_gpu {
-        !cfg!(feature = "gpu")
-    } else {
-        cfg!(feature = "gpu") && is_isolated()
-    };
-    if !need {
-        return false;
+/// Whether choosing this value for a setting reloads the page. The page loads one of two builds (the one-line loader in index.html looks
+/// at the setting `fsd-compute`): the multi-threaded CPU build, or the build with WebGPU (wgpu cannot be combined with shared-memory
+/// threads); the thread pool is made once per load.
+fn reload_needed(group: &str, value: &str) -> bool {
+    match group {
+        "compute" if value == "gpu" => !cfg!(feature = "gpu"),
+        "compute" => cfg!(feature = "gpu") && is_isolated(),
+        "threads" => threads() > 1 || cfg!(feature = "threads"),
+        _ => false,
     }
-    if LIVE.with(Cell::get) {
-        status(
-            "Stop the camera first: changing the compute reloads the page",
-            true,
-        );
-        return true;
-    }
-    if let Some(st) = storage() {
-        let _ = if want_gpu {
-            st.set_item(COMPUTE_KEY, "gpu")
-        } else {
-            st.remove_item(COMPUTE_KEY)
-        };
-    }
-    let _ = win().location().reload();
-    true
 }
 
 /// A page that is not cross-origin isolated cannot use threads. The service worker (sw.js, written in Rust, crates/sw) adds the two
@@ -976,7 +899,12 @@ async fn start_threads() {
     let cores = get(&win().navigator().into(), "hardwareConcurrency")
         .as_f64()
         .unwrap_or(2.0) as usize;
-    let n = if half_threads() { cores / 2 } else { cores }.clamp(1, 8);
+    let n = if settings::is("threads", "half") {
+        cores / 2
+    } else {
+        cores
+    }
+    .clamp(1, 8);
     if JsFuture::from(wasm_bindgen_rayon::init_thread_pool(n))
         .await
         .is_ok()
@@ -990,15 +918,7 @@ async fn start_threads() {}
 
 #[wasm_bindgen(start)]
 pub fn main() {
-    #[cfg(feature = "gpu")]
-    if storage()
-        .and_then(|s| s.get_item(COMPUTE_KEY).ok().flatten())
-        .as_deref()
-        == Some("gpu")
-        && !get(&win().navigator().into(), "gpu").is_undefined()
-    {
-        WEBGPU.with(|c| c.set(true));
-    }
+    settings::init();
     // safety: a browser that never answers the service worker registration (blocked, private mode) must not keep the loading screen up
     wasm_bindgen_futures::spawn_local(async {
         sleep(6000).await;
@@ -1077,43 +997,11 @@ pub fn main() {
         }
         c.forget();
     });
-    init_ui_toggles();
-    if let Some(st) = storage() {
-        if let Some(v) = st.get_item("fsd-depth-tier").ok().flatten() {
-            DEPTH_TIER.with(|t| t.set(v.parse().unwrap_or(1).min(1)));
-        }
-        if let Some(v) = st.get_item("fsd-seg-tier").ok().flatten() {
-            seg::set_tier(v.parse().unwrap_or(1));
-        }
+    bind_switches();
+    for (key, _) in UI_TOGGLES {
+        apply_ui(key);
     }
-    let sw = Closure::<dyn FnMut()>::new(|| {
-        SHOW_SPEED.with(|s| s.set(el::<HtmlInputElement>("sw-speed").checked()));
-        if let Some(st) = storage() {
-            let _ = st.set_item(
-                "fsd-ui-sw-speed",
-                if SHOW_SPEED.with(Cell::get) { "1" } else { "0" },
-            );
-        }
-        update_gps();
-        show_speed();
-    });
-    el::<HtmlInputElement>("sw-speed").set_onchange(Some(sw.as_ref().unchecked_ref()));
-    sw.forget();
-    let on_dev = storage()
-        .and_then(|st| st.get_item("fsd-dev").ok().flatten())
-        .is_some_and(|v| v == "1");
-    DEV.with(|d| d.set(on_dev));
     apply_dev();
-    let dev_sw = Closure::<dyn FnMut()>::new(|| {
-        let on = el::<HtmlInputElement>("sw-dev").checked();
-        DEV.with(|d| d.set(on));
-        if let Some(st) = storage() {
-            let _ = st.set_item("fsd-dev", if on { "1" } else { "0" });
-        }
-        apply_dev();
-    });
-    el::<HtmlInputElement>("sw-dev").set_onchange(Some(dev_sw.as_ref().unchecked_ref()));
-    dev_sw.forget();
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-seg", Box::new(|| spawn(seg::run())));
     on(
@@ -1219,7 +1107,7 @@ async fn load() -> Result<(), JsValue> {
 }
 
 async fn load_now() -> Result<(), JsValue> {
-    let want_gpu = WEBGPU.with(std::cell::Cell::get);
+    let want_gpu = webgpu();
     let tier = depth_tier();
     let t0 = now();
     out(&format!("Starting the {} backend…", backend_name()));
@@ -1800,11 +1688,11 @@ async fn live() -> Result<(), JsValue> {
         let t_frame = now();
         let mut idle = false;
         let step: Result<(), JsValue> = async {
-            let both = LIVE_BOTH.with(Cell::get);
+            let both = settings::is("livenets", "both");
             let view = VIEW.with(Cell::get);
             let render = view == 4; // the memory needs depth, classes and the pose
             let (use_depth, use_seg) = (
-                both || view == 2 || render || (motion::enabled() && view < 3),
+                both || view == 2 || render || (settings::is("motion", "on") && view < 3),
                 both || view == 1 || render,
             );
             if use_depth && LOADED.with(|l| l.borrow().is_none()) {
@@ -1929,7 +1817,7 @@ async fn live() -> Result<(), JsValue> {
                 (now() - t_start) / 1000.0
             );
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&last_text));
-            if dev_enabled() {
+            if settings::on("dev") {
                 status(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
             } else {
                 status("", false);

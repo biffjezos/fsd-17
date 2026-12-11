@@ -125,7 +125,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   check((await text('fsd-status-t')).includes('not a playlist'), 'a wrong entry is refused');
   await page.fill('#q-list', 'https://www.youtube.com/playlist?list=PLabcdefghijklmnopqrstuvwxyz012345&si=zzz');
   await page.click('#q-save');
-  check(await page.evaluate(() => localStorage.getItem('fsd-playlist')) === 'PLabcdefghijklmnopqrstuvwxyz012345', 'a pasted link is reduced to the playlist id');
+  check(await page.evaluate(() => localStorage.getItem('fsd-quiet-list')) === 'PLabcdefghijklmnopqrstuvwxyz012345', 'a pasted link is reduced to the playlist id');
   await page.screenshot({ path: path.join(out, 'quiet-test-' + W + 'x' + H + '-settings.png') });
   await page.click('#settings-close');
 
@@ -170,7 +170,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   const box = await page.evaluate(() => { const b = document.getElementById('yt-box').getBoundingClientRect(); return { x: b.x, y: b.y, r: b.right, b: b.bottom, w: b.width, h: b.height }; });
   console.log('shown player box ' + JSON.stringify(box));
   check(box.w >= 200 && box.h >= 200 && box.x >= 0 && box.y >= 0 && box.r <= W && box.b <= H, 'with the setting on the player is at least 200 x 200 and inside the screen');
-  check(await page.evaluate(() => localStorage.getItem('fsd-yt-show')) === '1', 'the setting is stored');
+  check(await page.evaluate(() => localStorage.getItem('fsd-quiet-show')) === '1', 'the setting is stored');
   await page.evaluate(() => document.getElementById('settings-close').click());
 
   // layout of the quiet view

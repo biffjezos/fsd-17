@@ -2,14 +2,12 @@
 //! The player is YouTube's own embedded player in an iframe, steered with the documented `postMessage` commands (`playVideo` and so on),
 //! so no script from YouTube is loaded into the page. The playlist is a setting (an ID or a pasted link).
 
-use crate::{call, doc, el, get, set_class, status, storage, win};
+use crate::{call, doc, el, get, set_class, settings, status, win};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlIFrameElement, HtmlInputElement};
 
-const PLAYLIST_KEY: &str = "fsd-playlist";
-const SHOW_KEY: &str = "fsd-yt-show";
 /// The embed host (YouTube's privacy-enhanced domain).
 const ORIGIN: &str = "https://www.youtube-nocookie.com";
 
@@ -33,9 +31,7 @@ pub fn playlist_id(text: &str) -> Option<String> {
 }
 
 fn saved_playlist() -> Option<String> {
-    storage()
-        .and_then(|s| s.get_item(PLAYLIST_KEY).ok().flatten())
-        .and_then(|t| playlist_id(&t))
+    playlist_id(&settings::get("quiet-list"))
 }
 
 fn text_of(id: &str, text: &str) {
@@ -253,7 +249,7 @@ fn on_message(e: &web_sys::MessageEvent) {
     refresh_player();
 }
 
-fn apply_show(on: bool) {
+pub(crate) fn apply_show(on: bool) {
     set_class("yt-box", "show", on);
 }
 
@@ -281,9 +277,7 @@ pub fn init() {
             let text = el::<HtmlInputElement>("q-list").value();
             match playlist_id(&text) {
                 Some(id) => {
-                    if let Some(s) = storage() {
-                        let _ = s.set_item(PLAYLIST_KEY, &id);
-                    }
+                    settings::set("quiet-list", &id);
                     el::<HtmlInputElement>("q-list").set_value(&id);
                     drop_player();
                     status("Playlist saved. Press play in the Quiet view", false);
@@ -292,20 +286,6 @@ pub fn init() {
             }
         }),
     );
-    let show_on = storage()
-        .and_then(|s| s.get_item(SHOW_KEY).ok().flatten())
-        .as_deref()
-        == Some("1");
-    el::<HtmlInputElement>("q-show").set_checked(show_on);
-    apply_show(show_on);
-    let sw = Closure::<dyn FnMut()>::new(|| {
-        let on = el::<HtmlInputElement>("q-show").checked();
-        if let Some(s) = storage() {
-            let _ = s.set_item(SHOW_KEY, if on { "1" } else { "0" });
-        }
-        apply_show(on);
-    });
-    el::<HtmlInputElement>("q-show").set_onchange(Some(sw.as_ref().unchecked_ref()));
-    sw.forget();
+    apply_show(settings::on("quiet-show"));
     refresh_player();
 }

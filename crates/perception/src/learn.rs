@@ -2,7 +2,7 @@
 //! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`), on data the
 //! memory collects while a clip or the camera runs (`birdseye_core::learn`), and is saved, loaded, exported and imported like the depth and
 //! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
-use crate::{doc, el, now, out, set_class, sleep, status, storage, win};
+use crate::{doc, el, now, out, set_class, settings, sleep, status, storage, win};
 use birdseye_core::grid::Grid;
 use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
 use burn::module::Module;
@@ -126,8 +126,6 @@ struct Learn {
     paint: HashMap<(i32, i32), [u8; 3]>,
     paint_at: f64,
     paint_ms: f64,
-    /// diffusion painting starts from the previous picture (on) or from pure noise (off)
-    reuse_paint: bool,
     /// mean colour change (0..255) of the painted cells between the last two paintings, and how many cells it was measured on
     flicker: (f64, usize),
     saved_steps: usize,
@@ -135,16 +133,8 @@ struct Learn {
 
 thread_local! {
     static L: RefCell<Option<Learn>> = const { RefCell::new(None) };
-    /// Colour mode per segment (0 classes, 1 camera, 2 learned), indexed like `SEGMENTS`
-    static GVIEW: Cell<[u8; 6]> = const { Cell::new([0; 6]) };
-    /// The segment the colour buttons act on (Display, Colours in the Render view)
     /// a picture has reached the memory since this run started (the networks are loaded and have answered)
     static FED: Cell<bool> = const { Cell::new(false) };
-    static SEG: Cell<usize> = const { Cell::new(0) };
-    static SIZE: Cell<usize> = const { Cell::new(0) };
-    static ARCH: Cell<usize> = const { Cell::new(0) };
-    /// "Score only": collect patches and score the loaded model on them, never train and never overwrite the saved model
-    static FROZEN: Cell<bool> = const { Cell::new(false) };
     /// Training paused with the label under the camera switch (the picture feed and the collecting of patches go on)
     static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
@@ -192,8 +182,9 @@ fn toggle_training() {
     update_label();
 }
 
+/// "Score only" (a setting): collect patches and score the loaded model on them, never train and never overwrite the saved model.
 fn frozen() -> bool {
-    FROZEN.with(|f| f.get())
+    settings::on("freeze")
 }
 
 fn device() -> Device {
@@ -232,21 +223,47 @@ fn alpha_bar(t: f32) -> f32 {
     (t * std::f32::consts::FRAC_PI_2).cos().powi(2)
 }
 
+/// Training is switched on (development mode and "Enable training").
 pub(crate) fn enabled() -> bool {
-    crate::dev_enabled() && el::<HtmlInputElement>("sw-train").checked()
+    settings::on("dev") && settings::on("train")
 }
 fn on_camera() -> bool {
-    el::<HtmlInputElement>("sw-train-cam").checked()
+    settings::on("train-cam")
 }
+
+const SIZE_KEYS: [&str; 3] = ["tiny", "small", "medium"];
 pub(crate) fn size() -> usize {
-    SIZE.with(Cell::get)
+    SIZE_KEYS
+        .iter()
+        .position(|k| settings::is("trainsize", k))
+        .unwrap_or(0)
 }
 fn arch() -> usize {
-    ARCH.with(Cell::get)
+    usize::from(settings::is("trainarch", "diffusion"))
 }
-/// The segments of the Render view; each has its own colour setting (and, later, its own small model; only the ground has one now).
+
+/// The segments of the Render view; each has its own colour setting `colour-<segment>` (and, later, its own small model; only the ground
+/// has one now).
 pub(crate) const SEGMENTS: [&str; 6] = ["ground", "houses", "signs", "green", "vehicles", "people"];
-const GVIEW_NAMES: [&str; 3] = ["classes", "camera", "learned"];
+
+/// How a segment is coloured in the Render view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Colours {
+    Classes,
+    Camera,
+    Learned,
+}
+
+/// The colour mode of every segment, read once per drawing.
+pub(crate) fn colour_modes() -> [Colours; 6] {
+    SEGMENTS.map(
+        |seg| match settings::get(&format!("colour-{seg}")).as_str() {
+            "camera" => Colours::Camera,
+            "learned" => Colours::Learned,
+            _ => Colours::Classes,
+        },
+    )
+}
 
 /// The segment a Cityscapes class belongs to.
 pub(crate) fn segment_of(class: u8) -> usize {
@@ -257,32 +274,6 @@ pub(crate) fn segment_of(class: u8) -> usize {
         13..=16 => 4,
         11 | 12 | 17 | 18 => 5,
         _ => 1,
-    }
-}
-/// Colour mode of one segment: "classes", "camera" or "learned".
-pub(crate) fn gview_of(seg: usize) -> &'static str {
-    GVIEW_NAMES[GVIEW.with(Cell::get)[seg.min(5)] as usize]
-}
-/// Colour mode of the segment the buttons act on.
-pub(crate) fn gview() -> &'static str {
-    gview_of(SEG.with(Cell::get))
-}
-fn view_key(seg: usize) -> String {
-    if seg == 0 {
-        "fsd-ground-view".into()
-    } else {
-        format!("fsd-view-{}", SEGMENTS[seg])
-    }
-}
-pub(crate) fn group_value(g: &str) -> Option<String> {
-    match g {
-        "trainsize" => Some(["tiny", "small", "medium"][size()].into()),
-        "trainarch" => Some(["regression", "diffusion"][arch()].into()),
-        "gview" => Some(gview().into()),
-        "trainwhere" => Some("local".into()),
-        "trainseg" => Some("ground".into()),
-        "colseg" => Some(SEGMENTS[SEG.with(Cell::get)].into()),
-        _ => None,
     }
 }
 
@@ -380,7 +371,6 @@ impl Learn {
             paint: HashMap::new(),
             paint_at: 0.0,
             paint_ms: 0.0,
-            reuse_paint: true,
             flicker: (0.0, 0),
             saved_steps: steps,
         }
@@ -652,7 +642,7 @@ impl Learn {
         let Some(net) = &self.net else { return };
         // the ground painted last time, noised and denoised again (cells never painted start from noise)
         let (mut prev, mut has) = (vec![0.0f32; 3 * n], vec![false; n]);
-        if self.arch == 1 && self.reuse_paint {
+        if self.arch == 1 && settings::on("reuse") {
             for y in 0..w {
                 for x in 0..w {
                     if let Some(c) = self.paint.get(&(i0 + x as i32, j0 + y as i32)) {
@@ -738,9 +728,6 @@ fn with<R>(f: impl FnOnce(&mut Learn) -> R) -> R {
             // another size or architecture starts from its own weights, on the same collected patches
             let old = l.take();
             let mut new = Learn::new(s, a);
-            new.reuse_paint = storage()
-                .and_then(|st| st.get_item("fsd-ground-reuse").ok().flatten())
-                .is_none_or(|v| v == "1");
             if let Some(o) = old {
                 new.data = o.data;
                 new.pictures = o.pictures;
@@ -783,7 +770,7 @@ fn report_line(l: &Learn) -> String {
             "\npainting: change of the painted colour between pictures {:.1} on {} cells ({})\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2} (one sample {:.2})",
             l.flicker.0,
             l.flicker.1,
-            if l.arch == 1 && l.reuse_paint { "starts from the previous picture" } else { "starts from noise" },
+            if l.arch == 1 && settings::on("reuse") { "starts from the previous picture" } else { "starts from noise" },
             l.base.copy, l.base.constant, l.base.affine, h.mae, h.single
         );
     }
@@ -837,7 +824,9 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
             if l.arch == 0 || l.pictures % 5 == 1 {
                 l.evaluate(true);
             }
-            if gview_of(0) == "learned" && now() - l.paint_at > (1500.0f64).max(4.0 * l.paint_ms) {
+            if colour_modes()[0] == Colours::Learned
+                && now() - l.paint_at > (1500.0f64).max(4.0 * l.paint_ms)
+            {
                 l.repaint(grid, pos);
             }
             (true, done)
@@ -857,9 +846,6 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
 
 /// The colour the Render view draws for a ground cell, or None to keep the class colour.
 pub(crate) fn paint(tag: (i32, i32)) -> Option<[u8; 3]> {
-    if gview_of(0) != "learned" {
-        return None;
-    }
     L.with(|l| l.borrow().as_ref().and_then(|x| x.paint.get(&tag).copied()))
 }
 
@@ -1060,59 +1046,51 @@ fn click(id: &str, f: impl FnMut() + 'static) {
     c.forget();
 }
 
-pub(crate) fn set_size(value: &str) {
-    let s = ["tiny", "small", "medium"]
-        .iter()
-        .position(|v| *v == value)
-        .unwrap_or(0);
-    SIZE.with(|x| x.set(s));
-    if let Some(st) = storage() {
-        let _ = st.set_item("fsd-ground-size", value);
+/// A setting that the trainer or the Render view's colours depend on changed (it is stored already).
+pub(crate) fn setting_changed(key: &str) {
+    match key {
+        "trainsize" => {
+            with(|_| ());
+            show_model();
+            status(&format!("Ground model size: {}", NAMES[size()]), false);
+        }
+        "trainarch" => {
+            with(|l| l.paint.clear());
+            show_model();
+            status(&format!("Ground model: {}", ARCH_NAMES[arch()]), false);
+        }
+        "train" | "train-cam" => {
+            // the first time training is switched on, the Render view shows what the net paints
+            if key == "train" && settings::on("train") && !settings::is_set("colour-ground") {
+                settings::set("colour-ground", "learned");
+                crate::sync_groups();
+                setting_changed("colour-ground");
+            }
+            update_label();
+        }
+        _ => {
+            let Some(seg) = key
+                .strip_prefix("colour-")
+                .and_then(|n| SEGMENTS.iter().position(|s| *s == n))
+            else {
+                return;
+            };
+            if settings::is(key, "learned") {
+                if seg == 0 {
+                    crate::render::with_grid(|g, p| with(|l| l.repaint(g, p)));
+                } else {
+                    status(
+                        &format!(
+                            "No model for {} yet: Learned keeps the class colours",
+                            SEGMENTS[seg]
+                        ),
+                        false,
+                    );
+                }
+            }
+            crate::render::redraw_now();
+        }
     }
-    with(|_| ());
-    show_model();
-    status(&format!("Ground model size: {}", NAMES[s]), false);
-}
-
-pub(crate) fn set_arch(value: &str) {
-    let a = usize::from(value == "diffusion");
-    ARCH.with(|x| x.set(a));
-    if let Some(st) = storage() {
-        let _ = st.set_item("fsd-ground-arch", value);
-    }
-    with(|l| l.paint.clear());
-    show_model();
-    status(&format!("Ground model: {}", ARCH_NAMES[a]), false);
-}
-
-pub(crate) fn set_seg(value: &str) {
-    SEG.with(|x| x.set(SEGMENTS.iter().position(|v| *v == value).unwrap_or(0)));
-}
-
-pub(crate) fn set_gview(value: &str) {
-    let g = GVIEW_NAMES.iter().position(|v| *v == value).unwrap_or(0);
-    let seg = SEG.with(Cell::get);
-    GVIEW.with(|x| {
-        let mut a = x.get();
-        a[seg] = g as u8;
-        x.set(a);
-    });
-    if let Some(st) = storage() {
-        let _ = st.set_item(&view_key(seg), value);
-    }
-    if value == "learned" && seg == 0 {
-        crate::render::with_grid(|g, p| with(|l| l.repaint(g, p)));
-    }
-    if value == "learned" && seg != 0 {
-        status(
-            &format!(
-                "No model for {} yet: Learned keeps the class colours",
-                SEGMENTS[seg]
-            ),
-            false,
-        );
-    }
-    crate::render::redraw_now();
 }
 
 async fn import_file() -> Result<(), JsValue> {
@@ -1254,78 +1232,6 @@ async fn load_server() -> Result<(), JsValue> {
 }
 
 pub(crate) fn init() {
-    // stored choices
-    if let Some(st) = storage() {
-        if let Some(v) = st.get_item("fsd-ground-size").ok().flatten() {
-            SIZE.with(|x| {
-                x.set(
-                    ["tiny", "small", "medium"]
-                        .iter()
-                        .position(|n| *n == v)
-                        .unwrap_or(0),
-                )
-            });
-        }
-        if let Some(v) = st.get_item("fsd-ground-arch").ok().flatten() {
-            ARCH.with(|x| x.set(usize::from(v == "diffusion")));
-        }
-        for seg in 0..SEGMENTS.len() {
-            if let Some(v) = st.get_item(&view_key(seg)).ok().flatten() {
-                GVIEW.with(|x| {
-                    let mut a = x.get();
-                    a[seg] = GVIEW_NAMES.iter().position(|n| *n == v).unwrap_or(0) as u8;
-                    x.set(a);
-                });
-            }
-        }
-        for (id, k) in [("sw-train", "fsd-train"), ("sw-train-cam", "fsd-train-cam")] {
-            el::<HtmlInputElement>(id)
-                .set_checked(st.get_item(k).ok().flatten().as_deref() == Some("1"));
-        }
-    }
-    for (id, k) in [("sw-train", "fsd-train"), ("sw-train-cam", "fsd-train-cam")] {
-        let c = Closure::<dyn FnMut()>::new(move || {
-            let on = el::<HtmlInputElement>(id).checked();
-            if let Some(st) = storage() {
-                let _ = st.set_item(k, if on { "1" } else { "0" });
-                // the first time training is switched on, the Render view shows what the net paints
-                if id == "sw-train" && on && st.get_item("fsd-ground-view").ok().flatten().is_none()
-                {
-                    let keep = SEG.with(Cell::get);
-                    SEG.with(|x| x.set(0));
-                    set_gview("learned");
-                    SEG.with(|x| x.set(keep));
-                    crate::sync_groups();
-                }
-            }
-            update_label();
-        });
-        el::<HtmlInputElement>(id).set_onchange(Some(c.as_ref().unchecked_ref()));
-        c.forget();
-    }
-    {
-        let on = storage()
-            .and_then(|s| s.get_item("fsd-ground-reuse").ok().flatten())
-            .is_none_or(|v| v == "1");
-        el::<HtmlInputElement>("sw-reuse").set_checked(on);
-        let c = Closure::<dyn FnMut()>::new(|| {
-            let on = el::<HtmlInputElement>("sw-reuse").checked();
-            if let Some(st) = storage() {
-                let _ = st.set_item("fsd-ground-reuse", if on { "1" } else { "0" });
-            }
-            with(|l| l.reuse_paint = on);
-        });
-        el::<HtmlInputElement>("sw-reuse").set_onchange(Some(c.as_ref().unchecked_ref()));
-        c.forget();
-    }
-    {
-        let c = Closure::<dyn FnMut()>::new(|| {
-            let on = el::<HtmlInputElement>("sw-freeze").checked();
-            FROZEN.with(|f| f.set(on));
-        });
-        el::<HtmlInputElement>("sw-freeze").set_onchange(Some(c.as_ref().unchecked_ref()));
-        c.forget();
-    }
     click("train-more", || {
         crate::spawn(async {
             if with(|l| l.data.n_train()) == 0 {

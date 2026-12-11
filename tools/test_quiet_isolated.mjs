@@ -50,7 +50,7 @@ const errs = [];
 page.on('pageerror', (e) => errs.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
 await page.addInitScript(() => {
-  localStorage.setItem('fsd-playlist', 'PLabcdefghijklmnopqrstuvwxyz012345');
+  localStorage.setItem('fsd-quiet-list', 'PLabcdefghijklmnopqrstuvwxyz012345');
   window.__log = [];
   addEventListener('message', (e) => { if (typeof e.data === 'string' && e.data.includes('test-log')) window.__log.push(JSON.parse(e.data)); });
 });

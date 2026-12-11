@@ -249,13 +249,13 @@
 
           <section class="pane active" id="pane-view">
             <div class="setting"><h2>On the screen</h2>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-speed" checked><label class="form-check-label" for="sw-speed">Speed (GPS)</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-live" checked><label class="form-check-label" for="sw-ui-live">Camera / play button</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-train" checked><label class="form-check-label" for="sw-ui-train">Training label</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-status" checked><label class="form-check-label" for="sw-ui-status">Status line</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-viewbar" checked><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-fs" checked><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-build" checked><label class="form-check-label" for="sw-ui-build">Build number</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="speed" role="switch" id="sw-speed"><label class="form-check-label" for="sw-speed">Speed (GPS)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-live" role="switch" id="sw-ui-live"><label class="form-check-label" for="sw-ui-live">Camera / play button</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-train" role="switch" id="sw-ui-train"><label class="form-check-label" for="sw-ui-train">Training label</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-status" role="switch" id="sw-ui-status"><label class="form-check-label" for="sw-ui-status">Status line</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-viewbar" role="switch" id="sw-ui-viewbar"><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-fs" role="switch" id="sw-ui-fs"><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-build" role="switch" id="sw-ui-build"><label class="form-check-label" for="sw-ui-build">Build number</label></div>
             </div>
             <div class="setting"><h2>Speed units</h2>
             <div class="seg" role="group">
@@ -272,9 +272,9 @@
               <button class="btn btn-outline-primary" data-group="setview" data-value="quiet">Quiet</button>
             </div></div>
             <div class="vset" data-view="camera"><div class="setting"><div class="small text-secondary">This view has no settings of its own.</div></div></div>
-            <div class="vset" data-view="depth"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-legend" checked><label class="form-check-label" for="sw-ui-legend">Near to far legend</label></div></div></div>
+            <div class="vset" data-view="depth"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-legend" role="switch" id="sw-ui-legend"><label class="form-check-label" for="sw-ui-legend">Near to far legend</label></div></div></div>
             <div class="vset" data-view="seg"><div class="setting"><div class="small text-secondary">This view has no settings of its own.</div></div></div>
-            <div class="vset" data-view="map"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-centre" checked><label class="form-check-label" for="sw-ui-centre">Centre button</label></div></div></div>
+            <div class="vset" data-view="map"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-centre" role="switch" id="sw-ui-centre"><label class="form-check-label" for="sw-ui-centre">Centre button</label></div></div></div>
             <div class="vset" data-view="render">
             <div class="setting"><h2>Colours of one segment</h2>
             <div class="seg" role="group">
@@ -290,22 +290,22 @@
               <button class="btn btn-outline-primary" data-group="gview" data-value="camera">Camera colours</button>
               <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
             </div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-reuse" checked><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="reuse" role="switch" id="sw-reuse"><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
             </div>
             <div class="vset" data-view="quiet">
             <div class="setting"><h2>YouTube playlist</h2>
             <input class="form-control mb-2" type="text" id="q-list" placeholder="Playlist ID or link" autocomplete="off" autocapitalize="off" spellcheck="false">
             <button id="q-save" class="btn btn-primary w-100"><i class="bi bi-check2 me-1"></i>Save playlist</button></div>
             <div class="setting"><h2>Player</h2>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="q-show"><label class="form-check-label" for="q-show">Show the YouTube player</label></div></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="quiet-show" role="switch" id="q-show"><label class="form-check-label" for="q-show">Show the YouTube player</label></div></div>
             </div>
           </section>
 
           <section class="pane" id="pane-model">
             <div class="setting"><h2>Compute</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="backend" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
-              <button class="btn btn-outline-primary" data-group="backend" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU</button>
             </div></div>
 <div class="setting"><h2>CPU threads</h2>
             <div class="seg" role="group">
@@ -362,8 +362,8 @@
 
 
           <section class="pane" id="pane-train">
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-train-cam"><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train-cam" role="switch" id="sw-train-cam"><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
             <div class="setting"><h2>Where</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
@@ -383,7 +383,7 @@
               <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression</button>
               <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion</button>
             </div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="freeze" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
             <div class="setting"><h2>Model size</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
@@ -418,7 +418,7 @@
 
           <section class="pane" id="pane-dev">
             <div class="setting"><h2>Development mode</h2>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="dev" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show training, diagnostics and experiments</label></div></div>
             <div id="dev-body" class="d-none">
             <h2>Experiments</h2>
 <div class="setting"><h2>Motion (experimental)</h2>

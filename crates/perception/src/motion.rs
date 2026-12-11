@@ -10,19 +10,14 @@ use std::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-const KEY: &str = "fsd-motion";
 /// The short side of the picture the tracker works on (the oracle clips were 360).
 const SHORT_SIDE: f64 = 360.0;
 /// Horizontal field of view of the long side of the camera picture, degrees (A4 measurement, see CLAUDE.md T14).
 const LONG_SIDE_FOV: f64 = 68.8;
-/// Calibration hook (localStorage, degrees): replaces the field of view above, for measurements with a camera of another shape.
-const FOV_KEY: &str = "fsd-fov-long";
 
+/// The field of view in use: the setting `fov-long` (degrees; a calibration hook for a camera of another shape) or the measured one.
 fn long_side_fov() -> f64 {
-    crate::storage()
-        .and_then(|s| s.get_item(FOV_KEY).ok().flatten())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(LONG_SIDE_FOV)
+    crate::settings::number("fov-long").unwrap_or(LONG_SIDE_FOV)
 }
 
 struct State {
@@ -50,21 +45,7 @@ thread_local! {
 
 /// Whether the tracker should run: the Settings button, or the Render view (which needs the pose to place what it sees).
 pub fn wanted() -> bool {
-    enabled() || crate::render_view()
-}
-
-/// The Settings button: motion on or off (off by default).
-pub fn enabled() -> bool {
-    crate::storage()
-        .and_then(|s| s.get_item(KEY).ok().flatten())
-        .as_deref()
-        == Some("on")
-}
-
-pub fn set_enabled(on: bool) {
-    if let Some(s) = crate::storage() {
-        let _ = s.set_item(KEY, if on { "on" } else { "off" });
-    }
+    crate::settings::is("motion", "on") || crate::render_view()
 }
 
 /// Forget the pose (Live starts or stops).

@@ -25,6 +25,8 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+// the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 const page = await ctx.newPage();
 // phone speed: the clip then takes about a minute instead of 15 s, long enough to pause and resume in it
 await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 6 });

@@ -3,6 +3,7 @@
 //! unseen places dark, old places faded. Without data it shows the empty stage, a perspective ground grid with the rider's marker.
 //! The learned overhead renderer (plan step 5) will replace this plain drawing.
 
+use crate::learn::{colour_modes, segment_of, Colours};
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
 use birdseye_core::grid::{class_color, CellView, Grid, HeightScale, Movers, DYNAMIC};
@@ -14,25 +15,10 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// Memory: cells of 0.25 m; 160 x 160 (a 40 m window around the rider, the default) or 400 x 400 (100 m, "Large"). The large window also
 /// keeps what was seen three times as long (half-life 60 s instead of 20 s), so the street just passed is still there behind the rider.
 const CELL_M: f32 = 0.25;
-const MAP_KEY: &str = "fsd-map";
-
-/// 0 = 40 m window, 1 = 100 m window.
-pub fn map_size() -> u8 {
-    crate::storage()
-        .and_then(|s| s.get_item(MAP_KEY).ok().flatten())
-        .map_or(0, |v| u8::from(v == "1"))
-}
-
-/// Chooses the window; the memory starts again (its cells belong to one window size).
-pub fn set_map_size(v: &str) {
-    if let Some(s) = crate::storage() {
-        let _ = s.set_item(MAP_KEY, v);
-    }
-    reset();
-}
 
 fn new_grid() -> Grid {
-    let large = map_size() == 1;
+    // the setting `mapsize`: 0 = 40 m window, 1 = 100 m window (changing it starts the memory again)
+    let large = crate::settings::is("mapsize", "1");
     let mut g = Grid::new(if large { 400 } else { 160 }, CELL_M, 1.4);
     g.half_life = if large { 60.0 } else { 20.0 };
     g
@@ -68,20 +54,9 @@ impl Memory {
     }
 }
 
-const CAM_KEY: &str = "fsd-cam-height";
-
-/// The camera height the user chose, metres; 0 = no scale correction (the depth network's own scale). Default 1.4 (a hand-held phone).
+/// The camera height the user chose (the setting `camheight`), metres; 0 = no scale correction (the depth network's own scale).
 pub fn camera_height() -> f32 {
-    crate::storage()
-        .and_then(|s| s.get_item(CAM_KEY).ok().flatten())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1.4)
-}
-
-pub fn set_camera_height(v: &str) {
-    if let Some(s) = crate::storage() {
-        let _ = s.set_item(CAM_KEY, v);
-    }
+    crate::settings::number("camheight").unwrap_or(1.4) as f32
 }
 
 /// Speed of the map position over the last seconds against the GPS speed (the independent check of the scale; outdoors only). `gps` is the
@@ -617,6 +592,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                     mem.yaw_deg,
                     mem.grid.cell as f64,
                     {
+                        let modes = colour_modes();
                         let mut cells = mem.grid.seen_cells(
                             mem.pos[0] as f32,
                             mem.pos[2] as f32,
@@ -627,22 +603,21 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                             .iter()
                             .map(|&(x, z, v)| {
                                 // each segment (ground, houses, signs, green, vehicles) has its own colour setting
-                                let mode =
-                                    crate::learn::gview_of(crate::learn::segment_of(v.class));
-                                if mode == "classes" {
+                                let mode = modes[segment_of(v.class)];
+                                if mode == Colours::Classes {
                                     return None;
                                 }
                                 let tag = mem.grid.lattice_of(x, z);
                                 if !matches!(v.class, 0 | 1 | 9) {
                                     // every other class: its camera colours; "learned" has a model for the ground only, so the rest keeps its class colour
-                                    if mode == "learned" {
+                                    if mode == Colours::Learned {
                                         return None;
                                     }
                                     return mem.grid.sample(tag).and_then(|s| {
                                         s.any.filter(|_| s.any_w >= 2.0).map(|c| c.map(|v| v as u8))
                                     });
                                 }
-                                if mode == "learned" {
+                                if mode == Colours::Learned {
                                     return crate::learn::paint(tag);
                                 }
                                 mem.grid.sample(tag).and_then(|s| {
@@ -665,7 +640,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             })
         })
     });
-    let camera_colours = crate::learn::gview_of(5) == "camera";
+    let camera_colours = colour_modes()[5] == Colours::Camera;
     let Some((pos, rider_yaw, cell, cells, movers)) = snap else {
         return false;
     };

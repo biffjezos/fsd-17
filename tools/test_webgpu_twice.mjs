@@ -29,8 +29,8 @@ const tap = (sel) => page.dispatchEvent(sel, 'click');
 let fails = 0;
 const check = (name, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (info ? ' (' + String(info).slice(0, 200) + ')' : '')); if (!ok) fails++; };
 const out = () => page.textContent('#pc-out');
-await tap('[data-group=backend][data-value=gpu]');
-console.log('backend: ' + (await page.textContent('[data-group=backend].active')));
+await tap('[data-group=compute][data-value=gpu]');
+console.log('backend: ' + (await page.textContent('[data-group=compute].active')));
 await page.setInputFiles('#pc-file', file);
 const runDepth = async (label) => {
   await page.evaluate(() => { document.getElementById('pc-out').textContent = ''; });

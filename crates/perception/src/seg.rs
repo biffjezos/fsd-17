@@ -106,8 +106,6 @@ struct SegState {
 
 thread_local! {
     static SEG: RefCell<Option<SegState>> = const { RefCell::new(None) };
-    /// 0 = Phone 192x384, 1 = Standard 384x768 (the default, remembered in `fsd-seg-tier`)
-    static TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
     static LOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -116,16 +114,13 @@ pub fn reset() {
     SEG.with(|s| *s.borrow_mut() = None);
 }
 
-pub fn tier_name() -> &'static str {
-    TIERS[TIER.with(Cell::get)].0
-}
-
+/// The chosen size (the setting `segsize`): an index into `TIERS`, 0 = Phone, 1 = Standard.
 pub fn tier() -> usize {
-    TIER.with(Cell::get)
+    crate::settings::index("segsize").min(TIERS.len() - 1)
 }
 
-pub fn set_tier(i: usize) {
-    TIER.with(|t| t.set(i.min(TIERS.len() - 1)));
+pub fn tier_name() -> &'static str {
+    TIERS[tier()].0
 }
 
 fn segout(text: &str) {
@@ -187,13 +182,13 @@ async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
 
 /// Whether the weights for the chosen backend are already loaded.
 pub fn loaded() -> bool {
-    let gpu = crate::WEBGPU.with(std::cell::Cell::get);
+    let gpu = crate::webgpu();
     SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.gpu == gpu))
 }
 
 /// Makes sure the weights are loaded for the chosen backend.
 pub async fn ready() -> Result<(), JsValue> {
-    load_weights(crate::WEBGPU.with(std::cell::Cell::get)).await
+    load_weights(crate::webgpu()).await
 }
 
 /// One segmentation result: a class index per pixel at 1/4 of the network input.
@@ -212,7 +207,7 @@ pub struct Seg {
 
 /// Runs the chosen tier once on an RGBA picture. `ready()` must have been awaited.
 pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
-    let tier = TIER.with(std::cell::Cell::get);
+    let tier = tier();
     let portrait = h > w;
     let (lh, lw) = (TIERS[tier].1, TIERS[tier].2);
     let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
@@ -334,7 +329,7 @@ pub async fn run() -> Result<(), JsValue> {
     ready().await?;
     segout("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 1024.0).await?;
-    let tier = TIER.with(std::cell::Cell::get);
+    let tier = tier();
     let mut log = format!("{cut_note}\n{} · {}\n", TIERS[tier].0, backend_name());
     let mut times = vec![];
     let mut last = None;

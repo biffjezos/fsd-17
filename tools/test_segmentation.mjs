@@ -35,7 +35,7 @@ await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 2000
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 // the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
 const tap = (sel) => page.dispatchEvent(sel, 'click');
-if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
+if (backend === 'webgpu') await tap('[data-group=compute][data-value=gpu]');
 await tap('[data-group=segsize][data-value="' + (Number(tierClicks) ? 1 : 0) + '"]');
 console.log(await page.textContent('[data-group=segsize].active'));
 await page.setInputFiles('#pc-file', file);

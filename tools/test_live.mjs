@@ -23,6 +23,8 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
 const ctx = await browser.newContext({ serviceWorkers: process.env.BUILD === 'single' ? 'block' : 'allow', viewport: { width: Number(process.env.W || 390), height: Number(process.env.H || 844) }, deviceScaleFactor: 2, permissions: ['camera'] });
+// the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 const page = await ctx.newPage();
 if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV); // calibration of the motion field of view (long side, degrees)
 const logs = [];

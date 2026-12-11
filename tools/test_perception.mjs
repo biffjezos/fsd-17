@@ -35,10 +35,10 @@ await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 2000
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 // the controls live in the settings dialog: they are pressed with a DOM click so the dialog need not be open
 const tap = (sel) => page.dispatchEvent(sel, 'click');
-if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
+if (backend === 'webgpu') await tap('[data-group=compute][data-value=gpu]');
 if (process.env.SCENE === 'indoor') await tap('[data-group=scene][data-value=indoor]'); // SCENE=indoor: the indoor depth networks
 await tap('[data-group=depthsize][data-value="' + (Number(sizeClicks) ? 1 : 0) + '"]');
-console.log(await page.textContent('[data-group=backend].active'), '/', await page.textContent('[data-group=scene].active'), '/', await page.textContent('[data-group=depthsize].active'));
+console.log(await page.textContent('[data-group=compute].active'), '/', await page.textContent('[data-group=scene].active'), '/', await page.textContent('[data-group=depthsize].active'));
 // the depth network loads itself when it is needed: the run below starts it
 await page.setInputFiles('#pc-file', file);
 await tap('#pc-run');

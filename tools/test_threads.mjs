@@ -93,10 +93,10 @@ async function runBoth(page) {
     await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
     const st2 = await about(page);
     check(/1 compute thread/.test(st2), 'WebGPU choice reloaded into the single-thread build with WebGPU');
-    const backend = await page.evaluate(() => document.querySelector('[data-group=backend].active')?.dataset.value);
+    const backend = await page.evaluate(() => document.querySelector('[data-group=compute].active')?.dataset.value);
     check(backend === 'gpu', 'the WebGPU button is active after the reload');
     await page.dispatchEvent('.fsd-nav[data-pane=model]', 'click');
-    await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=backend][data-value=cpu]', 'click')]);
+    await Promise.all([page.waitForNavigation({ timeout: 30000 }), page.dispatchEvent('[data-group=compute][data-value=cpu]', 'click')]);
     await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
     const st3 = await about(page);
     console.log('after CPU:', st3.slice(st3.indexOf('Device')), await page.evaluate(() => JSON.stringify({ key: localStorage.getItem('fsd-compute'), iso: crossOriginIsolated, url: location.href })));

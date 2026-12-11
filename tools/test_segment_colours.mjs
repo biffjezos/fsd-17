@@ -26,13 +26,15 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 await ctx.addInitScript(() => { Object.defineProperty(window, 'DeviceOrientationEvent', { value: window.DeviceOrientationEvent }); });
+// the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 if (process.env.SCENE) await page.addInitScript((v) => localStorage.setItem('fsd-scene', v), process.env.SCENE);
 if (process.env.DEV) await page.addInitScript(() => localStorage.setItem('fsd-dev', '1'));
-if (process.env.MAP) await page.addInitScript((v) => localStorage.setItem('fsd-map', v), process.env.MAP);
+if (process.env.MAP) await page.addInitScript((v) => localStorage.setItem('fsd-mapsize', v), process.env.MAP);
 if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
@@ -118,7 +120,7 @@ await tap('[data-group=colseg][data-value=green]');
 const a2 = await active('gview');
 check('1 houses shows classes, green shows camera', a1 === 'classes' && a2 === 'camera', 'houses ' + a1 + ', green ' + a2);
 // 5: stored per segment
-const keys = await page.evaluate(() => ({ green: localStorage.getItem('fsd-view-green'), houses: localStorage.getItem('fsd-view-houses'), ground: localStorage.getItem('fsd-ground-view') }));
+const keys = await page.evaluate(() => ({ green: localStorage.getItem('fsd-colour-green'), houses: localStorage.getItem('fsd-colour-houses'), ground: localStorage.getItem('fsd-colour-ground') }));
 check('5 stored per segment', keys.green === 'camera' && keys.houses === 'classes' && keys.ground === 'classes', JSON.stringify(keys));
 // 6: where the controls live (view settings in Display, training settings in the Training tab, which exists only in development mode)
 const where = await page.evaluate(() => {
