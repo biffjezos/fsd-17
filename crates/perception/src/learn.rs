@@ -4,7 +4,7 @@
 //! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
 use crate::{doc, el, now, out, set_class, sleep, status, storage, win};
 use birdseye_core::grid::Grid;
-use birdseye_core::learn::{coverage, region, Baselines, Dataset, Score, BY_RUN_MIN, CH_IN, P};
+use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
 use burn::module::Module;
 use burn::nn::conv::{Conv2d, Conv2dConfig};
 use burn::nn::PaddingConfig2d;
@@ -31,6 +31,15 @@ const FINAL_MS: f64 = 60_000.0;
 const MIN_TEST_PATCHES: usize = 20;
 /// Cells (a side) of the region the net paints for the Render view.
 const PAINT: i32 = 128;
+/// Diffusion: noise levels t (cosine schedule, alpha_bar = cos^2(t pi / 2)), the sampling steps for scoring and for painting, samples averaged for the score.
+const T_MIN: f32 = 0.02;
+const T_MAX: f32 = 0.98;
+const STEPS_SCORE: usize = 8;
+const STEPS_PAINT: usize = 6;
+const SAMPLES_SCORE: usize = 4;
+/// Extra input channels of the noise predictor: the noisy colour (3) and the noise level (1).
+const DIFF_EXTRA: usize = 4;
+const ARCH_NAMES: [&str; 2] = ["Regression", "Diffusion"];
 
 #[derive(Module, Debug)]
 pub struct GroundNet {
@@ -40,7 +49,7 @@ pub struct GroundNet {
 }
 
 impl GroundNet {
-    fn new(size: usize, device: &Device) -> Self {
+    fn new(size: usize, in_ch: usize, device: &Device) -> Self {
         let w = WIDTH[size];
         let conv = |i: usize, o: usize| {
             Conv2dConfig::new([i, o], [3, 3])
@@ -48,7 +57,7 @@ impl GroundNet {
                 .init(device)
         };
         Self {
-            c1: conv(CH_IN, w),
+            c1: conv(in_ch, w),
             c2: conv(w, w),
             c3: conv(w, 3),
         }
@@ -57,14 +66,36 @@ impl GroundNet {
     /// off by its random correction (the render shows noise) and not by the whole colour.
     fn forward(&self, x: Tensor<4>) -> Tensor<4> {
         let far = x.clone().narrow(1, 0, 3);
+        far + self.raw(x)
+    }
+    fn raw(&self, x: Tensor<4>) -> Tensor<4> {
         let h = relu(self.c1.forward(x));
         let h = relu(self.c2.forward(h));
-        far + self.c3.forward(h)
+        self.c3.forward(h)
     }
+    /// The diffusion net: the noise in `xt` (batch x 3 x h x w, colours in -1..1 plus noise), given the far view `cond` (CH_IN channels)
+    /// and the noise level `t` (batch x 1 x h x w).
+    fn eps(&self, xt: Tensor<4>, cond: Tensor<4>, t: Tensor<4>) -> Tensor<4> {
+        self.raw(Tensor::cat(vec![xt, cond, t], 1))
+    }
+}
+
+/// The held-out result of one net: the colour error (the mean of several samples for a diffusion net), the error of a single sample,
+/// and the local contrast (mean colour step between neighbouring cells, 0..255) of its output and of the targets: how much detail it has.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    mae: f64,
+    single: f64,
+    contrast: f64,
+    contrast_target: f64,
+    patches: usize,
+    cells: usize,
 }
 
 struct Learn {
     size: usize,
+    arch: usize,
+    rng: u64,
     device: Device,
     net: Option<GroundNet>,
     opt: Option<ModuleOptimizer>,
@@ -75,11 +106,12 @@ struct Learn {
     loss: f32,
     step_ms: f64,
     pictures: usize,
-    held: Option<Score>,
+    held: Option<Held>,
     base: Baselines,
     cover: (usize, usize, usize, usize),
     paint: HashMap<(i32, i32), [u8; 3]>,
     paint_at: f64,
+    paint_ms: f64,
     clip: bool,
     saved_steps: usize,
 }
@@ -88,14 +120,43 @@ thread_local! {
     static L: RefCell<Option<Learn>> = const { RefCell::new(None) };
     static GVIEW: Cell<u8> = const { Cell::new(0) };
     static SIZE: Cell<usize> = const { Cell::new(0) };
+    static ARCH: Cell<usize> = const { Cell::new(0) };
 }
 
 fn device() -> Device {
     Device::flex().autodiff()
 }
 
-fn key(size: usize) -> String {
-    format!("fsd-ground-{}", NAMES[size].to_lowercase())
+fn key(size: usize, arch: usize) -> String {
+    if arch == 0 {
+        format!("fsd-ground-{}", NAMES[size].to_lowercase())
+    } else {
+        format!("fsd-ground-diff-{}", NAMES[size].to_lowercase())
+    }
+}
+
+fn in_channels(arch: usize) -> usize {
+    if arch == 0 {
+        CH_IN
+    } else {
+        CH_IN + DIFF_EXTRA
+    }
+}
+
+/// Gaussian noise from a xorshift state (Box-Muller).
+fn gauss(s: &mut u64) -> f32 {
+    let mut next = || {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        ((*s >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    let (u1, u2) = (next(), next());
+    ((-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()) as f32
+}
+
+fn alpha_bar(t: f32) -> f32 {
+    (t * std::f32::consts::FRAC_PI_2).cos().powi(2)
 }
 
 pub(crate) fn enabled() -> bool {
@@ -107,12 +168,16 @@ fn on_camera() -> bool {
 pub(crate) fn size() -> usize {
     SIZE.with(Cell::get)
 }
+fn arch() -> usize {
+    ARCH.with(Cell::get)
+}
 pub(crate) fn gview() -> &'static str {
     ["classes", "camera", "learned"][GVIEW.with(Cell::get) as usize]
 }
 pub(crate) fn group_value(g: &str) -> Option<String> {
     match g {
         "trainsize" => Some(["tiny", "small", "medium"][size()].into()),
+        "trainarch" => Some(["regression", "diffusion"][arch()].into()),
         "gview" => Some(gview().into()),
         "trainwhere" => Some("local".into()),
         "trainseg" => Some("ground".into()),
@@ -172,19 +237,23 @@ fn load_weights(net: &mut GroundNet, bytes: &[u8]) -> Result<(), String> {
 }
 
 impl Learn {
-    fn new(size: usize) -> Self {
+    fn new(size: usize, arch: usize) -> Self {
         let device = device();
-        let mut net = GroundNet::new(size, &device);
+        let mut net = GroundNet::new(size, in_channels(arch), &device);
         let init_bytes = weights_of(&net);
         let (mut steps, mut note) = (0, "random weights");
         // a saved model of this size is loaded like the depth and segmentation weights
         if let Some(bytes) = storage()
-            .and_then(|s| s.get_item(&key(size)).ok().flatten())
+            .and_then(|s| s.get_item(&key(size, arch)).ok().flatten())
             .and_then(|t| unb64(&t))
         {
             if load_weights(&mut net, &bytes).is_ok() {
                 steps = storage()
-                    .and_then(|s| s.get_item(&format!("{}-steps", key(size))).ok().flatten())
+                    .and_then(|s| {
+                        s.get_item(&format!("{}-steps", key(size, arch)))
+                            .ok()
+                            .flatten()
+                    })
                     .and_then(|t| t.parse().ok())
                     .unwrap_or(0);
                 note = "the saved model of this browser";
@@ -193,6 +262,8 @@ impl Learn {
         let _ = note;
         Self {
             size,
+            arch,
+            rng: 0x2545_f491_4f6c_dd1d,
             device,
             net: Some(net),
             opt: None,
@@ -207,9 +278,14 @@ impl Learn {
             cover: (0, 0, 0, 0),
             paint: HashMap::new(),
             paint_at: 0.0,
+            paint_ms: 0.0,
             clip: false,
             saved_steps: steps,
         }
+    }
+
+    fn new_net(&self) -> GroundNet {
+        GroundNet::new(self.size, in_channels(self.arch), &self.device)
     }
 
     fn params(&self) -> usize {
@@ -220,17 +296,56 @@ impl Learn {
         Tensor::<4>::from_data(TensorData::new(v, shape), &self.device)
     }
 
+    fn normal(&mut self, n: usize) -> Vec<f32> {
+        let mut st = self.rng;
+        let v = (0..n).map(|_| gauss(&mut st)).collect();
+        self.rng = st;
+        v
+    }
+
     /// One Adam step on a random batch of training patches; `shuffled`: the control run (targets of other patches).
+    /// Regression: L1 between the far colour plus a correction and the near colour. Diffusion: mean squared error of the noise that was
+    /// added to the near colour, given the far view and the noise level.
     fn step(&mut self, shuffled: bool) -> Option<f32> {
         let (xi, xt, xm) = self.data.batch(BATCH, shuffled)?;
         let t0 = now();
         let net = self.net.take()?;
         let denom = (xm.iter().filter(|&&m| m > 0.0).count() as f32 * 3.0).max(1.0);
-        let x = self.tensor(xi, [BATCH, CH_IN, P, P]);
-        let t = self.tensor(xt, [BATCH, 3, P, P]);
         let m = self.tensor(xm, [BATCH, 1, P, P]);
-        let out = net.forward(x);
-        let loss = ((out - t).abs() * m).sum().div_scalar(denom);
+        let loss = if self.arch == 0 {
+            let x = self.tensor(xi, [BATCH, CH_IN, P, P]);
+            let t = self.tensor(xt, [BATCH, 3, P, P]);
+            ((net.forward(x) - t).abs() * m).sum().div_scalar(denom)
+        } else {
+            // x0: the near colour as -1..1; xt = sqrt(ab) x0 + sqrt(1 - ab) noise, one noise level per patch
+            let n3 = BATCH * 3 * P * P;
+            let noise = self.normal(n3);
+            let ts: Vec<f32> = (0..BATCH)
+                .map(|_| {
+                    let u = (self.normal(1)[0] * 0.5 + 0.5).clamp(0.0, 1.0);
+                    T_MIN + (T_MAX - T_MIN) * u
+                })
+                .collect();
+            let abs: Vec<f32> = ts.iter().map(|&t| alpha_bar(t)).collect();
+            let x0 = self
+                .tensor(xt, [BATCH, 3, P, P])
+                .mul_scalar(2.0)
+                .sub_scalar(1.0);
+            let sa = self.tensor(abs.iter().map(|a| a.sqrt()).collect(), [BATCH, 1, 1, 1]);
+            let sb = self.tensor(
+                abs.iter().map(|a| (1.0 - a).sqrt()).collect(),
+                [BATCH, 1, 1, 1],
+            );
+            let eps = self.tensor(noise, [BATCH, 3, P, P]);
+            let xt_noisy = x0 * sa + eps.clone() * sb;
+            let cond = self.tensor(xi, [BATCH, CH_IN, P, P]);
+            let tplane = self.tensor(
+                ts.iter().flat_map(|&t| vec![t; P * P]).collect(),
+                [BATCH, 1, P, P],
+            );
+            let d = net.eps(xt_noisy, cond, tplane) - eps;
+            (d.clone() * d * m).sum().div_scalar(denom)
+        };
         let l = loss.clone().into_scalar();
         let grads = GradientsParams::from_grads(loss.backward(), &net);
         let opt = self.opt.get_or_insert_with(|| AdamConfig::new().init());
@@ -246,88 +361,177 @@ impl Learn {
         Some(l)
     }
 
-    /// The colour error of a net on the held-out patches (0..255, clamped to the valid colours).
-    fn score(&self, net: &GroundNet) -> Score {
+    /// Colours (0..1, batch x 3 x h x w, flat) a net gives for far views `cond` (batch x CH_IN x h x w): regression is one pass; diffusion
+    /// starts from `noise` (batch x 3 x h x w, standard normal) and denoises in `steps` DDIM steps (no extra randomness).
+    fn colours(
+        &self,
+        net: &GroundNet,
+        cond: Vec<f32>,
+        noise: Vec<f32>,
+        b: usize,
+        h: usize,
+        w: usize,
+        steps: usize,
+    ) -> Vec<f32> {
+        let condt = self.tensor(cond, [b, CH_IN, h, w]);
+        if self.arch == 0 {
+            return net
+                .forward(condt)
+                .into_data()
+                .try_to_vec::<f32>()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| v.clamp(0.0, 1.0))
+                .collect();
+        }
+        let mut x = self.tensor(noise, [b, 3, h, w]);
+        let span = T_MAX - T_MIN;
+        for k in 0..steps {
+            let t = T_MAX - span * k as f32 / steps as f32;
+            let ab = alpha_bar(t);
+            let tp = self.tensor(vec![t; b * h * w], [b, 1, h, w]);
+            let eps = net.eps(x.clone(), condt.clone(), tp);
+            let x0 = ((x - eps.clone().mul_scalar((1.0 - ab).sqrt())).div_scalar(ab.sqrt()))
+                .clamp(-1.0, 1.0);
+            x = if k + 1 == steps {
+                x0
+            } else {
+                let abn = alpha_bar(T_MAX - span * (k + 1) as f32 / steps as f32);
+                x0.mul_scalar(abn.sqrt()) + eps.mul_scalar((1.0 - abn).sqrt())
+            };
+        }
+        x.add_scalar(1.0)
+            .div_scalar(2.0)
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.clamp(0.0, 1.0))
+            .collect()
+    }
+
+    /// The held-out result of a net: `k` samples per patch (diffusion; regression is deterministic), `steps` denoising steps.
+    fn score(&self, net: &GroundNet, k: usize, steps: usize) -> Held {
         let tests = self.data.test_patches();
-        let (mut sum, mut cells) = (0.0f64, 0usize);
         let n = P * P;
+        let k = if self.arch == 0 { 1 } else { k.max(1) };
+        let (mut e_mean, mut e_one, mut c_pred, mut c_tgt) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (mut cells, mut pairs) = (0usize, 0usize);
+        let mut st = 0x9e37_79b9_u64;
         for chunk in tests.chunks(16) {
             let b = chunk.len();
             let mut xi = Vec::with_capacity(b * CH_IN * n);
             for p in chunk {
                 xi.extend_from_slice(&p.input);
             }
-            let out = net
-                .forward(self.tensor(xi, [b, CH_IN, P, P]))
-                .into_data()
-                .try_to_vec::<f32>()
-                .unwrap_or_default();
+            // k samples of every patch of the chunk, each from its own noise
+            let samples: Vec<Vec<f32>> = (0..k)
+                .map(|_| {
+                    let noise: Vec<f32> = (0..b * 3 * n).map(|_| gauss(&mut st)).collect();
+                    self.colours(net, xi.clone(), noise, b, P, P, steps)
+                })
+                .collect();
             for (pi, p) in chunk.iter().enumerate() {
-                for k in 0..n {
-                    if p.mask[k] > 0.0 {
+                let at = |s: usize, c: usize, i: usize| samples[s][(pi * 3 + c) * n + i];
+                for i in 0..n {
+                    if p.mask[i] > 0.0 {
                         for c in 0..3 {
-                            let o = out[(pi * 3 + c) * n + k].clamp(0.0, 1.0);
-                            sum += ((o - p.target[c * n + k]).abs() * 255.0) as f64;
+                            let mean = (0..k).map(|s| at(s, c, i)).sum::<f32>() / k as f32;
+                            e_mean += ((mean - p.target[c * n + i]).abs() * 255.0) as f64;
+                            e_one += ((at(0, c, i) - p.target[c * n + i]).abs() * 255.0) as f64;
                         }
                         cells += 1;
+                        // detail: the colour step to the right and downwards neighbour, where both cells are scored
+                        for (di, ok) in [(1usize, i % P + 1 < P), (P, i / P + 1 < P)] {
+                            if ok && p.mask[i + di] > 0.0 {
+                                for c in 0..3 {
+                                    c_pred +=
+                                        ((at(0, c, i) - at(0, c, i + di)).abs() * 255.0) as f64;
+                                    c_tgt +=
+                                        ((p.target[c * n + i] - p.target[c * n + i + di]).abs()
+                                            * 255.0) as f64;
+                                }
+                                pairs += 1;
+                            }
+                        }
                     }
                 }
             }
         }
-        Score {
-            mae: if cells > 0 {
-                sum / (3.0 * cells as f64)
-            } else {
-                0.0
-            },
+        let d = 3.0 * cells.max(1) as f64;
+        let dp = 3.0 * pairs.max(1) as f64;
+        Held {
+            mae: e_mean / d,
+            single: e_one / d,
+            contrast: c_pred / dp,
+            contrast_target: c_tgt / dp,
             patches: tests.len(),
             cells,
         }
     }
 
-    fn evaluate(&mut self) {
+    /// `quick`: while training (few samples and steps); otherwise the full score of the report.
+    fn evaluate(&mut self, quick: bool) {
         self.base = self.data.baselines();
         if let Some(net) = &self.net {
-            self.held = Some(self.score(net));
+            let (k, steps) = if quick {
+                (1, 4)
+            } else {
+                (SAMPLES_SCORE, STEPS_SCORE)
+            };
+            self.held = Some(self.score(net, k, steps));
         }
     }
 
-    /// Paints the ground around the rider with the net: the colour it expects the ground to have close up.
+    /// Paints the ground around the rider with the net: the colour it expects the ground to have close up. A diffusion net is sampled with
+    /// the noise of every cell fixed by its place, so the picture does not flicker when the rider moves.
     fn repaint(&mut self, grid: &Grid, pos: [f64; 3]) {
-        let Some(net) = &self.net else { return };
+        let t0 = now();
         let (ci, cj) = grid.lattice_of(pos[0] as f32, pos[2] as f32);
         let (i0, j0) = (ci - PAINT / 2, cj - PAINT / 2);
         let w = PAINT as usize;
         let (input, _, _) = region(grid, (i0, j0), (w, w), false);
-        let out = net
-            .forward(self.tensor(input.clone(), [1, CH_IN, w, w]))
-            .into_data()
-            .try_to_vec::<f32>()
-            .unwrap_or_default();
         let n = w * w;
+        let mut noise = Vec::new();
+        if self.arch == 1 {
+            noise = vec![0.0f32; 3 * n];
+            for y in 0..w {
+                for x in 0..w {
+                    let mut st = ((i0 + x as i32) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ ((j0 + y as i32) as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+                        | 1;
+                    for c in 0..3 {
+                        noise[c * n + y * w + x] = gauss(&mut st);
+                    }
+                }
+            }
+        }
+        let Some(net) = &self.net else { return };
+        let out = self.colours(net, input.clone(), noise, 1, w, w, STEPS_PAINT);
         self.paint.clear();
         for y in 0..w {
             for x in 0..w {
                 let k = y * w + x;
                 // only where a far view exists: that is what the net was given
                 if input[3 * n + k] > 0.0 {
-                    let c = |ch: usize| (out[ch * n + k].clamp(0.0, 1.0) * 255.0) as u8;
+                    let c = |ch: usize| (out[ch * n + k] * 255.0) as u8;
                     self.paint
                         .insert((i0 + x as i32, j0 + y as i32), [c(0), c(1), c(2)]);
                 }
             }
         }
         self.paint_at = now();
+        self.paint_ms = self.paint_at - t0;
     }
 
     fn save(&mut self) -> Result<usize, String> {
         let net = self.net.as_ref().ok_or("no model")?;
         let text = b64(&weights_of(net));
         let st = storage().ok_or("the browser has no storage")?;
-        st.set_item(&key(self.size), &text)
+        st.set_item(&key(self.size, self.arch), &text)
             .map_err(|_| "the browser refused to store the model (full?)".to_string())?;
         let _ = st.set_item(
-            &format!("{}-steps", key(self.size)),
+            &format!("{}-steps", key(self.size, self.arch)),
             &self.steps.to_string(),
         );
         self.saved_steps = self.steps;
@@ -336,7 +540,8 @@ impl Learn {
 
     fn model_line(&self) -> String {
         format!(
-            "Model: {} · {} parameters · {} training steps{}",
+            "Model: {} {} · {} parameters · {} training steps{}",
+            ARCH_NAMES[self.arch],
             NAMES[self.size],
             self.params(),
             self.steps,
@@ -352,9 +557,19 @@ impl Learn {
 fn with<R>(f: impl FnOnce(&mut Learn) -> R) -> R {
     L.with(|l| {
         let mut l = l.borrow_mut();
-        let s = size();
-        if l.as_ref().is_none_or(|x| x.size != s) {
-            *l = Some(Learn::new(s));
+        let (s, a) = (size(), arch());
+        if l.as_ref().is_none_or(|x| x.size != s || x.arch != a) {
+            // another size or architecture starts from its own weights, on the same collected patches
+            let old = l.take();
+            let mut new = Learn::new(s, a);
+            if let Some(o) = old {
+                new.data = o.data;
+                new.clip = o.clip;
+                new.pictures = o.pictures;
+                new.cover = o.cover;
+                new.paint_at = 0.0;
+            }
+            *l = Some(new);
         }
         f(l.as_mut().unwrap())
     })
@@ -387,8 +602,8 @@ fn report_line(l: &Learn) -> String {
     );
     if let Some(h) = l.held {
         s += &format!(
-            "\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2}",
-            l.base.copy, l.base.constant, l.base.affine, h.mae
+            "\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2} (one sample {:.2})",
+            l.base.copy, l.base.constant, l.base.affine, h.mae, h.single
         );
     }
     s
@@ -429,8 +644,11 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
                 }
                 done += 1;
             }
-            l.evaluate();
-            if gview() == "learned" && now() - l.paint_at > 1500.0 {
+            // a diffusion score samples several times: do it every few pictures while training
+            if l.arch == 0 || l.pictures % 5 == 1 {
+                l.evaluate(true);
+            }
+            if gview() == "learned" && now() - l.paint_at > (1500.0f64).max(4.0 * l.paint_ms) {
                 l.repaint(grid, pos);
             }
             (true, done)
@@ -493,10 +711,11 @@ async fn train_phase(steps: usize, max_ms: f64, shuffled: bool, label: &str) -> 
 fn verdict(
     base: &Baselines,
     random: f64,
-    trained: f64,
+    held: Held,
     control: Option<f64>,
     steps: usize,
 ) -> String {
+    let trained = held.mae;
     let st = base.strict();
     let pct = |v: f64| format!("{:+.0} % against S", (v / st.max(1e-9) - 1.0) * 100.0);
     let mut s = String::new();
@@ -533,6 +752,15 @@ fn verdict(
             ok(trained <= 0.9 * st)
         }
     );
+    // detail (CLAUDE.md, L3): the output has about the detail of the real close-ups (colour step between neighbouring cells)
+    let ratio = held.contrast / held.contrast_target.max(1e-9);
+    s += &format!(
+        "L3 detail: colour step between neighbouring cells {:.2} (real close-ups {:.2}) = {:.0} % -> {} (needs 50-150 %)\n",
+        held.contrast,
+        held.contrast_target,
+        ratio * 100.0,
+        ok((0.5..=1.5).contains(&ratio))
+    );
     if let Some(c) = control {
         s += &format!("L2 control >= 0.98 x S: {}\n", ok(c >= 0.98 * st));
     } else {
@@ -544,11 +772,11 @@ fn verdict(
 /// The score the random starting weights get on the current test patches.
 fn random_score() -> f64 {
     with(|l| {
-        let mut net = GroundNet::new(l.size, &l.device);
+        let mut net = l.new_net();
         if load_weights(&mut net, &l.init_bytes).is_err() {
             return f64::NAN;
         }
-        l.score(&net).mae
+        l.score(&net, SAMPLES_SCORE, STEPS_SCORE).mae
     })
 }
 
@@ -567,11 +795,11 @@ pub(crate) async fn finish_clip() {
 
 async fn report(steps_done: usize, control: Option<f64>) {
     let text = with(|l| {
-        l.evaluate();
+        l.evaluate(false);
         let _ = l.save();
-        let trained = l.held.map_or(f64::NAN, |h| h.mae);
+        let held = l.held.unwrap_or_default();
         let base = l.base;
-        (report_line(l), base, trained)
+        (report_line(l), base, held)
     });
     let random = random_score();
     let v = verdict(&text.1, random, text.2, control, with(|l| l.steps));
@@ -598,21 +826,27 @@ async fn control_run() -> Result<(), JsValue> {
     // the real net and optimizer wait while the control runs
     let (net, opt, n_steps) = with(|l| (l.net.take(), l.opt.take(), l.steps));
     with(|l| {
-        let mut c = GroundNet::new(l.size, &l.device);
+        let mut c = l.new_net();
         let _ = load_weights(&mut c, &l.init_bytes);
         l.net = Some(c);
         l.opt = None;
     });
-    let done = train_phase(steps.min(FINAL_STEPS), FINAL_MS, true, "Control run").await;
-    let c = with(|l| l.net.as_ref().map(|n| l.score(n).mae)).unwrap_or(f64::NAN);
+    // as many steps as the real net has had (the first round gave the control only 600)
+    let done = train_phase(steps, 3.0 * FINAL_MS, true, "Control run").await;
+    let c = with(|l| {
+        l.net
+            .as_ref()
+            .map(|n| l.score(n, SAMPLES_SCORE, STEPS_SCORE).mae)
+    })
+    .unwrap_or(f64::NAN);
     with(|l| {
         l.net = net;
         l.opt = opt;
         l.steps = n_steps;
     });
     let tr = with(|l| {
-        l.evaluate();
-        (l.held.map_or(f64::NAN, |h| h.mae), l.base)
+        l.evaluate(false);
+        (l.held.unwrap_or_default(), l.base)
     });
     let random = random_score();
     let text = verdict(&tr.1, random, tr.0, Some(c), with(|l| l.steps));
@@ -649,6 +883,17 @@ pub(crate) fn set_size(value: &str) {
     status(&format!("Ground model size: {}", NAMES[s]), false);
 }
 
+pub(crate) fn set_arch(value: &str) {
+    let a = usize::from(value == "diffusion");
+    ARCH.with(|x| x.set(a));
+    if let Some(st) = storage() {
+        let _ = st.set_item("fsd-ground-arch", value);
+    }
+    with(|l| l.paint.clear());
+    show_model();
+    status(&format!("Ground model: {}", ARCH_NAMES[a]), false);
+}
+
 pub(crate) fn set_gview(value: &str) {
     let g = ["classes", "camera", "learned"]
         .iter()
@@ -672,7 +917,7 @@ async fn import_file() -> Result<(), JsValue> {
     let buf = JsFuture::from(file.array_buffer()).await?;
     let bytes = js_sys::Uint8Array::new(&buf).to_vec();
     let msg = with(|l| {
-        let mut net = GroundNet::new(l.size, &l.device);
+        let mut net = l.new_net();
         match load_weights(&mut net, &bytes) {
             Ok(()) => {
                 l.net = Some(net);
@@ -701,7 +946,11 @@ fn export_file() {
                 let _ = a.set_attribute("href", &url);
                 let _ = a.set_attribute(
                     "download",
-                    &format!("fsd-ground-{}.bpk", NAMES[size()].to_lowercase()),
+                    &format!(
+                        "fsd-ground-{}{}.bpk",
+                        if arch() == 1 { "diffusion-" } else { "" },
+                        NAMES[size()].to_lowercase()
+                    ),
                 );
                 if let Ok(h) = a.dyn_into::<web_sys::HtmlElement>() {
                     h.click();
@@ -715,11 +964,15 @@ fn export_file() {
 /// The snapshot a server trained: `models/ground_<size>.bpk` next to the page (the server step of the plan puts it there).
 async fn load_server() -> Result<(), JsValue> {
     let s = size();
-    let url = format!("models/ground_{}.bpk", NAMES[s].to_lowercase());
+    let url = format!(
+        "models/ground_{}{}.bpk",
+        if arch() == 1 { "diffusion_" } else { "" },
+        NAMES[s].to_lowercase()
+    );
     match crate::fetch_bytes(&url).await {
         Ok(bytes) => {
             let msg = with(|l| {
-                let mut net = GroundNet::new(l.size, &l.device);
+                let mut net = l.new_net();
                 match load_weights(&mut net, &bytes) {
                     Ok(()) => {
                         l.net = Some(net);
@@ -754,6 +1007,9 @@ pub(crate) fn init() {
                         .unwrap_or(0),
                 )
             });
+        }
+        if let Some(v) = st.get_item("fsd-ground-arch").ok().flatten() {
+            ARCH.with(|x| x.set(usize::from(v == "diffusion")));
         }
         if let Some(v) = st.get_item("fsd-ground-view").ok().flatten() {
             GVIEW.with(|x| {
@@ -835,17 +1091,21 @@ pub(crate) fn init() {
             let st = storage();
             let Some(bytes) = st
                 .as_ref()
-                .and_then(|s| s.get_item(&key(l.size)).ok().flatten())
+                .and_then(|s| s.get_item(&key(l.size, l.arch)).ok().flatten())
                 .and_then(|t| unb64(&t))
             else {
                 return false;
             };
-            let mut net = GroundNet::new(l.size, &l.device);
+            let mut net = l.new_net();
             if load_weights(&mut net, &bytes).is_err() {
                 return false;
             }
             l.steps = st
-                .and_then(|s| s.get_item(&format!("{}-steps", key(l.size))).ok().flatten())
+                .and_then(|s| {
+                    s.get_item(&format!("{}-steps", key(l.size, l.arch)))
+                        .ok()
+                        .flatten()
+                })
                 .and_then(|t| t.parse().ok())
                 .unwrap_or(0);
             l.saved_steps = l.steps;
@@ -878,7 +1138,7 @@ pub(crate) fn init() {
     });
     click("ground-reset", || {
         with(|l| {
-            let net = GroundNet::new(l.size, &l.device);
+            let net = l.new_net();
             l.init_bytes = weights_of(&net);
             l.net = Some(net);
             l.opt = None;

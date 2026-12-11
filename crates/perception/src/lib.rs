@@ -216,7 +216,7 @@ fn group_value(g: &str) -> String {
         "camheight" => format!("{}", render::camera_height()),
         "mapsize" => render::map_size().to_string(),
         "segsize" => seg::tier().to_string(),
-        "trainsize" | "gview" | "trainwhere" | "trainseg" => {
+        "trainsize" | "trainarch" | "gview" | "trainwhere" | "trainseg" => {
             learn::group_value(g).unwrap_or_default()
         }
         "livenets" => if LIVE_BOTH.with(Cell::get) {
@@ -360,6 +360,7 @@ fn choose(group: &str, value: &str) {
         "units" => MPH.with(|m| m.set(value == "mph")),
         "livenets" => LIVE_BOTH.with(|b| b.set(value == "both")),
         "trainsize" => learn::set_size(value),
+        "trainarch" => learn::set_arch(value),
         "gview" => learn::set_gview(value),
         "threads" => {
             if let Some(st) = storage() {

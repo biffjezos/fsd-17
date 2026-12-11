@@ -27,7 +27,7 @@ const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
-await page.addInitScript((s) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-ground-size', s); }, size);
+await page.addInitScript(([s, a]) => { localStorage.setItem('fsd-dev', '1'); localStorage.setItem('fsd-ground-size', s); localStorage.setItem('fsd-ground-arch', a); }, [size, process.env.ARCH || 'regression']);
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
