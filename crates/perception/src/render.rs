@@ -709,7 +709,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                             .iter()
                             .map(|&(x, z, v)| {
                                 if modes[segment_of(v.class)] == Colours::Camera
-                                    && matches!(v.class, 2..=4)
+                                    && birdseye_core::grid::has_tiles(v.class)
                                     && v.height >= 0.6
                                 {
                                     mem.grid.wall_tiles_of(mem.grid.lattice_of(x, z))
@@ -825,65 +825,80 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // standing cells as boxes, far to near
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // a vehicle is not higher than a lorry; everything else is capped at 10 m
+    let top_of = |v: &CellView| {
+        (v.height as f64).min(if matches!(v.class, 13..=16) { 3.5 } else { 10.0 })
+    };
+    // a face next to a standing cell that is at least as high is inside the wall: nobody sees it, so nobody draws it
+    let key = |x: f64, z: f64| ((x / cell).floor() as i64, (z / cell).floor() as i64);
+    let standing: std::collections::HashMap<(i64, i64), f64> = tall
+        .iter()
+        .map(|t| (key(t.1, t.2), top_of(&t.3)))
+        .collect();
+    // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
+    let normals = [(0.0f64, -1.0f64), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
+    let visible = |x: f64, z: f64, half: f64, top: f64, k: usize| {
+        let n = normals[k];
+        // the side is seen when the camera is on its outer side, and no standing cell as high stands in front of it
+        (cam.c[0] - x) * n.0 + (cam.c[2] - z) * n.1 > half
+            && standing
+                .get(&key(x + n.0 * 2.0 * half, z + n.1 * 2.0 * half))
+                .is_none_or(|h| *h < top - 0.05)
+    };
+    // wall tiles as bands, with tiles smaller than about 2.5 screen pixels averaged together; far cells need few patches
+    let bands: Vec<Vec<(usize, usize, [u8; 3])>> = tall
+        .iter()
+        .map(|(_, x, z, v, half, own, tiles)| match own {
+            Some(own) if !tiles.is_empty() => {
+                let top = top_of(v);
+                let nb = ((top / cell).ceil() as usize).max(1);
+                let px_per_tile = cam
+                    .project(*x, top / 2.0, *z)
+                    .map_or(f64::MAX, |p| cam.f * cell / p.2);
+                let group = ((2.5 / px_per_tile).ceil() as usize).clamp(1, 64);
+                let _ = half;
+                birdseye_core::grid::tile_bands(tiles, *own, nb, group)
+            }
+            _ => Vec::new(),
+        })
+        .collect();
     // the patch budget of one drawing goes to the nearest walls first; the rest get one mean-colour face each
     let wants: Vec<usize> = tall
         .iter()
-        .map(|t| {
-            if t.6.is_empty() || t.5.is_none() {
-                0
-            } else {
-                2 * ((t.3.height as f64).min(10.0) / cell).ceil() as usize
-            }
+        .zip(&bands)
+        .map(|(t, bd)| {
+            let top = top_of(&t.3);
+            let faces = (0..4).filter(|&k| visible(t.1, t.2, t.4, top, k)).count();
+            faces * bd.len()
         })
         .collect();
     let tiled = birdseye_core::grid::tile_budget(&wants, TILE_BUDGET);
-    let untiled = tall
+    let untiled = bands
         .iter()
         .zip(&tiled)
-        .filter(|(t, ok)| !t.6.is_empty() && t.5.is_some() && !**ok)
+        .filter(|(bd, ok)| !bd.is_empty() && !**ok)
         .count();
-    for (idx, (_, x, z, v, half, own, tiles)) in tall.iter().enumerate() {
+    for (idx, (_, x, z, v, half, own, _)) in tall.iter().enumerate() {
         let (x, z, v, half, own) = (*x, *z, *v, *half, *own);
-        // a vehicle is not higher than a lorry; everything else is capped at 10 m
-        let top = (v.height as f64).min(if matches!(v.class, 13..=16) {
-            3.5
-        } else {
-            10.0
-        });
+        let top = top_of(&v);
         let corners = [
             (x - half, z - half),
             (x + half, z - half),
             (x + half, z + half),
             (x - half, z + half),
         ];
-        // outward normals of the four sides, in the order of the corner pairs (0-1, 1-2, 2-3, 3-0)
-        let normals = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
         for k in 0..4 {
             let (a, b_pt) = (corners[k], corners[(k + 1) % 4]);
             let n = normals[k];
-            // the side is seen when the camera is on its outer side
-            if (cam.c[0] - x) * n.0 + (cam.c[2] - z) * n.1 <= half {
+            if !visible(x, z, half, top, k) {
                 continue;
             }
             // sides facing the view direction are darker than those facing sideways
             let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
-            if let (true, false, Some(own)) = (tiled[idx], tiles.is_empty(), own) {
-                // a wall: one patch per tile from the ground up (runs of nearly the same colour are drawn as one patch);
-                // above the tiles that were seen, the cell's mean colour. At most 40,000 patches a drawing.
-                let tile_h = cell as f32;
-                let nb = ((top / tile_h as f64).ceil() as usize).max(1);
-                let mut b = 0usize;
-                while b < nb {
-                    let c = tiles.get(b).copied().flatten().unwrap_or(own);
-                    let q8 = |c: [u8; 3]| c.map(|v| v / 16);
-                    let mut e = b + 1;
-                    while e < nb && q8(tiles.get(e).copied().flatten().unwrap_or(own)) == q8(c) {
-                        e += 1;
-                    }
-                    let (y0, y1) = (
-                        b as f64 * tile_h as f64,
-                        (e as f64 * tile_h as f64).min(top),
-                    );
+            if tiled[idx] && !bands[idx].is_empty() {
+                // a wall: one patch per band of tiles from the ground up; above the tiles that were seen, the cell's mean colour
+                for &(t0, t1, c) in &bands[idx] {
+                    let (y0, y1) = (t0 as f64 * cell, (t1 as f64 * cell).min(top));
                     let q = [
                         cam.project(a.0, y0, a.1),
                         cam.project(b_pt.0, y0, b_pt.1),
@@ -896,7 +911,6 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                         quad(ctx, &[p0, p1, p2, p3]);
                         ctx.fill();
                     }
-                    b = e;
                 }
                 continue;
             }

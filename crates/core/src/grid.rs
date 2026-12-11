@@ -39,8 +39,10 @@ struct Cell {
 }
 
 /// Classes that are walls (building, wall, fence): their points also fill the vertical tiles of a cell.
-fn is_wall(c: u8) -> bool {
-    matches!(c, 2..=4)
+/// Classes whose cells keep a column of vertical colour tiles: everything static that stands up (building, wall, fence, pole, light,
+/// sign, vegetation, car, truck, bus, train). Ground and the moving classes (people, riders, bicycles, motorcycles) have none.
+pub fn has_tiles(c: u8) -> bool {
+    matches!(c, 2..=8 | 13..=16)
 }
 
 /// The tiles of one wall column are capped to this height (metres).
@@ -600,7 +602,7 @@ impl Grid {
                 let cap = ((2.0 / self.cell).round() as i32).max(2);
                 let (i1, j1) = (i1.min(i0 + cap), j1.min(j0 + cap));
                 let max_band = (WALL_MAX_M / self.cell) as usize;
-                let bands = (is_wall(q.3) && self.wall_tiles && q.6 >= 0.0).then(|| {
+                let bands = (has_tiles(q.3) && self.wall_tiles && q.6 >= 0.0).then(|| {
                     let b = |y: f32| {
                         (((y - self.ground_y) / self.cell).floor().max(0.0) as usize).min(max_band)
                     };
@@ -800,6 +802,46 @@ pub fn class_color(c: u8) -> [u8; 3] {
         18 => [119, 11, 32],  // bicycle
         _ => [100, 100, 100],
     }
+}
+
+/// A column of wall tiles as drawable bands: `nb` tiles from the ground up, `group` tiles at a time averaged into one (a tile smaller than
+/// about 2 screen pixels is not worth a patch), runs of nearly the same colour merged. A tile nobody saw takes `own`, the cell's mean colour.
+/// Returns (first tile, one past the last tile, colour).
+pub fn tile_bands(
+    tiles: &[Option<[u8; 3]>],
+    own: [u8; 3],
+    nb: usize,
+    group: usize,
+) -> Vec<(usize, usize, [u8; 3])> {
+    let group = group.max(1);
+    let mut cols: Vec<[u8; 3]> = Vec::with_capacity(nb.div_ceil(group));
+    let mut b = 0;
+    while b < nb {
+        let e = (b + group).min(nb);
+        let (mut sum, mut n) = ([0u32; 3], 0u32);
+        for t in tiles.iter().take(e).skip(b).flatten() {
+            for k in 0..3 {
+                sum[k] += t[k] as u32;
+            }
+            n += 1;
+        }
+        cols.push(if n == 0 {
+            own
+        } else {
+            sum.map(|v| (v / n) as u8)
+        });
+        b = e;
+    }
+    let q8 = |c: [u8; 3]| c.map(|v| v / 16);
+    let mut out: Vec<(usize, usize, [u8; 3])> = Vec::new();
+    for (g, c) in cols.iter().enumerate() {
+        let (t0, t1) = (g * group, ((g + 1) * group).min(nb));
+        match out.last_mut() {
+            Some(last) if q8(last.2) == q8(*c) => last.1 = t1,
+            _ => out.push((t0, t1, *c)),
+        }
+    }
+    out
 }
 
 /// Which standing cells get their wall tiles when a drawing may hold only `budget` patches. `wants` lists how many patches each cell would
@@ -1239,6 +1281,10 @@ mod tests {
 
     /// A flat wall 6 m ahead, striped in height (15 cm red, 15 cm blue): the colour of a point depends only on its world height.
     fn striped_wall(cell: f32) -> Vec<Option<[u8; 3]>> {
+        striped_wall_of(cell, 2)
+    }
+
+    fn striped_wall_of(cell: f32, class: u8) -> Vec<Option<[u8; 3]>> {
         let (w, h, hfov) = (320usize, 180usize, 70.0f64);
         let f = (w as f64 / 2.0) / (hfov / 2.0).to_radians().tan();
         let z0 = 6.0f64;
@@ -1252,7 +1298,7 @@ mod tests {
                 rgb[o..o + 3].copy_from_slice(if red { &[255, 0, 0] } else { &[0, 0, 255] });
             }
         }
-        let lab = vec![2u8; w * h]; // building
+        let lab = vec![class; w * h];
         let mut g = Grid::new(256, cell, 1.5);
         g.integrate_rgb(
             &Depth { w, h, z },
@@ -1289,6 +1335,24 @@ mod tests {
         assert!(
             cf >= 2.0 * cc && cf > 80.0,
             "contrast fine {cf} coarse {cc}"
+        );
+        // trees, poles, signs and cars keep their tiles too (limit set before: the same contrast as the wall, above 80); ground has none
+        for class in [5u8, 7, 8, 13] {
+            let t = striped_wall_of(0.06, class);
+            let c = contrast(&t);
+            println!("class {class} tile contrast {c:.1}");
+            assert!(
+                t.iter().flatten().count() >= 40 && c > 80.0,
+                "class {class}: {c}"
+            );
+        }
+        assert!(
+            striped_wall_of(0.06, 0).iter().flatten().count() == 0,
+            "ground has no tiles"
+        );
+        assert!(
+            striped_wall_of(0.06, 11).iter().flatten().count() == 0,
+            "people have no tiles"
         );
         // a ground cell has no wall tiles, and a cell nobody saw neither
         assert!(Grid::new(16, 0.25, 1.5).wall_tiles_of((0, 0)).is_empty());
@@ -1375,5 +1439,34 @@ mod tests {
         assert_eq!(ok.iter().filter(|&&b| b).count(), 60);
         assert!(!ok[0], "the farthest is not");
         assert!(tile_budget(&wants, 1_000_000).iter().all(|&b| b));
+    }
+
+    #[test]
+    fn tile_bands_merge_small_tiles_and_equal_runs() {
+        // 83 tiles (10 m at 12 cm) in 15 cm stripes of red and blue: with no grouping every stripe is a band
+        let stripes: Vec<Option<[u8; 3]>> = (0..83)
+            .map(|k| {
+                Some(if (k / 2) % 2 == 0 {
+                    [255, 0, 0]
+                } else {
+                    [0, 0, 255]
+                })
+            })
+            .collect();
+        let fine = tile_bands(&stripes, [9, 9, 9], 83, 1);
+        assert!(fine.len() >= 40, "{}", fine.len());
+        // grouped 4 at a time (tiles of 12 cm drawn under 2 px): fewer bands, each tile still covered once and in order
+        let coarse = tile_bands(&stripes, [9, 9, 9], 83, 4);
+        assert!(coarse.len() <= 21, "{}", coarse.len());
+        assert_eq!(coarse[0].0, 0);
+        assert_eq!(coarse.last().unwrap().1, 83);
+        assert!(coarse.windows(2).all(|w| w[0].1 == w[1].0));
+        // a uniform column is one band; unseen tiles take the cell's colour
+        assert_eq!(
+            tile_bands(&[Some([50, 60, 70]); 40], [0; 3], 40, 1).len(),
+            1
+        );
+        let unseen = tile_bands(&[None; 40], [200, 100, 50], 40, 3);
+        assert_eq!(unseen, vec![(0, 40, [200, 100, 50])]);
     }
 }
