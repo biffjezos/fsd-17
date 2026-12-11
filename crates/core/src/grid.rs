@@ -802,6 +802,23 @@ pub fn class_color(c: u8) -> [u8; 3] {
     }
 }
 
+/// Which standing cells get their wall tiles when a drawing may hold only `budget` patches. `wants` lists how many patches each cell would
+/// need, FAR to NEAR (the order of drawing). The budget goes to the NEAR cells first: they are large on the screen, and the far ones are
+/// the ones that can do with one mean-colour face. (Allocating far first left the nearest walls with nothing at all.)
+pub fn tile_budget(wants: &[usize], budget: usize) -> Vec<bool> {
+    let mut left = budget;
+    let mut ok = vec![false; wants.len()];
+    for (k, &w) in wants.iter().enumerate().rev() {
+        if w <= left {
+            left -= w;
+            ok[k] = true;
+        } else {
+            left = 0;
+        }
+    }
+    ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,5 +1292,88 @@ mod tests {
         );
         // a ground cell has no wall tiles, and a cell nobody saw neither
         assert!(Grid::new(16, 0.25, 1.5).wall_tiles_of((0, 0)).is_empty());
+    }
+
+    /// A house wall along the street (x = 3.5 m, 3 m high, seen from the rider at a grazing angle through the 266 px depth map).
+    /// Share of the wall's footprint cells (z 5..15 m) that the memory holds as a standing building cell.
+    fn side_wall_coverage(cell: f32) -> f32 {
+        let (w, h, hfov) = (266usize, 266usize, 70.0f64);
+        let f = (w as f64 / 2.0) / (hfov / 2.0).to_radians().tan();
+        let (xw, cam_h) = (3.5f64, 1.4f64);
+        let (mut z, mut lab) = (vec![0.0f32; w * h], vec![0u8; w * h]);
+        for v in 0..h {
+            let dy = -((v as f64 + 0.5) - h as f64 / 2.0) / f; // up per forward metre
+            for u in 0..w {
+                let dx = ((u as f64 + 0.5) - w as f64 / 2.0) / f; // right per forward metre
+                                                                  // the ray reaches x = xw at forward distance xw / dx; the wall stands from the ground to 3 m
+                let zz = if dx > 1e-6 { xw / dx } else { f64::INFINITY };
+                let y = dy * zz; // height relative to the camera
+                if zz.is_finite() && zz < 40.0 && y > -cam_h && y < 3.0 - cam_h {
+                    z[v * w + u] = zz as f32;
+                    lab[v * w + u] = 2;
+                } else if dy < 0.0 {
+                    z[v * w + u] = (-cam_h / dy) as f32; // the road
+                    lab[v * w + u] = 0;
+                } else {
+                    z[v * w + u] = f32::NAN;
+                    lab[v * w + u] = 10; // sky
+                }
+            }
+        }
+        let n = ((40.0 / cell) as usize).min(400);
+        let mut g = Grid::new(n, cell, cam_h as f32);
+        g.integrate(
+            &Depth { w, h, z },
+            &lab,
+            (w, h),
+            hfov,
+            (w as f64, h as f64),
+            &I,
+            &[0.0, 0.0, 0.0],
+            1.0,
+        );
+        let seen = g.seen_cells(0.0, 10.0, 20.0);
+        let (mut want, mut have) = (0usize, 0usize);
+        let steps = ((10.0 / cell) as usize).max(1);
+        for k in 0..steps {
+            let zc = 5.0 + (k as f32 + 0.5) * cell;
+            want += 1;
+            if seen.iter().any(|&(x, zz, c)| {
+                (x - xw as f32).abs() <= cell
+                    && (zz - zc).abs() <= cell * 0.5
+                    && matches!(c.class, 2..=4)
+                    && c.height >= 0.6
+            }) {
+                have += 1;
+            }
+        }
+        have as f32 / want as f32
+    }
+
+    #[test]
+    fn a_wall_along_the_street_is_not_full_of_holes_at_any_cell_size() {
+        for cell in [0.25f32, 0.12, 0.06] {
+            let c = side_wall_coverage(cell);
+            println!(
+                "side wall coverage at {} cm: {:.0} %",
+                cell * 100.0,
+                c * 100.0
+            );
+            assert!(c >= 0.9, "wall coverage {c} at cell {cell}");
+        }
+    }
+
+    #[test]
+    fn the_tile_budget_goes_to_the_near_cells() {
+        // 1000 far cells then 10 near cells, 50 patches each, budget 3000: the old far-first order gave all of it to the far cells
+        let wants = vec![50usize; 1010];
+        let ok = tile_budget(&wants, 3000);
+        assert!(
+            ok[1000..].iter().all(|&b| b),
+            "the ten nearest cells are tiled"
+        );
+        assert_eq!(ok.iter().filter(|&&b| b).count(), 60);
+        assert!(!ok[0], "the farthest is not");
+        assert!(tile_budget(&wants, 1_000_000).iter().all(|&b| b));
     }
 }

@@ -122,6 +122,7 @@ thread_local! {
     static VIEW: RefCell<View> = RefCell::new(View::default());
     static DRAW_MS: Cell<f64> = const { Cell::new(0.0) };
     static DRAW_CELLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static DRAW_UNTILED: Cell<usize> = const { Cell::new(0) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -150,6 +151,14 @@ impl Default for View {
             last_tap: -1e9,
         }
     }
+}
+
+/// Patches one drawing may hold for wall tiles.
+const TILE_BUDGET: usize = 40_000;
+
+/// Standing cells with camera-colour tiles that were drawn as one mean-colour face because the patch budget was spent.
+pub fn untiled_walls() -> usize {
+    DRAW_UNTILED.with(Cell::get)
 }
 
 /// Milliseconds the last drawing of the memory took and how many cells it drew (ground, standing).
@@ -816,8 +825,24 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // standing cells as boxes, far to near
     tall.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut tile_quads = 0usize;
-    for (_, x, z, v, half, own, tiles) in &tall {
+    // the patch budget of one drawing goes to the nearest walls first; the rest get one mean-colour face each
+    let wants: Vec<usize> = tall
+        .iter()
+        .map(|t| {
+            if t.6.is_empty() || t.5.is_none() {
+                0
+            } else {
+                2 * ((t.3.height as f64).min(10.0) / cell).ceil() as usize
+            }
+        })
+        .collect();
+    let tiled = birdseye_core::grid::tile_budget(&wants, TILE_BUDGET);
+    let untiled = tall
+        .iter()
+        .zip(&tiled)
+        .filter(|(t, ok)| !t.6.is_empty() && t.5.is_some() && !**ok)
+        .count();
+    for (idx, (_, x, z, v, half, own, tiles)) in tall.iter().enumerate() {
         let (x, z, v, half, own) = (*x, *z, *v, *half, *own);
         // a vehicle is not higher than a lorry; everything else is capped at 10 m
         let top = (v.height as f64).min(if matches!(v.class, 13..=16) {
@@ -842,7 +867,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             }
             // sides facing the view direction are darker than those facing sideways
             let lit = 0.55 + 0.2 * (n.0 * cam.rh[0] + n.1 * cam.rh[1]).abs() as f32;
-            if let (false, Some(own)) = (tiles.is_empty(), own) {
+            if let (true, false, Some(own)) = (tiled[idx], tiles.is_empty(), own) {
                 // a wall: one patch per tile from the ground up (runs of nearly the same colour are drawn as one patch);
                 // above the tiles that were seen, the cell's mean colour. At most 40,000 patches a drawing.
                 let tile_h = cell as f32;
@@ -866,13 +891,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                         cam.project(a.0, y1, a.1),
                     ];
                     if let [Some(p0), Some(p1), Some(p2), Some(p3)] = q {
-                        if tile_quads < 40_000 {
-                            tile_quads += 1;
-                            ctx.set_fill_style_str(&rgb(scale(c, lit / 1.1)));
-                            ctx.begin_path();
-                            quad(ctx, &[p0, p1, p2, p3]);
-                            ctx.fill();
-                        }
+                        ctx.set_fill_style_str(&rgb(scale(c, lit / 1.1)));
+                        ctx.begin_path();
+                        quad(ctx, &[p0, p1, p2, p3]);
+                        ctx.fill();
                     }
                     b = e;
                 }
@@ -933,5 +955,6 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     }
     DRAW_MS.with(|m| m.set(crate::now() - t0));
     DRAW_CELLS.with(|m| m.set((n_flat, tall.len())));
+    DRAW_UNTILED.with(|m| m.set(untiled));
     true
 }

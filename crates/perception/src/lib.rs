@@ -2163,7 +2163,7 @@ async fn live() -> Result<(), JsValue> {
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · {} · {} · {} moving · drawing {:.0} ms ({} flat + {} standing cells) · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · {} · {} · {} moving · drawing {:.0} ms ({} flat + {} standing cells, {} walls too many for tiles) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
                     render::scale_text(),
                     render::speed_text(
@@ -2176,6 +2176,7 @@ async fn live() -> Result<(), JsValue> {
                     render::draw_stats().0,
                     render::draw_stats().1,
                     render::draw_stats().2,
+                    render::untiled_walls(),
                     if snap.is_some() { "yes" } else { "no" },
                     if depth_ok { "yes" } else { "no" },
                     if label_ok { "yes" } else { "no" }
