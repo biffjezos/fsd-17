@@ -617,7 +617,6 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                     mem.yaw_deg,
                     mem.grid.cell as f64,
                     {
-                        let mode = crate::learn::gview();
                         let mut cells = mem.grid.seen_cells(
                             mem.pos[0] as f32,
                             mem.pos[2] as f32,
@@ -627,6 +626,9 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                         let cols: Vec<Option<[u8; 3]>> = cells
                             .iter()
                             .map(|&(x, z, v)| {
+                                // each segment (ground, houses, signs, green, vehicles) has its own colour setting
+                                let mode =
+                                    crate::learn::gview_of(crate::learn::segment_of(v.class));
                                 if mode == "classes" {
                                     return None;
                                 }
@@ -663,7 +665,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             })
         })
     });
-    let camera_colours = crate::learn::gview() == "camera";
+    let camera_colours = crate::learn::gview_of(5) == "camera";
     let Some((pos, rider_yaw, cell, cells, movers)) = snap else {
         return false;
     };

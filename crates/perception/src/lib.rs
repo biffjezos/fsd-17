@@ -365,6 +365,7 @@ fn choose(group: &str, value: &str) {
         "trainsize" => learn::set_size(value),
         "trainarch" => learn::set_arch(value),
         "gview" => learn::set_gview(value),
+        "trainseg" => learn::set_seg(value),
         "threads" => {
             if let Some(st) = storage() {
                 let _ = st.set_item(THREADS_KEY, value);
