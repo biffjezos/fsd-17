@@ -34,6 +34,8 @@ const PAINT: i32 = 128;
 /// Diffusion: noise levels t (cosine schedule, alpha_bar = cos^2(t pi / 2)), the sampling steps for scoring and for painting, samples averaged for the score.
 const T_MIN: f32 = 0.02;
 const T_MAX: f32 = 0.98;
+/// Noise level a previously painted cell is brought back to before it is denoised again (0.98 = pure noise, 0.02 = no noise).
+const T_PREV: f32 = 0.45;
 const STEPS_SCORE: usize = 8;
 const STEPS_PAINT: usize = 6;
 const SAMPLES_SCORE: usize = 4;
@@ -88,8 +90,6 @@ struct Held {
     single: f64,
     contrast: f64,
     contrast_target: f64,
-    patches: usize,
-    cells: usize,
 }
 
 struct Learn {
@@ -112,6 +112,10 @@ struct Learn {
     paint: HashMap<(i32, i32), [u8; 3]>,
     paint_at: f64,
     paint_ms: f64,
+    /// diffusion painting starts from the previous picture (on) or from pure noise (off)
+    reuse_paint: bool,
+    /// mean colour change (0..255) of the painted cells between the last two paintings, and how many cells it was measured on
+    flicker: (f64, usize),
     clip: bool,
     saved_steps: usize,
 }
@@ -279,6 +283,8 @@ impl Learn {
             paint: HashMap::new(),
             paint_at: 0.0,
             paint_ms: 0.0,
+            reuse_paint: true,
+            flicker: (0.0, 0),
             clip: false,
             saved_steps: steps,
         }
@@ -363,15 +369,19 @@ impl Learn {
 
     /// Colours (0..1, batch x 3 x h x w, flat) a net gives for far views `cond` (batch x CH_IN x h x w): regression is one pass; diffusion
     /// starts from `noise` (batch x 3 x h x w, standard normal) and denoises in `steps` DDIM steps (no extra randomness).
+    /// `prev`: the colours painted the last time (0..1, batch x 3 x h x w) and where they exist (batch x h x w): such cells do not start from
+    /// pure noise but from the previous picture with noise added up to the level `T_PREV` ("previous frame, add noise, denoise"), so
+    /// the ground keeps its look from picture to picture and needs a shorter way down. Each cell has its own noise level (the net gets the
+    /// level of every cell as a plane).
+    #[allow(clippy::too_many_arguments)]
     fn colours(
         &self,
         net: &GroundNet,
         cond: Vec<f32>,
         noise: Vec<f32>,
-        b: usize,
-        h: usize,
-        w: usize,
+        (b, h, w): (usize, usize, usize),
         steps: usize,
+        prev: Option<(&[f32], &[bool])>,
     ) -> Vec<f32> {
         let condt = self.tensor(cond, [b, CH_IN, h, w]);
         if self.arch == 0 {
@@ -384,20 +394,57 @@ impl Learn {
                 .map(|v| v.clamp(0.0, 1.0))
                 .collect();
         }
-        let mut x = self.tensor(noise, [b, 3, h, w]);
-        let span = T_MAX - T_MIN;
+        let n = b * h * w;
+        // the noise level every cell starts from
+        let start: Vec<f32> = (0..n)
+            .map(|i| match prev {
+                Some((_, has)) if has[i] => T_PREV,
+                _ => T_MAX,
+            })
+            .collect();
+        let mut init = noise;
+        if let Some((p, has)) = prev {
+            for bi in 0..b {
+                for i in 0..h * w {
+                    if has[bi * h * w + i] {
+                        let ab = alpha_bar(T_PREV);
+                        for c in 0..3 {
+                            let k = (bi * 3 + c) * h * w + i;
+                            init[k] = ab.sqrt() * (p[k] * 2.0 - 1.0) + (1.0 - ab).sqrt() * init[k];
+                        }
+                    }
+                }
+            }
+        }
+        let mut x = self.tensor(init, [b, 3, h, w]);
         for k in 0..steps {
-            let t = T_MAX - span * k as f32 / steps as f32;
-            let ab = alpha_bar(t);
-            let tp = self.tensor(vec![t; b * h * w], [b, 1, h, w]);
+            let level =
+                |f: f32| -> Vec<f32> { start.iter().map(|&t0| t0 - (t0 - T_MIN) * f).collect() };
+            let t = level(k as f32 / steps as f32);
+            let sa = self.tensor(
+                t.iter().map(|&t| alpha_bar(t).sqrt()).collect(),
+                [b, 1, h, w],
+            );
+            let sb = self.tensor(
+                t.iter().map(|&t| (1.0 - alpha_bar(t)).sqrt()).collect(),
+                [b, 1, h, w],
+            );
+            let tp = self.tensor(t, [b, 1, h, w]);
             let eps = net.eps(x.clone(), condt.clone(), tp);
-            let x0 = ((x - eps.clone().mul_scalar((1.0 - ab).sqrt())).div_scalar(ab.sqrt()))
-                .clamp(-1.0, 1.0);
+            let x0 = ((x - eps.clone() * sb) / sa).clamp(-1.0, 1.0);
             x = if k + 1 == steps {
                 x0
             } else {
-                let abn = alpha_bar(T_MAX - span * (k + 1) as f32 / steps as f32);
-                x0.mul_scalar(abn.sqrt()) + eps.mul_scalar((1.0 - abn).sqrt())
+                let tn = level((k + 1) as f32 / steps as f32);
+                let san = self.tensor(
+                    tn.iter().map(|&t| alpha_bar(t).sqrt()).collect(),
+                    [b, 1, h, w],
+                );
+                let sbn = self.tensor(
+                    tn.iter().map(|&t| (1.0 - alpha_bar(t)).sqrt()).collect(),
+                    [b, 1, h, w],
+                );
+                x0 * san + eps * sbn
             };
         }
         x.add_scalar(1.0)
@@ -428,7 +475,7 @@ impl Learn {
             let samples: Vec<Vec<f32>> = (0..k)
                 .map(|_| {
                     let noise: Vec<f32> = (0..b * 3 * n).map(|_| gauss(&mut st)).collect();
-                    self.colours(net, xi.clone(), noise, b, P, P, steps)
+                    self.colours(net, xi.clone(), noise, (b, P, P), steps, None)
                 })
                 .collect();
             for (pi, p) in chunk.iter().enumerate() {
@@ -465,8 +512,6 @@ impl Learn {
             single: e_one / d,
             contrast: c_pred / dp,
             contrast_target: c_tgt / dp,
-            patches: tests.len(),
-            cells,
         }
     }
 
@@ -507,18 +552,51 @@ impl Learn {
             }
         }
         let Some(net) = &self.net else { return };
-        let out = self.colours(net, input.clone(), noise, 1, w, w, STEPS_PAINT);
-        self.paint.clear();
+        // the ground painted last time, noised and denoised again (cells never painted start from noise)
+        let (mut prev, mut has) = (vec![0.0f32; 3 * n], vec![false; n]);
+        if self.arch == 1 && self.reuse_paint {
+            for y in 0..w {
+                for x in 0..w {
+                    if let Some(c) = self.paint.get(&(i0 + x as i32, j0 + y as i32)) {
+                        has[y * w + x] = true;
+                        for ch in 0..3 {
+                            prev[ch * n + y * w + x] = c[ch] as f32 / 255.0;
+                        }
+                    }
+                }
+            }
+        }
+        let out = self.colours(
+            net,
+            input.clone(),
+            noise,
+            (1, w, w),
+            STEPS_PAINT,
+            has.iter().any(|&h| h).then_some((&prev[..], &has[..])),
+        );
+        let old = std::mem::take(&mut self.paint);
+        let (mut change, mut both) = (0.0f64, 0usize);
         for y in 0..w {
             for x in 0..w {
                 let k = y * w + x;
                 // only where a far view exists: that is what the net was given
                 if input[3 * n + k] > 0.0 {
                     let c = |ch: usize| (out[ch * n + k] * 255.0) as u8;
-                    self.paint
-                        .insert((i0 + x as i32, j0 + y as i32), [c(0), c(1), c(2)]);
+                    let tag = (i0 + x as i32, j0 + y as i32);
+                    let col = [c(0), c(1), c(2)];
+                    if let Some(o) = old.get(&tag) {
+                        change += (0..3)
+                            .map(|i| (o[i] as f64 - col[i] as f64).abs())
+                            .sum::<f64>()
+                            / 3.0;
+                        both += 1;
+                    }
+                    self.paint.insert(tag, col);
                 }
             }
+        }
+        if both > 0 {
+            self.flicker = (change / both as f64, both);
         }
         self.paint_at = now();
         self.paint_ms = self.paint_at - t0;
@@ -562,6 +640,9 @@ fn with<R>(f: impl FnOnce(&mut Learn) -> R) -> R {
             // another size or architecture starts from its own weights, on the same collected patches
             let old = l.take();
             let mut new = Learn::new(s, a);
+            new.reuse_paint = storage()
+                .and_then(|st| st.get_item("fsd-ground-reuse").ok().flatten())
+                .is_none_or(|v| v == "1");
             if let Some(o) = old {
                 new.data = o.data;
                 new.clip = o.clip;
@@ -602,7 +683,10 @@ fn report_line(l: &Learn) -> String {
     );
     if let Some(h) = l.held {
         s += &format!(
-            "\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2} (one sample {:.2})",
+            "\npainting: change of the painted colour between pictures {:.1} on {} cells ({})\nheld-out colour error: copy the far colour {:.2} · constant {:.2} · gain+offset {:.2} · this net {:.2} (one sample {:.2})",
+            l.flicker.0,
+            l.flicker.1,
+            if l.arch == 1 && l.reuse_paint { "starts from the previous picture" } else { "starts from noise" },
             l.base.copy, l.base.constant, l.base.affine, h.mae, h.single
         );
     }
@@ -1040,6 +1124,21 @@ pub(crate) fn init() {
             }
         });
         el::<HtmlInputElement>(id).set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    }
+    {
+        let on = storage()
+            .and_then(|s| s.get_item("fsd-ground-reuse").ok().flatten())
+            .is_none_or(|v| v == "1");
+        el::<HtmlInputElement>("sw-reuse").set_checked(on);
+        let c = Closure::<dyn FnMut()>::new(|| {
+            let on = el::<HtmlInputElement>("sw-reuse").checked();
+            if let Some(st) = storage() {
+                let _ = st.set_item("fsd-ground-reuse", if on { "1" } else { "0" });
+            }
+            with(|l| l.reuse_paint = on);
+        });
+        el::<HtmlInputElement>("sw-reuse").set_onchange(Some(c.as_ref().unchecked_ref()));
         c.forget();
     }
     click("train-clip", || {
