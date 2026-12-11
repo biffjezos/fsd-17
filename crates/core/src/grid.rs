@@ -673,4 +673,29 @@ mod tests {
         let mut hs = HeightScale::new(1.4);
         assert_eq!(hs.update(&d, &l, (48, 48), 70.0, (48.0, 48.0), &r), 1.0);
     }
+
+    #[test]
+    fn a_large_window_keeps_the_street_behind_the_rider_a_small_one_forgets_it() {
+        let road = |g: &mut Grid, z0: f64, t: f32| {
+            let (d, l) = road_picture(1.0);
+            let r: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            g.integrate(&d, &l, (48, 48), 70.0, (48.0, 48.0), &r, &[0.0, 0.0, z0], t);
+        };
+        for (n, keeps) in [(400usize, true), (160, false)] {
+            let mut g = Grid::new(n, 0.25, 1.4);
+            g.half_life = 1e6;
+            road(&mut g, 0.0, 0.0);
+            // (a tiny 48 px picture leaves gaps between rows, so look for any cell near 5 m instead of one exact cell)
+            let near = |g: &Grid| !g.seen_cells(0.0, 5.0, 2.5).is_empty();
+            assert!(
+                near(&g),
+                "window {n}: the first picture shows nothing near 5 m"
+            );
+            // the rider drives 60 m on, seeing new road on the way
+            for k in 1..=12 {
+                road(&mut g, 5.0 * k as f64, k as f32);
+            }
+            assert_eq!(near(&g), keeps, "window {n}");
+        }
+    }
 }

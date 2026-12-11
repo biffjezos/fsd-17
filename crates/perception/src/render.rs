@@ -11,9 +11,32 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-/// Memory: 160 x 160 cells of 0.25 m, a 40 m window around the rider.
-const CELLS: usize = 160;
+/// Memory: cells of 0.25 m; 160 x 160 (a 40 m window around the rider, the default) or 400 x 400 (100 m, "Large"). The large window also
+/// keeps what was seen three times as long (half-life 60 s instead of 20 s), so the street just passed is still there behind the rider.
 const CELL_M: f32 = 0.25;
+const MAP_KEY: &str = "fsd-map";
+
+/// 0 = 40 m window, 1 = 100 m window.
+pub fn map_size() -> u8 {
+    crate::storage()
+        .and_then(|s| s.get_item(MAP_KEY).ok().flatten())
+        .map_or(0, |v| u8::from(v == "1"))
+}
+
+/// Chooses the window; the memory starts again (its cells belong to one window size).
+pub fn set_map_size(v: &str) {
+    if let Some(s) = crate::storage() {
+        let _ = s.set_item(MAP_KEY, v);
+    }
+    reset();
+}
+
+fn new_grid() -> Grid {
+    let large = map_size() == 1;
+    let mut g = Grid::new(if large { 400 } else { 160 }, CELL_M, 1.4);
+    g.half_life = if large { 60.0 } else { 20.0 };
+    g
+}
 
 struct Memory {
     grid: Grid,
@@ -158,7 +181,7 @@ pub fn integrate(
     MEM.with(|m| {
         let mut m = m.borrow_mut();
         let mem = m.get_or_insert_with(|| Memory {
-            grid: Grid::new(CELLS, CELL_M, 1.4),
+            grid: new_grid(),
             pos: p,
             yaw_deg: 0.0,
             integrations: 0,
@@ -501,7 +524,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let t0 = crate::now();
     let snap = MEM.with(|m| {
         m.borrow().as_ref().and_then(|mem| {
-            (mem.integrations > 0).then(|| (mem.pos, mem.yaw_deg, mem.grid.cell as f64, mem.grid.seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, VIEW.with(|v| (v.borrow().dist * 2.4).clamp(12.0, 30.0)) as f32)))
+            (mem.integrations > 0).then(|| (mem.pos, mem.yaw_deg, mem.grid.cell as f64, mem.grid.seen_cells(mem.pos[0] as f32, mem.pos[2] as f32, VIEW.with(|v| (v.borrow().dist * 2.4).clamp(12.0, if mem.grid.n > 200 { 50.0 } else { 30.0 })) as f32)))
         })
     });
     let Some((pos, rider_yaw, cell, cells)) = snap else {

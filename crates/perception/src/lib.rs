@@ -206,6 +206,7 @@ fn group_value(g: &str) -> String {
         "scene" => if indoor() { "indoor" } else { "outdoor" }.into(),
         "motion" => if motion::enabled() { "on" } else { "off" }.into(),
         "camheight" => format!("{}", render::camera_height()),
+        "mapsize" => render::map_size().to_string(),
         "segsize" => seg::tier().to_string(),
         "livenets" => if LIVE_BOTH.with(Cell::get) {
             "both"
@@ -390,6 +391,17 @@ fn choose(group: &str, value: &str) {
                     "Motion on: it starts with the next Live (it needs the depth network)"
                 } else {
                     "Motion off"
+                },
+                false,
+            );
+        }
+        "mapsize" => {
+            render::set_map_size(value);
+            status(
+                if value == "1" {
+                    "Map size 100 m: the map starts again and keeps the street behind you three times as long"
+                } else {
+                    "Map size 40 m: the map starts again"
                 },
                 false,
             );
