@@ -1068,6 +1068,9 @@ pub fn main() {
     wasm_bindgen_futures::spawn_local(async {
         sleep(6000).await;
         let _ = doc().body().map(|b| b.class_list().add_1("ready"));
+        // the service worker never answered (blocked, private mode): the isolation check is over; the CPU worker then reports that it
+        // cannot start, which is an error to show
+        ISOLATION_DONE.with(|d| d.set(true));
     });
     wasm_bindgen_futures::spawn_local(async {
         #[cfg(feature = "gpu")]
