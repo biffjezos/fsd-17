@@ -18,6 +18,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Restore build caches (cargo downloads, compiled crates, the segmentation model download)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            crates/perception/target
+            crates/perception/target-mt
+            crates/perception/target-sw
+            crates/perception/model/segformer_cityscapes_b0_dynamic.onnx
+          key: build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock', 'tools/prepare_models.sh') }}-${{ github.sha }}
+          restore-keys: |
+            build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock', 'tools/prepare_models.sh') }}-
+            build-
       - name: Install the nightly Rust for the multi-threaded build
         run: |
           rustup toolchain install nightly-2026-12-09 --profile minimal -c rust-src -t wasm32-unknown-unknown
