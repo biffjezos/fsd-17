@@ -152,6 +152,9 @@
     #settings .seg .btn { padding: .4rem .3rem; font-size: .85rem; }
     .pane.active:not(#pane-about):not(#pane-dev):not(#pane-train) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
   }
+  .ui-off { display: none !important; }
+  .vset { display: none; }
+  .vset.on { display: block; }
   .pane { display: none; }
   .pane.active { display: block; }
   dl.about { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; font-size: .9rem; }
@@ -190,8 +193,10 @@
 </div>
 
 <div id="speed">
-  <div class="num" id="spd-num">–</div>
-  <div class="unit" id="spd-unit">KM/H</div>
+  <div id="speed-read">
+    <div class="num" id="spd-num">–</div>
+    <div class="unit" id="spd-unit">KM/H</div>
+  </div>
   <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
   <button id="pc-train" class="glass d-none" aria-label="Turn training on or off"><span class="dot"></span><span id="pc-train-t">Training off</span></button>
 </div>
@@ -233,10 +238,9 @@
       </div>
       <div class="d-flex flex-grow-1" style="min-height:0">
         <nav class="menu nav flex-column" id="menu">
-          <button class="nav-link fsd-nav active" data-pane="view" title="Display"><i class="bi bi-layers"></i><span class="lbl">Display</span></button>
-          <button class="nav-link fsd-nav" data-pane="quiet" title="Quiet"><i class="bi bi-moon-stars"></i><span class="lbl">Quiet</span></button>
-          <button class="nav-link fsd-nav" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
-          <button class="nav-link fsd-nav" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
+          <button class="nav-link fsd-nav active" data-pane="view" title="Views"><i class="bi bi-layers"></i><span class="lbl">Views</span></button>
+          <button class="nav-link fsd-nav d-none" id="nav-model" data-pane="model" title="Model"><i class="bi bi-cpu"></i><span class="lbl">Model</span></button>
+          <button class="nav-link fsd-nav d-none" id="nav-input" data-pane="input" title="Input"><i class="bi bi-camera-reels"></i><span class="lbl">Input</span></button>
           <button class="nav-link fsd-nav d-none" id="nav-train" data-pane="train" title="Training"><i class="bi bi-mortarboard"></i><span class="lbl">Training</span></button>
           <button class="nav-link fsd-nav" data-pane="dev" title="Development"><i class="bi bi-tools"></i><span class="lbl">Development</span></button>
           <button class="nav-link fsd-nav" data-pane="about" title="About"><i class="bi bi-info-circle"></i><span class="lbl">About</span></button>
@@ -244,13 +248,35 @@
         <div class="panes">
 
           <section class="pane active" id="pane-view">
-            <div class="setting"><h2>Speed</h2>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-speed" checked><label class="form-check-label" for="sw-speed">Show speed (GPS)</label></div>
+            <div class="setting"><h2>On the screen</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-speed" checked><label class="form-check-label" for="sw-speed">Speed (GPS)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-live" checked><label class="form-check-label" for="sw-ui-live">Camera / play button</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-train" checked><label class="form-check-label" for="sw-ui-train">Training label</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-status" checked><label class="form-check-label" for="sw-ui-status">Status line</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-viewbar" checked><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-fs" checked><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-build" checked><label class="form-check-label" for="sw-ui-build">Build number</label></div>
+            </div>
+            <div class="setting"><h2>Speed units</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="units" data-value="kmh">km/h</button>
               <button class="btn btn-outline-primary" data-group="units" data-value="mph">mph</button>
             </div></div>
-            <div class="setting"><h2>Colours in the Render view</h2>
+            <div class="setting vsel"><h2>Settings of one view</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="setview" data-value="camera">Input</button>
+              <button class="btn btn-outline-primary" data-group="setview" data-value="depth">Depth</button>
+              <button class="btn btn-outline-primary" data-group="setview" data-value="seg">Segm.</button>
+              <button class="btn btn-outline-primary" data-group="setview" data-value="map">Map</button>
+              <button class="btn btn-outline-primary" data-group="setview" data-value="render">Render</button>
+              <button class="btn btn-outline-primary" data-group="setview" data-value="quiet">Quiet</button>
+            </div></div>
+            <div class="vset" data-view="camera"><div class="setting"><div class="small text-secondary">This view has no settings of its own.</div></div></div>
+            <div class="vset" data-view="depth"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-legend" checked><label class="form-check-label" for="sw-ui-legend">Near to far legend</label></div></div></div>
+            <div class="vset" data-view="seg"><div class="setting"><div class="small text-secondary">This view has no settings of its own.</div></div></div>
+            <div class="vset" data-view="map"><div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-ui-centre" checked><label class="form-check-label" for="sw-ui-centre">Centre button</label></div></div></div>
+            <div class="vset" data-view="render">
+            <div class="setting"><h2>Colours of one segment</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="colseg" data-value="ground">Street and sidewalk</button>
               <button class="btn btn-outline-primary" data-group="colseg" data-value="houses">Houses</button>
@@ -265,15 +291,15 @@
               <button class="btn btn-outline-primary" data-group="gview" data-value="learned">Learned</button>
             </div></div>
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="sw-reuse" checked><label class="form-check-label" for="sw-reuse">Diffusion paints from the previous picture</label></div></div>
-</section>
-
-          <section class="pane" id="pane-quiet">
+            </div>
+            <div class="vset" data-view="quiet">
             <div class="setting"><h2>YouTube playlist</h2>
             <input class="form-control mb-2" type="text" id="q-list" placeholder="Playlist ID or link" autocomplete="off" autocapitalize="off" spellcheck="false">
             <button id="q-save" class="btn btn-primary w-100"><i class="bi bi-check2 me-1"></i>Save playlist</button></div>
-<div class="setting"><h2>Player</h2>
-            <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="q-show"><label class="form-check-label" for="q-show">Show the YouTube player</label></div></div>
-</section>
+            <div class="setting"><h2>Player</h2>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" id="q-show"><label class="form-check-label" for="q-show">Show the YouTube player</label></div></div>
+            </div>
+          </section>
 
           <section class="pane" id="pane-model">
             <div class="setting"><h2>Compute</h2>
@@ -318,8 +344,6 @@
               <button class="btn btn-outline-primary" data-group="livenets" data-value="view">Only what the view needs</button>
               <button class="btn btn-outline-primary" data-group="livenets" data-value="both">Depth and segmentation</button>
             </div></div>
-<div class="setting"><h2>Preload</h2>
-            <button id="pc-load" class="btn btn-primary w-100"><i class="bi bi-download me-2"></i>Load the depth network now</button></div>
 </section>
 
           <section class="pane" id="pane-input">
@@ -410,45 +434,6 @@
             <button class="btn btn-outline-primary btn-sm" data-copy="pc-segout"><i class="bi bi-clipboard me-1"></i>Copy</button>
             <h2>Statistics</h2>
             <dl class="about" id="stats"></dl>
-            <div class="d-flex gap-2 mt-3">
-              <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
-              <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>
-            </div>
-            </div>
-          </section>
-
-          <section class="pane" id="pane-about">
-            <h2>Full Space Drama 17</h2>
-            <dl class="about">
-              <dt>Build</dt><dd id="about-build">–</dd>
-              <dt>WebGPU</dt><dd id="about-gpu">–</dd>
-              <dt>Compute now</dt><dd id="about-backend">–</dd>
-            </dl>
-            <h2>The project</h2>
-            <dl class="about">
-              <dt>Idea</dt><dd>A phone on a bike or in a hand becomes a live top-down view of the surroundings, inspired by Tesla's Reality View. Rust everywhere except this page.</dd>
-              <dt>Done</dt><dd>Recorder, Replay, depth and segmentation networks on the CPU or WebGPU, live camera.</dd>
-              <dt>Next</dt><dd>Ego-motion, a rolling top-down memory, a learned renderer.</dd>
-              <dt>Source</dt><dd><a href="https://github.com/biffjezos/fsd-17" target="_blank" rel="noopener">github.com/biffjezos/fsd-17</a></dd>
-              <dt>Interface</dt><dd>Bootstrap 5.3 and Bootstrap Icons (styles and icons only)</dd>
-            </dl>
-          </section>
-
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script type="module">
-  // The only script: it loads the Rust/WASM module, which wires up everything above. The multi-threaded CPU build needs a
-  // cross-origin isolated page (the Rust code gets there through sw.js and a reload) and is not the one with WebGPU.
-  const dir = self.crossOriginIsolated && localStorage.getItem('fsd-compute') !== 'gpu' ? 'pkg-mt' : 'pkg-perception';
-  (await import(`./${dir}/birdseye_perception.js`).catch(() => import('./pkg-perception/birdseye_perception.js'))).default();
-</script>
-</body>
-</html>
-"></dl>
             <div class="d-flex gap-2 mt-3">
               <button class="btn btn-outline-primary btn-sm" data-copy="stats"><i class="bi bi-clipboard me-1"></i>Copy</button>
               <button id="stats-reset" class="btn btn-outline-primary btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Reset</button>

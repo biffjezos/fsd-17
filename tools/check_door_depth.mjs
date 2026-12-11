@@ -17,10 +17,8 @@ for (const scene of ['indoor', 'outdoor']) for (const size of [0, 1]) {
   await page.waitForFunction(() => crossOriginIsolated, null, { timeout: 60000 }).catch(() => {});
   await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.startsWith('WebGPU in this browser'), null, { timeout: 60000 });
   await page.waitForTimeout(1000);
-  if (size === 1) await page.dispatchEvent('[data-group="depthsize"][data-value="1"]', 'click');
-  await page.dispatchEvent('#pc-load', 'click');
-  await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
-  const res = await page.evaluate(async (frames) => {
+  await page.dispatchEvent('[data-group="depthsize"][data-value="' + size + '"]', 'click'); // the network loads itself on the first picture
+    const res = await page.evaluate(async (frames) => {
     const mod = await import(self.crossOriginIsolated ? './pkg-mt/birdseye_perception.js' : './pkg-perception/birdseye_perception.js');
     const out = [];
     for (const f of frames) {

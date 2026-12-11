@@ -87,7 +87,10 @@ struct Loaded {
 thread_local! {
     static LOADED: RefCell<Option<Loaded>> = const { RefCell::new(None) };
     static WEBGPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DEPTH_TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 0 = Phone 196 px, 1 = Standard 266 px (the default, remembered in `fsd-depth-tier`)
+    static DEPTH_TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+    /// a load is running: a second caller waits for it instead of downloading the weights again
+    static LOADING: Cell<bool> = const { Cell::new(false) };
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -151,6 +154,8 @@ fn backend_name() -> &'static str {
 thread_local! {
     /// What the screen shows: 0 camera, 1 segmentation, 2 depth.
     static VIEW: Cell<usize> = const { Cell::new(0) };
+    /// The view whose settings the Views pane shows (same numbering as VIEW)
+    static SETVIEW: Cell<usize> = const { Cell::new(0) };
     static LIVE_BOTH: Cell<bool> = const { Cell::new(false) };
     /// 0 = the camera, 1 = a video file
     static SOURCE: Cell<u8> = const { Cell::new(0) };
@@ -198,9 +203,19 @@ fn each(selector: &str, mut f: impl FnMut(web_sys::Element)) {
     }
 }
 
+const VIEW_NAMES: [&str; 6] = ["camera", "seg", "depth", "map", "render", "quiet"];
+
+/// Switches to the Views pane showing the settings of one view (0..5, numbered like VIEW).
+pub(crate) fn show_view_settings(v: usize) {
+    SETVIEW.with(|x| x.set(v.min(5)));
+    sync_groups();
+    show_pane("view");
+}
+
 fn group_value(g: &str) -> String {
     match g {
-        "view" => ["camera", "seg", "depth", "map", "render", "quiet"][VIEW.with(Cell::get)].into(),
+        "view" => VIEW_NAMES[VIEW.with(Cell::get)].into(),
+        "setview" => VIEW_NAMES[SETVIEW.with(Cell::get)].into(),
         "source" => if SOURCE.with(Cell::get) == 1 {
             "file"
         } else {
@@ -237,6 +252,12 @@ fn sync_groups() {
         let _ = e
             .class_list()
             .toggle_with_force("active", group_value(&g) == v);
+    });
+    let sv = VIEW_NAMES[SETVIEW.with(Cell::get)];
+    each(".vset", |e| {
+        let _ = e
+            .class_list()
+            .toggle_with_force("on", e.get_attribute("data-view").as_deref() == Some(sv));
     });
     set_class("legend", "d-none", VIEW.with(Cell::get) != 2);
     el::<web_sys::HtmlButtonElement>("centerbtn").set_disabled(VIEW.with(Cell::get) != 3);
@@ -345,6 +366,9 @@ fn choose(group: &str, value: &str) {
         return;
     }
     match group {
+        "setview" => {
+            SETVIEW.with(|x| x.set(VIEW_NAMES.iter().position(|n| *n == value).unwrap_or(0)));
+        }
         "view" => {
             set_view(match value {
                 "seg" => 1,
@@ -395,7 +419,10 @@ fn choose(group: &str, value: &str) {
             );
         }
         "depthsize" => {
-            DEPTH_TIER.with(|t| t.set(value.parse().unwrap_or(0)));
+            DEPTH_TIER.with(|t| t.set(value.parse().unwrap_or(1)));
+            if let Some(st) = storage() {
+                let _ = st.set_item("fsd-depth-tier", value);
+            }
             LOADED.with(|l| *l.borrow_mut() = None);
             status(
                 "Depth size changed: the network loads again when it is needed",
@@ -446,7 +473,10 @@ fn choose(group: &str, value: &str) {
             );
         }
         "segsize" => {
-            seg::set_tier(value.parse().unwrap_or(0));
+            seg::set_tier(value.parse().unwrap_or(1));
+            if let Some(st) = storage() {
+                let _ = st.set_item("fsd-seg-tier", value);
+            }
             status("", false);
         }
         _ => {}
@@ -518,6 +548,9 @@ fn open_settings() {
     );
     t("about-gpu", if gpu { "available" } else { "not available" });
     t("about-backend", backend_name());
+    // the Views pane opens on the settings of the view that is on screen
+    SETVIEW.with(|x| x.set(VIEW.with(Cell::get)));
+    sync_groups();
     for id in ["backdrop", "settings"] {
         let _ = el::<web_sys::HtmlElement>(id)
             .style()
@@ -650,7 +683,8 @@ fn init_fullscreen() {
 // ---- speed from the GPS
 
 fn show_speed() {
-    set_class("speed", "d-none", !SHOW_SPEED.with(Cell::get));
+    // only the number and the unit follow the speed switch; the camera button and the training label have their own
+    set_class("speed-read", "d-none", !SHOW_SPEED.with(Cell::get));
     let mph = MPH.with(Cell::get);
     let num = match SPEED.with(Cell::get) {
         Some((ms, t)) if now() - t < 8000.0 => {
@@ -788,16 +822,63 @@ pub(crate) fn dev_enabled() -> bool {
     DEV.with(Cell::get)
 }
 
+/// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches).
+/// Each choice is remembered; a hidden element only gets the class `ui-off`, so its own logic (training label, legend, centre button) goes on.
+const UI_TOGGLES: [(&str, &str); 7] = [
+    ("sw-ui-live", "pc-live"),
+    ("sw-ui-train", "pc-train"),
+    ("sw-ui-status", "fsd-status"),
+    ("sw-ui-viewbar", "viewbar"),
+    ("sw-ui-fs", "fs-btn"),
+    ("sw-ui-build", "build"),
+    ("sw-ui-legend", "legend"),
+];
+
+fn init_ui_toggles() {
+    let saved = |key: &str| -> bool {
+        storage()
+            .and_then(|st| st.get_item(key).ok().flatten())
+            .is_none_or(|v| v != "0")
+    };
+    let speed_on = saved("fsd-ui-sw-speed");
+    el::<HtmlInputElement>("sw-speed").set_checked(speed_on);
+    SHOW_SPEED.with(|s| s.set(speed_on));
+    let mut all: Vec<(&'static str, &'static str)> = UI_TOGGLES.to_vec();
+    all.push(("sw-ui-centre", "centerbtn"));
+    for (sw, target) in all {
+        let on = saved(&format!("fsd-ui-{sw}"));
+        el::<HtmlInputElement>(sw).set_checked(on);
+        set_class(target, "ui-off", !on);
+        let c = Closure::<dyn FnMut()>::new(move || {
+            let on = el::<HtmlInputElement>(sw).checked();
+            set_class(target, "ui-off", !on);
+            if let Some(st) = storage() {
+                let _ = st.set_item(&format!("fsd-ui-{sw}"), if on { "1" } else { "0" });
+            }
+        });
+        el::<HtmlInputElement>(sw).set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    }
+}
+
 /// Shows or hides everything that belongs to development mode and keeps the switch in step.
 fn apply_dev() {
     let on = dev_enabled();
     set_class("dev-body", "d-none", !on);
-    set_class("nav-train", "d-none", !on);
+    // Training, Input and Model are development-mode tabs
+    for id in ["nav-train", "nav-input", "nav-model"] {
+        set_class(id, "d-none", !on);
+    }
     el::<HtmlInputElement>("sw-dev").set_checked(on);
     learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
+        // a video file chosen as the source cannot be changed back without the Input tab: back to the camera
+        if SOURCE.with(Cell::get) == 1 && !LIVE.with(Cell::get) {
+            choose("source", "cam");
+            sync_groups();
+        }
     }
     stats::refresh();
 }
@@ -996,8 +1077,23 @@ pub fn main() {
         }
         c.forget();
     });
+    init_ui_toggles();
+    if let Some(st) = storage() {
+        if let Some(v) = st.get_item("fsd-depth-tier").ok().flatten() {
+            DEPTH_TIER.with(|t| t.set(v.parse().unwrap_or(1).min(1)));
+        }
+        if let Some(v) = st.get_item("fsd-seg-tier").ok().flatten() {
+            seg::set_tier(v.parse().unwrap_or(1));
+        }
+    }
     let sw = Closure::<dyn FnMut()>::new(|| {
         SHOW_SPEED.with(|s| s.set(el::<HtmlInputElement>("sw-speed").checked()));
+        if let Some(st) = storage() {
+            let _ = st.set_item(
+                "fsd-ui-sw-speed",
+                if SHOW_SPEED.with(Cell::get) { "1" } else { "0" },
+            );
+        }
         update_gps();
         show_speed();
     });
@@ -1018,7 +1114,6 @@ pub fn main() {
     });
     el::<HtmlInputElement>("sw-dev").set_onchange(Some(dev_sw.as_ref().unchecked_ref()));
     dev_sw.forget();
-    on("pc-load", Box::new(|| spawn(load())));
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-seg", Box::new(|| spawn(seg::run())));
     on(
@@ -1080,14 +1175,27 @@ pub(crate) fn image_data(px: &[u8], w: u32, h: u32) -> Result<web_sys::ImageData
     web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&a, w, h)
 }
 
+thread_local! {
+    /// The WebGPU device, started once per page: a second `init_async` for the same default device fails with
+    /// "A server is still registered for device ..." (depth network, then segmentation, or a second depth load).
+    static GPU_DEVICE: std::cell::RefCell<Option<Device>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The compute device: the CPU backend, or WebGPU in a build that has it (the threaded CPU build has not: wgpu types are not Send with atomics).
 pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
     if gpu {
         #[cfg(feature = "gpu")]
-        return Device::wgpu_options()
-            .init_async()
-            .await
-            .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")));
+        {
+            if let Some(d) = GPU_DEVICE.with(|g| g.borrow().clone()) {
+                return Ok(d);
+            }
+            let d = Device::wgpu_options()
+                .init_async()
+                .await
+                .map_err(|e| JsValue::from_str(&format!("WebGPU could not start: {e:?}")))?;
+            GPU_DEVICE.with(|g| *g.borrow_mut() = Some(d.clone()));
+            return Ok(d);
+        }
         #[cfg(not(feature = "gpu"))]
         return Err(JsValue::from_str(
             "this build has no WebGPU (it is the multi-threaded CPU build)",
@@ -1096,7 +1204,21 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
     Ok(Device::flex())
 }
 
+/// Loads the depth network once: a second caller (the camera loop and a file run, say) waits for the load that is running.
 async fn load() -> Result<(), JsValue> {
+    while LOADING.with(Cell::get) {
+        sleep(100).await;
+    }
+    if LOADED.with(|l| l.borrow().is_some()) {
+        return Ok(());
+    }
+    LOADING.with(|b| b.set(true));
+    let r = load_now().await;
+    LOADING.with(|b| b.set(false));
+    r
+}
+
+async fn load_now() -> Result<(), JsValue> {
     let want_gpu = WEBGPU.with(std::cell::Cell::get);
     let tier = depth_tier();
     let t0 = now();
@@ -1414,6 +1536,7 @@ pub(crate) async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 /// The network must be loaded (Model -> Load the depth network now).
 #[wasm_bindgen]
 pub async fn depth_dump(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<f32>, JsValue> {
+    load().await?; // loads the network the first time
     let input = preprocess(w as usize, h as usize, &rgba, depth_size());
     Ok(depth_infer(&input).await?.0)
 }

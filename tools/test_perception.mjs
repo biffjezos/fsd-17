@@ -39,10 +39,7 @@ if (backend === 'webgpu') await tap('[data-group=backend][data-value=gpu]');
 if (process.env.SCENE === 'indoor') await tap('[data-group=scene][data-value=indoor]'); // SCENE=indoor: the indoor depth networks
 await tap('[data-group=depthsize][data-value="' + (Number(sizeClicks) ? 1 : 0) + '"]');
 console.log(await page.textContent('[data-group=backend].active'), '/', await page.textContent('[data-group=scene].active'), '/', await page.textContent('[data-group=depthsize].active'));
-await tap('#pc-load');
-await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
-console.log(await page.textContent('#pc-out'));
-if ((await page.textContent('#pc-out')).startsWith('Failed')) { console.log(logs.join('\n')); process.exit(1); }
+// the depth network loads itself when it is needed: the run below starts it
 await page.setInputFiles('#pc-file', file);
 await tap('#pc-run');
 await page.waitForFunction(() => /nearest|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 900000 });

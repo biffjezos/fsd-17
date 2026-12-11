@@ -131,10 +131,14 @@ check('6 colours are in Display, not in Training', where.colInView && where.colN
 check('6 training controls are in Training, not in Development', where.trainInTrain && where.trainNotInDev);
 check('6 Development keeps switch, experiments, statistics', where.devKeeps);
 check('6 Training tab shown with development mode on', where.tabOn);
+const tabs = () => page.evaluate(() => ['train', 'input', 'model', 'view', 'dev', 'about'].map((p) => p + ':' + (document.querySelector('.fsd-nav[data-pane=' + p + ']').classList.contains('d-none') ? 'hidden' : 'shown')).join(' '));
+const tabsOn = await tabs();
+check('6 development mode shows Training, Input and Model', /train:shown input:shown model:shown/.test(tabsOn), tabsOn);
 check('6 only the ground can be trained', /ground:on/.test(where.trainSeg) && !/(houses|signs|green|vehicles|people):on/.test(where.trainSeg), where.trainSeg);
 await page.evaluate(() => document.getElementById('sw-dev').click());
 await page.waitForTimeout(300);
-check('6 Training tab hidden with development mode off', await page.evaluate(() => document.getElementById('nav-train').classList.contains('d-none')));
+const tabsOff = await tabs();
+check('6 development mode off hides Training, Input and Model and keeps the others', /train:hidden input:hidden model:hidden view:shown dev:shown about:shown/.test(tabsOff), tabsOff);
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));
 console.log(errs.length ? 'ERRORS:\n' + errs.slice(0, 8).join('\n') : 'no page errors');
 console.log(fails ? fails + ' CHECKS FAILED' : 'all checks passed');

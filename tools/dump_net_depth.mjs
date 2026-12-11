@@ -34,9 +34,7 @@ await page.waitForFunction(() => document.getElementById('pc-out')?.textContent.
 await page.waitForTimeout(1500);
 console.log('isolated', await page.evaluate(() => crossOriginIsolated));
 const dsize = process.env.DSIZE === '266' ? 266 : 196;
-if (dsize === 266) await page.dispatchEvent('[data-group="depthsize"][data-value="1"]', 'click');
-await page.dispatchEvent('#pc-load', 'click');
-await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
+await page.dispatchEvent('[data-group="depthsize"][data-value="' + (dsize === 266 ? 1 : 0) + '"]', 'click'); // the network loads itself on the first picture
 const clips = fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, 'meta.json')) && (!only.length || only.includes(n)));
 for (const name of clips) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json')));

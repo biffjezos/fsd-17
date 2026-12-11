@@ -33,11 +33,7 @@ await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 2000
 await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
 const text = (id) => page.textContent('#' + id);
 const tap = (sel) => page.dispatchEvent(sel, 'click');
-if (mode !== 'seg' && mode !== 'camera') {
-  await tap('#pc-load');
-  await page.waitForFunction(() => /Network loaded|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });
-  console.log(await text('pc-out'));
-}
+// the networks load themselves when the live loop needs them
 if (process.env.MOTION) await tap('[data-group=motion][data-value=on]'); // MOTION=1: the experimental motion tracker
 if (mode === 'both') await tap('[data-group=livenets][data-value=both]');
 else await tap('[data-group=view][data-value=' + (mode === 'seg' ? 'seg' : mode === 'camera' ? 'camera' : 'depth') + ']');
@@ -68,7 +64,7 @@ if (process.env.SETTINGS_SHOTS) {
   console.log(await page.evaluate(() => { const r = document.querySelector('.fsd-nav').getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); const m = document.getElementById('settings'); return JSON.stringify(r) + ' -> ' + e.tagName + '#' + e.id + ' | modal ' + getComputedStyle(m).display + ' ' + m.className + ' | backdrop ' + getComputedStyle(document.getElementById('backdrop')).display; }));
   await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'settings-open.png') });
   for (const pane of ['view', 'model', 'input', 'dev', 'about']) {
-    await page.click('.fsd-nav[data-pane=' + pane + ']');
+    await page.dispatchEvent('.fsd-nav[data-pane=' + pane + ']', 'click');
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(path.dirname(path.resolve(cam)), 'settings-' + pane + (process.env.W ? '-' + process.env.W : '') + '.png') });
   }

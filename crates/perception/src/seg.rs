@@ -106,7 +106,9 @@ struct SegState {
 
 thread_local! {
     static SEG: RefCell<Option<SegState>> = const { RefCell::new(None) };
-    static TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 0 = Phone 192x384, 1 = Standard 384x768 (the default, remembered in `fsd-seg-tier`)
+    static TIER: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+    static LOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Drops the loaded network (the backend changed).
@@ -133,10 +135,21 @@ fn segout(text: &str) {
     }
 }
 
+/// Loads the weights once: a second caller waits for the load that is running instead of downloading again.
 async fn load_weights(want_gpu: bool) -> Result<(), JsValue> {
+    while LOADING.with(Cell::get) {
+        crate::sleep(100).await;
+    }
     if SEG.with(|s| s.borrow().as_ref().is_some_and(|x| x.gpu == want_gpu)) {
         return Ok(());
     }
+    LOADING.with(|b| b.set(true));
+    let r = load_weights_now(want_gpu).await;
+    LOADING.with(|b| b.set(false));
+    r
+}
+
+async fn load_weights_now(want_gpu: bool) -> Result<(), JsValue> {
     let t0 = now();
     segout(&format!("Starting the {} backend…", backend_name()));
     let device: Device = crate::make_device(want_gpu).await?;

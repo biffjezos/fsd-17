@@ -20,7 +20,10 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlInputElement;
 
 /// Channels of the hidden layers for Tiny, Small, Medium.
-const WIDTH: [usize; 3] = [8, 16, 32];
+const WIDTH: [usize; 3] = [8, 16, 96];
+/// Extra hidden layers between the second and the last convolution (Tiny and Small have none: three layers in all, as before, so their saved
+/// files and scores stay valid). Medium has six layers of 96 channels, about 340,000 parameters: a net that keeps a many-core CPU busy.
+const EXTRA: [usize; 3] = [0, 0, 3];
 const NAMES: [&str; 3] = ["Tiny", "Small", "Medium"];
 const BATCH: usize = 8;
 const LR: f64 = 3e-3;
@@ -51,6 +54,7 @@ const ARCH_NAMES: [&str; 2] = ["Regression", "Diffusion"];
 pub struct GroundNet {
     c1: Conv2d,
     c2: Conv2d,
+    mid: Vec<Conv2d>,
     c3: Conv2d,
 }
 
@@ -67,6 +71,7 @@ impl GroundNet {
         Self {
             c1: conv(in_ch, w),
             c2: conv(w, w),
+            mid: (0..EXTRA[size]).map(|_| conv(w, w)).collect(),
             c3: conv(w, 3),
         }
     }
@@ -78,7 +83,10 @@ impl GroundNet {
     }
     fn raw(&self, x: Tensor<4>) -> Tensor<4> {
         let h = relu(self.c1.forward(x));
-        let h = relu(self.c2.forward(h));
+        let mut h = relu(self.c2.forward(h));
+        for m in &self.mid {
+            h = relu(m.forward(h));
+        }
         self.c3.forward(h)
     }
     /// The diffusion net: the noise in `xt` (batch x 3 x h x w, colours in -1..1 plus noise), given the far view `cond` (CH_IN channels)
@@ -130,6 +138,8 @@ thread_local! {
     /// Colour mode per segment (0 classes, 1 camera, 2 learned), indexed like `SEGMENTS`
     static GVIEW: Cell<[u8; 6]> = const { Cell::new([0; 6]) };
     /// The segment the colour buttons act on (Display, Colours in the Render view)
+    /// a picture has reached the memory since this run started (the networks are loaded and have answered)
+    static FED: Cell<bool> = const { Cell::new(false) };
     static SEG: Cell<usize> = const { Cell::new(0) };
     static SIZE: Cell<usize> = const { Cell::new(0) };
     static ARCH: Cell<usize> = const { Cell::new(0) };
@@ -154,11 +164,15 @@ pub(crate) fn update_label() {
         return;
     }
     let on = training_now(crate::source_is_file());
-    set_class("pc-train", "on", on);
-    el::<web_sys::HtmlElement>("pc-train-t").set_text_content(Some(if on {
+    // "on" only means something once a picture has been through the networks into the memory; before that nothing can train
+    let fed = FED.with(|f| f.get());
+    set_class("pc-train", "on", on && fed);
+    el::<web_sys::HtmlElement>("pc-train-t").set_text_content(Some(if !on {
+        "Training off"
+    } else if fed {
         "Training on"
     } else {
-        "Training off"
+        "Training waits for the networks"
     }));
 }
 
@@ -781,6 +795,8 @@ fn report_line(l: &Learn) -> String {
 
 /// A new run starts: the old patches belong to another place.
 pub(crate) fn on_run_start() {
+    FED.with(|f| f.set(false));
+    update_label();
     if !enabled() {
         return;
     }
@@ -830,6 +846,9 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
         return;
     };
     let _ = grid_ok;
+    if !FED.with(|f| f.replace(true)) {
+        update_label();
+    }
     let line = with(|l| report_line(l));
     el::<web_sys::HtmlElement>("train-out")
         .set_text_content(Some(&format!("{line}\n(+{steps} steps this picture)")));

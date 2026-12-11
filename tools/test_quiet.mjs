@@ -73,6 +73,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
     await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 5000 }).catch(() => {});
     const on = await page.evaluate(() => !!document.fullscreenElement);
     check(on, 'tap enters full screen');
+    await page.waitForFunction(() => document.getElementById('fs-btn').innerHTML.includes('bi-fullscreen-exit'), null, { timeout: 3000 }).catch(() => {});
     check(await page.evaluate(() => document.getElementById('fs-btn').innerHTML.includes('bi-fullscreen-exit')), 'the icon shows "leave full screen"');
     await page.click('#fs-btn');
     await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 }).catch(() => {});
@@ -118,7 +119,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   await page.click('#q-play');
   await page.waitForTimeout(300);
   check((await text('fsd-status-t')).includes('playlist'), 'play without a playlist says so: "' + (await text('fsd-status-t')) + '"');
-  check(await page.evaluate(() => document.getElementById('pane-quiet').classList.contains('active')), 'and opens the Quiet settings');
+  check(await page.evaluate(() => document.getElementById('pane-view').classList.contains('active') && document.querySelector('.vset[data-view=quiet]').classList.contains('on')), 'and opens the Quiet settings (Views, Quiet)');
   await page.fill('#q-list', 'nonsense');
   await page.click('#q-save');
   check((await text('fsd-status-t')).includes('not a playlist'), 'a wrong entry is refused');
@@ -164,7 +165,7 @@ for (const [W, H] of [[390, 844], [820, 360]]) {
   await page.click('#settings-close').catch(() => {});
   await page.evaluate(() => { document.getElementById('menu-btn').click(); });
   await page.waitForTimeout(200);
-  await page.evaluate(() => document.querySelector('[data-pane=quiet]').click());
+  await page.evaluate(() => { document.querySelector('[data-pane=view]').click(); document.querySelector('[data-group=setview][data-value=quiet]').click(); });
   await page.evaluate(() => { const s = document.getElementById('q-show'); s.checked = true; s.dispatchEvent(new Event('change')); });
   const box = await page.evaluate(() => { const b = document.getElementById('yt-box').getBoundingClientRect(); return { x: b.x, y: b.y, r: b.right, b: b.bottom, w: b.width, h: b.height }; });
   console.log('shown player box ' + JSON.stringify(box));

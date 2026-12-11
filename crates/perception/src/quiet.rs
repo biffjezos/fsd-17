@@ -140,9 +140,12 @@ fn ensure_player() -> bool {
         return true;
     }
     let Some(list) = saved_playlist() else {
-        status("Enter a YouTube playlist in Settings, Quiet first", true);
+        status(
+            "Enter a YouTube playlist in Settings, Views, Quiet first",
+            true,
+        );
         crate::open_settings();
-        crate::show_pane("quiet");
+        crate::show_view_settings(5);
         return false;
     };
     let origin = win().location().origin().unwrap_or_default();
