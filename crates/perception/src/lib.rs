@@ -1205,6 +1205,7 @@ pub fn main() {
     apply_dev();
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-seg", Box::new(|| spawn(seg::run())));
+    on("gpu-probe", Box::new(|| spawn(gpu_probe())));
     on(
         "pc-live",
         Box::new(|| {
@@ -1374,6 +1375,87 @@ pub(crate) async fn make_device(gpu: bool) -> Result<Device, JsValue> {
         ));
     }
     Ok(Device::flex())
+}
+
+/// What the browser says about the graphics adapter it hands to WebGPU (the same question the networks ask), as lines of text.
+async fn adapter_report() -> Result<String, JsValue> {
+    let gpu = get(&win().navigator().into(), "gpu");
+    if gpu.is_undefined() || gpu.is_null() {
+        return Err("This browser has no WebGPU.".into());
+    }
+    let opts = js_sys::Object::new();
+    js_sys::Reflect::set(&opts, &"powerPreference".into(), &"high-performance".into())?;
+    let p: js_sys::Promise = call(&gpu, "requestAdapter", &[opts.into()])?.dyn_into()?;
+    let adapter = JsFuture::from(p).await?;
+    if adapter.is_null() || adapter.is_undefined() {
+        return Err("The browser gave no WebGPU adapter.".into());
+    }
+    let info = get(&adapter, "info");
+    let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
+    let fallback = get(&adapter, "isFallbackAdapter")
+        .as_bool()
+        .unwrap_or(false);
+    Ok(format!(
+        "Adapter the browser gives WebGPU: vendor {:?}, architecture {:?}, device {:?}, description {:?}{}",
+        field("vendor"),
+        field("architecture"),
+        field("device"),
+        field("description"),
+        if fallback { " (SOFTWARE fallback adapter)" } else { "" }
+    ))
+}
+
+/// Button "Test WebGPU": which adapter, and how fast the card multiplies matrices, in steps that stay far below the 2 s after which
+/// Windows resets a graphics card. Stops before a step that would take longer than about 1 s.
+async fn gpu_probe() -> Result<(), JsValue> {
+    let mut report = adapter_report().await?;
+    out(&report);
+    status("Testing WebGPU…", false);
+    let device = make_device(true).await?;
+    for n in [128usize, 256, 512, 1024, 2048] {
+        // the first run of a size also compiles (and tunes) the kernels, the second one is the card's speed
+        let mut times = [0.0f64; 2];
+        let mut first_value = 0.0f32;
+        for t in &mut times {
+            let a = Tensor::<2>::from_data(TensorData::new(vec![0.5f32; n * n], [n, n]), &device);
+            let t0 = now();
+            let data = a
+                .clone()
+                .matmul(a)
+                .into_data_async()
+                .await
+                .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+            *t = now() - t0;
+            first_value = data.as_slice::<f32>().map(|v| v[0]).unwrap_or(0.0);
+            if *t > 1500.0 {
+                break;
+            }
+        }
+        if times[1] == 0.0 {
+            report.push_str(&format!(
+                "\nmatrix {n}x{n}: first run {:.0} ms (too slow to repeat)",
+                times[0]
+            ));
+        } else {
+            report.push_str(&format!(
+                "\nmatrix {n}x{n}: first run {:.0} ms, second run {:.0} ms = {:.1} GFLOP/s (value {first_value})",
+                times[0],
+                times[1],
+                2.0 * (n as f64).powi(3) / (times[1] / 1000.0) / 1e9
+            ));
+        }
+        out(&report);
+        if times[1] > 120.0 || times[0] > 1500.0 {
+            report.push_str("\nstopped here: the next size would take about 8x longer");
+            break;
+        }
+    }
+    out(&report);
+    status(
+        "WebGPU test finished (see Diagnostics: latest message)",
+        false,
+    );
+    Ok(())
 }
 
 /// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power). Training takes the whole
