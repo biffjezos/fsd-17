@@ -496,6 +496,9 @@ pub fn redraw() {
 }
 
 /// Flat cells grouped by colour: one canvas path per colour.
+/// A standing cell to draw after the ground: distance, position, the cell, its half size, its own colour.
+type Standing = (f64, f64, f64, CellView, f64, Option<[u8; 3]>);
+
 type Flat = std::collections::HashMap<[u8; 3], Vec<[(f64, f64, f64); 4]>>;
 
 /// The orbiting camera of the user's view.
@@ -654,7 +657,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
 
     // flat cells, batched by colour
     let mut flat: Flat = std::collections::HashMap::new();
-    let mut tall: Vec<(f64, f64, f64, CellView, f64, Option<[u8; 3]>)> = Vec::new();
+    let mut tall: Vec<Standing> = Vec::new();
     for &(x, z, v, own) in &cells {
         let (x, z) = (x as f64, z as f64);
         let ground = matches!(v.class, 0 | 1 | 9);

@@ -4,12 +4,15 @@ use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+/// A device-orientation listener kept alive.
+type Handler = Closure<dyn FnMut(web_sys::DeviceOrientationEvent)>;
+
 thread_local! {
     static UP: Cell<Option<[f64; 3]>> = const { Cell::new(None) };
     static STARTED: Cell<bool> = const { Cell::new(false) };
     /// the plain `deviceorientation` event is only used while the absolute one has never fired
     static SAW_ABSOLUTE: Cell<bool> = const { Cell::new(false) };
-    static KEEP: RefCell<Vec<Closure<dyn FnMut(web_sys::DeviceOrientationEvent)>>> = const { RefCell::new(Vec::new()) };
+    static KEEP: RefCell<Vec<Handler>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Starts listening (once). Chrome on Android needs no permission for these events.

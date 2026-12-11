@@ -390,7 +390,7 @@ pub fn draw_overlay(
     small.set_height(h as u32);
     let sctx: CanvasRenderingContext2d =
         small.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
-    let img = crate::image_data(&*rgba, w as u32, h as u32)?;
+    let img = crate::image_data(rgba, w as u32, h as u32)?;
     sctx.put_image_data(&img, 0.0, 0.0)?;
     ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&small, 0.0, 0.0, dw as f64, dh as f64)?;
     // the labels, drawn small and stretched with smoothing (edges blend; the label values themselves are not changed)

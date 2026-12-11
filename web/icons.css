@@ -1,0 +1,26 @@
+/* The icons the page uses, cut from Bootstrap Icons (MIT) with fonttools: one small font instead of the 1,800-glyph one. */
+@font-face{font-family:"fsd-icons";src:url("icons.woff2") format("woff2");font-display:block}
+.bi::before{display:inline-block;font-family:"fsd-icons";font-style:normal;font-weight:400;line-height:1;vertical-align:-.125em;-webkit-font-smoothing:antialiased}
+.bi-arrow-counterclockwise::before{content:"\f117"}
+.bi-box::before{content:"\f1c8"}
+.bi-camera-video::before{content:"\f21f"}
+.bi-check2::before{content:"\f272"}
+.bi-clipboard::before{content:"\f290"}
+.bi-cpu::before{content:"\f2d6"}
+.bi-crosshair::before{content:"\f769"}
+.bi-film::before{content:"\f3c3"}
+.bi-fullscreen::before{content:"\f3df"}
+.bi-gpu-card::before{content:"\f6e2"}
+.bi-info-circle::before{content:"\f431"}
+.bi-layers::before{content:"\f45b"}
+.bi-list::before{content:"\f479"}
+.bi-map::before{content:"\f47f"}
+.bi-moon-stars::before{content:"\f496"}
+.bi-palette::before{content:"\f4b1"}
+.bi-play-fill::before{content:"\f4f4"}
+.bi-rulers::before{content:"\f523"}
+.bi-skip-end-fill::before{content:"\f557"}
+.bi-skip-start-fill::before{content:"\f563"}
+.bi-sliders2::before{content:"\f789"}
+.bi-stop-fill::before{content:"\f592"}
+.bi-tools::before{content:"\f5db"}

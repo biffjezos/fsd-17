@@ -5,8 +5,8 @@
 //! (button groups, switches, text fields) is a picture of this table, never a second copy. Adding a setting means adding one line to
 //! `DEFS` and, if it needs one, a `data-group` / `data-setting` attribute in the page.
 //!
-//! Not settings: things that cannot or must not survive a reload (the view on screen, a chosen video file, the models' trained weights,
-//! which are data and have their own storage).
+//! Not settings: things that cannot or must not survive a reload (a chosen video file's bytes, the models' trained weights, which are
+//! data and have their own storage).
 use crate::storage;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -49,6 +49,8 @@ const fn text(key: &'static str, default: &'static str) -> Def {
     }
 }
 
+/// The screens, in the order of the selector.
+pub const VIEWS: &[&str] = &["camera", "seg", "depth", "map", "render", "quiet"];
 const COLOURS: &[&str] = &["classes", "camera", "learned"];
 const SEGMENT_NAMES: &[&str] = &["ground", "houses", "signs", "green", "vehicles", "people"];
 
@@ -69,7 +71,10 @@ pub static DEFS: &[Def] = &[
     choice("mapsize", "0", &["0", "1"]),
     choice("camheight", "1.4", &["0", "1.2", "1.4", "1.6"]),
     text("fov-long", ""),
-    // what is on the screen
+    // what is on the screen: the view, the view whose settings are open, camera or video file
+    choice("view", "camera", VIEWS),
+    choice("setview", "camera", VIEWS),
+    choice("source", "cam", &["cam", "file"]),
     choice("units", "kmh", &["kmh", "mph"]),
     flag("speed", true),
     flag("ui-live", true),
@@ -222,8 +227,17 @@ pub fn set(key: &str, value: &str) -> bool {
     };
     VALUES.with(|v| v.borrow_mut().insert(d.key, value.to_string()));
     STORED.with(|s| s.borrow_mut().insert(d.key));
-    if let Some(st) = storage() {
-        let _ = st.set_item(&storage_key(key), value);
+    // a refused write (private mode, storage full) is said: the setting then holds for this visit only
+    match storage() {
+        Some(st) => {
+            if st.set_item(&storage_key(key), value).is_err() {
+                crate::status(&format!("The browser refused to store the setting {key}: it holds until the page is closed"), true);
+            }
+        }
+        None => crate::status(
+            "The browser has no storage: settings hold until the page is closed",
+            true,
+        ),
     }
     true
 }

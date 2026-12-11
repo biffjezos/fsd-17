@@ -1,8 +1,11 @@
 //! The tiny ground trainer (Biff's plan, 11 Dec 2026): a small convolutional net that learns, from the far view of road and sidewalk cells,
-//! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`) or, when Compute is WebGPU, on the graphics card (the steps, the loss and the optimizer; see `gpu`), on data the
+//! what the later close-up of the same cells looks like. It trains in the page on the CPU backend (`Device::flex().autodiff()`) or, when Compute is WebGPU,
+//! on the graphics card with the hand-written kernels of `gpu_train.rs` (the same maths as `birdseye_core::convnet`), on data the
 //! memory collects while a clip or the camera runs (`birdseye_core::learn`), and is saved, loaded, exported and imported like the depth and
 //! segmentation weights (burnpack bytes). The metric and its limits are written in CLAUDE.md before the first run.
-use crate::{doc, el, now, out, set_class, settings, sleep, status, storage, win};
+use crate::gpu_train::GpuNet;
+use crate::{doc, el, now, out, set_class, settings, sleep, status, storage};
+use birdseye_core::convnet::{mask_denom, param_count, Layer, Loss};
 use birdseye_core::grid::Grid;
 use birdseye_core::learn::{coverage, region, Baselines, Dataset, BY_RUN_MIN, CH_IN, P};
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param};
@@ -14,6 +17,7 @@ use burn::tensor::{Bytes, Device, Tensor, TensorData};
 use burn_store::{BurnpackStore, ModuleSnapshot};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -106,6 +110,14 @@ struct Held {
     contrast_target: f64,
 }
 
+/// One batch in the form both trainers take (see `Learn::next_batch`).
+struct Batch {
+    input: Vec<f32>,
+    target: Vec<f32>,
+    mask: Vec<f32>,
+    loss: Loss,
+}
+
 struct Learn {
     size: usize,
     arch: usize,
@@ -115,7 +127,7 @@ struct Learn {
     opt: Option<ModuleOptimizer>,
     /// the net on the graphics card with its optimizer (Compute = WebGPU); `net` stays the CPU copy that painting, scoring and saving read,
     /// brought up to date after every burst of GPU steps. Dropped whenever the CPU net is replaced (load, reset, import, control run).
-    gpu: Option<GpuTrain>,
+    gpu: Option<Rc<GpuNet>>,
     /// the weights the net started from, to score "random weights" against the same test patches
     init_bytes: Vec<u8>,
     data: Dataset,
@@ -319,42 +331,54 @@ fn unb64(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/// The trainable copy on the graphics card.
-struct GpuTrain {
-    net: Option<GroundNet>,
-    opt: Option<ModuleOptimizer>,
-    device: Device,
+/// Every float parameter of a net as one flat vector (the order of `convnet::offsets`: weights then bias, layer by layer) and the shape of each.
+struct Flatten {
+    data: Vec<f32>,
+    shapes: Vec<Vec<usize>>,
 }
-
-/// Starts reading every float parameter of a net back from the graphics card (all reads are in flight together).
-type Pending = std::pin::Pin<Box<dyn std::future::Future<Output = Result<TensorData, String>>>>;
-struct Reader(Vec<Pending>);
-impl ModuleVisitor for Reader {
+impl ModuleVisitor for Flatten {
     fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
         let t = param.val();
-        self.0.push(Box::pin(async move {
-            t.into_data_async().await.map_err(|e| format!("{e:?}"))
-        }));
+        self.shapes.push(t.dims().to_vec());
+        self.data
+            .extend(t.into_data().try_to_vec::<f32>().unwrap_or_default());
     }
 }
 
-/// Puts the read data into a net of the same shape, parameter by parameter in the same order (the ids stay).
-struct Filler(std::vec::IntoIter<TensorData>, Device);
-impl ModuleMapper for Filler {
+/// Puts flat values back into a net of the same shape, parameter by parameter in the same order (the ids stay).
+struct Unflatten<'a>(&'a [f32], Device);
+impl ModuleMapper for Unflatten<'_> {
     fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let data = self.0.next().expect("the same parameters on both sides");
         let device = self.1.clone();
-        param.map(move |_| Tensor::<D>::from_data(data, &device))
+        let n: usize = param.val().dims().iter().product();
+        let (now, rest) = self.0.split_at(n);
+        self.0 = rest;
+        let now = now.to_vec();
+        param.map(move |t| Tensor::<D>::from_data(TensorData::new(now, t.dims()), &device))
     }
 }
 
-/// Copies a net's parameters (read here, on the CPU) onto another device.
-struct Uploader(Device);
-impl ModuleMapper for Uploader {
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let device = self.0.clone();
-        param.map(move |t| Tensor::<D>::from_data(t.into_data(), &device))
+/// The layers of a ground net (3x3 convolutions, ReLU after all but the last) and its flat weights, for the graphics card.
+fn flat_net(net: &GroundNet) -> Result<(Vec<Layer>, Vec<f32>), String> {
+    let mut f = Flatten {
+        data: vec![],
+        shapes: vec![],
+    };
+    net.visit(&mut f);
+    let weights: Vec<&Vec<usize>> = f.shapes.iter().step_by(2).collect();
+    let layers: Vec<Layer> = weights
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Layer {
+            cin: s[1],
+            cout: s[0],
+            relu: i + 1 < weights.len(),
+        })
+        .collect();
+    if f.shapes.len() != 2 * layers.len() || param_count(&layers) != f.data.len() {
+        return Err("the net is not a stack of 3x3 convolutions".into());
     }
+    Ok((layers, f.data))
 }
 
 fn weights_of(net: &GroundNet) -> Vec<u8> {
@@ -374,25 +398,30 @@ impl Learn {
         let device = device();
         let mut net = GroundNet::new(size, in_channels(arch), &device);
         let init_bytes = weights_of(&net);
-        let (mut steps, mut note) = (0, "random weights");
+        let mut steps = 0;
         // a saved model of this size is loaded like the depth and segmentation weights
         if let Some(bytes) = storage()
             .and_then(|s| s.get_item(&key(size, arch)).ok().flatten())
             .and_then(|t| unb64(&t))
         {
-            if load_weights(&mut net, &bytes).is_ok() {
-                steps = storage()
-                    .and_then(|s| {
-                        s.get_item(&format!("{}-steps", key(size, arch)))
-                            .ok()
-                            .flatten()
-                    })
-                    .and_then(|t| t.parse().ok())
-                    .unwrap_or(0);
-                note = "the saved model of this browser";
+            match load_weights(&mut net, &bytes) {
+                Ok(()) => {
+                    steps = storage()
+                        .and_then(|s| {
+                            s.get_item(&format!("{}-steps", key(size, arch)))
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|t| t.parse().ok())
+                        .unwrap_or(0);
+                }
+                // said, not hidden: the net starts from random weights and the saved copy stays in the browser
+                Err(e) => crate::status(
+                    &format!("The saved model of this size was not loaded (training starts from random weights): {e}"),
+                    true,
+                ),
             }
         }
-        let _ = note;
         Self {
             size,
             arch,
@@ -437,47 +466,72 @@ impl Learn {
         v
     }
 
-    /// One Adam step on a random batch of training patches; `shuffled`: the control run (targets of other patches).
-    /// Regression: L1 between the far colour plus a correction and the near colour. Diffusion: mean squared error of the noise that was
-    /// added to the near colour, given the far view and the noise level.
-    fn step_raw(&mut self, shuffled: bool) -> Option<Tensor<1>> {
-        let (xi, xt, xm) = self.data.batch(BATCH, shuffled)?;
-        let net = self.net.take()?;
-        let denom = (xm.iter().filter(|&&m| m > 0.0).count() as f32 * 3.0).max(1.0);
-        let m = self.tensor(xm, [BATCH, 1, P, P]);
-        let loss = if self.arch == 0 {
-            let x = self.tensor(xi, [BATCH, CH_IN, P, P]);
-            let t = self.tensor(xt, [BATCH, 3, P, P]);
-            ((net.forward(x) - t).abs() * m).sum().div_scalar(denom)
-        } else {
-            // x0: the near colour as -1..1; xt = sqrt(ab) x0 + sqrt(1 - ab) noise, one noise level per patch
-            let n3 = BATCH * 3 * P * P;
-            let noise = self.normal(n3);
-            let ts: Vec<f32> = (0..BATCH)
-                .map(|_| {
-                    let u = (self.normal(1)[0] * 0.5 + 0.5).clamp(0.0, 1.0);
-                    T_MIN + (T_MAX - T_MIN) * u
-                })
+    /// A random batch of training patches in the form both trainers take: the net's raw output (`GroundNet::raw`) is compared with `target`
+    /// under the mask; `shuffled`: the control run (targets of other patches).
+    /// Regression: L1 between the raw output and (near colour minus far colour), which is the colour error of "far colour plus a
+    /// correction". Diffusion: L2 between the raw output and the clean residual, given the noisy residual, the far view and the noise level.
+    fn next_batch(&mut self, shuffled: bool) -> Option<Batch> {
+        let (xi, xt, mask) = self.data.batch(BATCH, shuffled)?;
+        let pp = P * P;
+        if self.arch == 0 {
+            let mut target = xt;
+            for bi in 0..BATCH {
+                for k in 0..3 * pp {
+                    target[bi * 3 * pp + k] -= xi[bi * CH_IN * pp + k];
+                }
+            }
+            return Some(Batch {
+                input: xi,
+                target,
+                mask,
+                loss: Loss::L1,
+            });
+        }
+        // x0: the near colour as -1..1 (relative to the far colour); xt = sqrt(ab) x0 + sqrt(1 - ab) noise, one noise level per patch
+        let noise = self.normal(BATCH * 3 * pp);
+        let ts: Vec<f32> = (0..BATCH)
+            .map(|_| {
+                let u = (self.normal(1)[0] * 0.5 + 0.5).clamp(0.0, 1.0);
+                T_MIN + (T_MAX - T_MIN) * u
+            })
+            .collect();
+        let ch = CH_IN + DIFF_EXTRA;
+        let mut input = Vec::with_capacity(BATCH * ch * pp);
+        let mut target = Vec::with_capacity(BATCH * 3 * pp);
+        for (bi, &t) in ts.iter().enumerate() {
+            let ab = alpha_bar(t);
+            let (sa, sb) = (ab.sqrt(), (1.0 - ab).sqrt());
+            let x0: Vec<f32> = (0..3 * pp)
+                .map(|k| ((xt[bi * 3 * pp + k] - xi[bi * CH_IN * pp + k]) / RES).clamp(-1.0, 1.0))
                 .collect();
-            let abs: Vec<f32> = ts.iter().map(|&t| alpha_bar(t)).collect();
-            let cond = self.tensor(xi, [BATCH, CH_IN, P, P]);
-            let far = cond.clone().narrow(1, 0, 3);
-            let x0 = ((self.tensor(xt, [BATCH, 3, P, P]) - far) / RES).clamp(-1.0, 1.0);
-            let sa = self.tensor(abs.iter().map(|a| a.sqrt()).collect(), [BATCH, 1, 1, 1]);
-            let sb = self.tensor(
-                abs.iter().map(|a| (1.0 - a).sqrt()).collect(),
-                [BATCH, 1, 1, 1],
-            );
-            let eps = self.tensor(noise, [BATCH, 3, P, P]);
-            let xt_noisy = x0.clone() * sa + eps * sb;
-            let tplane = self.tensor(
-                ts.iter().flat_map(|&t| vec![t; P * P]).collect(),
-                [BATCH, 1, P, P],
-            );
-            // the net predicts the clean residual x0 (not the noise): dividing a noise error by sqrt(ab) at high noise made speckle
-            let d = net.eps(xt_noisy, cond, tplane) - x0;
-            (d.clone() * d * m).sum().div_scalar(denom)
+            // the net's input: the noisy residual, the far view, the noise level
+            input.extend((0..3 * pp).map(|k| x0[k] * sa + noise[bi * 3 * pp + k] * sb));
+            input.extend_from_slice(&xi[bi * CH_IN * pp..(bi + 1) * CH_IN * pp]);
+            input.extend(std::iter::repeat_n(t, pp));
+            target.extend(x0);
+        }
+        Some(Batch {
+            input,
+            target,
+            mask,
+            loss: Loss::L2,
+        })
+    }
+
+    /// One Adam step on the CPU on a random batch.
+    fn step_raw(&mut self, shuffled: bool) -> Option<Tensor<1>> {
+        let bt = self.next_batch(shuffled)?;
+        let net = self.net.take()?;
+        let denom = mask_denom(&bt.mask);
+        let m = self.tensor(bt.mask, [BATCH, 1, P, P]);
+        let x = self.tensor(bt.input, [BATCH, in_channels(self.arch), P, P]);
+        let t = self.tensor(bt.target, [BATCH, 3, P, P]);
+        let d = net.raw(x) - t;
+        let per = match bt.loss {
+            Loss::L1 => d.abs(),
+            Loss::L2 => d.clone() * d,
         };
+        let loss = (per * m).sum().div_scalar(denom);
         let shown = loss.clone().detach();
         let grads = GradientsParams::from_grads(loss.backward(), &net);
         let opt = self.opt.get_or_insert_with(|| AdamConfig::new().init());
@@ -501,21 +555,6 @@ impl Learn {
         self.loss = l;
         self.time_step(now() - t0);
         Some(l)
-    }
-
-    /// One step with the net and optimizer of the graphics card swapped in (one burst, no await inside); the loss is read by the caller.
-    fn step_gpu(&mut self, shuffled: bool) -> Option<Tensor<1>> {
-        let mut g = self.gpu.take()?;
-        let cpu = (self.net.take(), self.opt.take(), self.device.clone());
-        self.net = g.net.take();
-        self.opt = g.opt.take();
-        self.device = g.device.clone();
-        let r = self.step_raw(shuffled);
-        g.net = self.net.take();
-        g.opt = self.opt.take();
-        (self.net, self.opt, self.device) = cpu;
-        self.gpu = Some(g);
-        r
     }
 
     /// Colours (0..1, batch x 3 x h x w, flat) a net gives for far views `cond` (batch x CH_IN x h x w): regression is one pass; diffusion
@@ -762,10 +801,11 @@ impl Learn {
         let st = storage().ok_or("the browser has no storage")?;
         st.set_item(&key(self.size, self.arch), &text)
             .map_err(|_| "the browser refused to store the model (full?)".to_string())?;
-        let _ = st.set_item(
+        st.set_item(
             &format!("{}-steps", key(self.size, self.arch)),
             &self.steps.to_string(),
-        );
+        )
+        .map_err(|_| "the browser refused to store the step count".to_string())?;
         self.saved_steps = self.steps;
         Ok(text.len())
     }
@@ -869,7 +909,7 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     }
     let train = !PAUSED.with(|p| p.get());
     let mut gpu_wanted = false;
-    let Some((grid_ok, steps)) = crate::render::with_grid(|grid, pos| {
+    let Some((_, steps)) = crate::render::with_grid(|grid, pos| {
         with(|l| {
             l.pictures += 1;
             l.data.harvest(grid, pos[0] as f32, pos[2] as f32, 14.0);
@@ -903,7 +943,6 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     }) else {
         return;
     };
-    let _ = grid_ok;
     if gpu_wanted && !GPU_BUSY.with(Cell::get) {
         wasm_bindgen_futures::spawn_local(async move {
             if let Err(e) = gpu_steps(usize::MAX, budget_ms, false, "").await {
@@ -941,61 +980,51 @@ fn use_gpu() -> bool {
 }
 
 /// Makes sure the graphics card holds the net: made from the CPU net the first time and after the CPU net was replaced.
-async fn gpu_ready() -> Result<(), String> {
-    if with(|l| l.gpu.is_some()) {
-        return Ok(());
+async fn gpu_ready() -> Result<Rc<GpuNet>, String> {
+    if let Some(g) = with(|l| l.gpu.clone()) {
+        return Ok(g);
     }
-    let device = crate::make_device(true)
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .autodiff();
-    with(|l| {
-        if l.gpu.is_none() {
-            let net = l.net.clone().map(|n| n.map(&mut Uploader(device.clone())));
-            l.gpu = Some(GpuTrain {
-                net,
-                opt: None,
-                device,
-            });
-        }
-    });
-    Ok(())
+    let (layers, flat) =
+        with(|l| l.net.as_ref().map(flat_net)).ok_or("there is no net to train")??;
+    let g = Rc::new(GpuNet::new(&layers, BATCH, P, &flat).await?);
+    with(|l| l.gpu = Some(g.clone()));
+    Ok(g)
 }
 
 /// Reads the trained weights back from the graphics card into the CPU net (painting, scoring, saving and exporting read that one).
-async fn gpu_pull() -> Result<(), String> {
-    let Some(net) = with(|l| l.gpu.as_ref().and_then(|g| g.net.clone())) else {
-        return Ok(());
-    };
-    let mut reader = Reader(vec![]);
-    net.visit(&mut reader);
-    let mut data = Vec::with_capacity(reader.0.len());
-    for f in reader.0 {
-        data.push(f.await?);
-    }
+/// Nothing is written when the CPU net was replaced while the card was working (the card's copy is then stale).
+async fn gpu_pull(g: &Rc<GpuNet>) -> Result<(), String> {
+    let flat = g.weights().await?;
     with(|l| {
+        if !l.gpu.as_ref().is_some_and(|x| Rc::ptr_eq(x, g)) {
+            return Ok(());
+        }
         let Some(cpu) = l.net.take() else {
             return Ok(());
         };
-        let mut count = Reader(vec![]);
-        cpu.visit(&mut count);
-        if count.0.len() != data.len() {
-            let msg = format!(
-                "the net on the graphics card has {} parameter tensors, the CPU net {}",
-                data.len(),
-                count.0.len()
-            );
+        let (_, old) = match flat_net(&cpu) {
+            Ok(x) => x,
+            Err(e) => {
+                l.net = Some(cpu);
+                return Err(e);
+            }
+        };
+        if old.len() != flat.len() {
             l.net = Some(cpu);
-            return Err(msg);
+            return Err(format!(
+                "the net on the graphics card has {} parameters, the CPU net {}",
+                flat.len(),
+                old.len()
+            ));
         }
         let device = l.device.clone();
-        l.net = Some(cpu.map(&mut Filler(data.into_iter(), device)));
+        l.net = Some(cpu.map(&mut Unflatten(&flat, device)));
         Ok(())
     })
 }
 
 /// Steps on the graphics card until `steps` are done or `max_ms` has passed (at least one step), then brings the CPU net up to date.
-/// The loss of every step is read back (asynchronously), which also keeps the card's queue short.
+/// Every step is one small submission that is waited for (its loss is read back), so the card never holds more than one step.
 async fn gpu_steps(
     steps: usize,
     max_ms: f64,
@@ -1016,23 +1045,21 @@ async fn gpu_steps_inner(
     shuffled: bool,
     label: &str,
 ) -> Result<usize, String> {
-    gpu_ready().await?;
+    let g = gpu_ready().await?;
     let t0 = now();
     let mut done = 0;
     let mut t_status = now();
     while done < steps && (done == 0 || now() - t0 < max_ms) {
         let ts = now();
-        let Some(loss) = with(|l| l.step_gpu(shuffled)) else {
+        let Some(bt) = with(|l| l.next_batch(shuffled)) else {
             break;
         };
-        let v = loss
-            .into_data_async()
-            .await
-            .map_err(|e| format!("{e:?}"))?
-            .try_to_vec::<f32>()
-            .map_err(|e| format!("{e:?}"))?;
+        let loss = g
+            .step((&bt.input, &bt.target, &bt.mask), bt.loss, LR as f32)
+            .await?;
         with(|l| {
-            l.loss = v.first().copied().unwrap_or(f32::NAN);
+            l.loss = loss;
+            l.steps += 1;
             l.time_step(now() - ts);
         });
         done += 1;
@@ -1041,7 +1068,7 @@ async fn gpu_steps_inner(
             t_status = now();
         }
     }
-    gpu_pull().await?;
+    gpu_pull(&g).await?;
     Ok(done)
 }
 
@@ -1173,7 +1200,9 @@ async fn report(steps_done: usize, control: Option<f64>) {
     let text = with(|l| {
         l.evaluate(false);
         if !frozen() {
-            let _ = l.save();
+            if let Err(e) = l.save() {
+                crate::status(&format!("The model was not saved: {e}"), true);
+            }
         }
         let held = l.held.unwrap_or_default();
         let base = l.base;
@@ -1210,13 +1239,26 @@ async fn control_run() -> Result<(), JsValue> {
     // the real net and optimizer wait while the control runs
     let (net, opt, n_steps) = with(|l| (l.net.take(), l.opt.take(), l.steps));
     let gpu = with(|l| l.gpu.take());
-    with(|l| {
+    let started = with(|l| {
         let mut c = l.new_net();
-        let _ = load_weights(&mut c, &l.init_bytes);
+        load_weights(&mut c, &l.init_bytes)?;
         l.net = Some(c);
         l.opt = None;
         l.gpu = None;
+        Ok::<(), String>(())
     });
+    if let Err(e) = started {
+        // the control must start from the weights the real net started from: without them it would prove nothing
+        with(|l| {
+            l.net = net;
+            l.opt = opt;
+            l.gpu = gpu;
+        });
+        out(&format!(
+            "The control run could not start from the start weights: {e}"
+        ));
+        return Ok(());
+    }
     // as many steps as the real net has had (the first round gave the control only 600)
     let done = train_phase(steps, 3.0 * FINAL_MS, true, "Control run").await;
     let c = with(|l| {
@@ -1553,5 +1595,4 @@ pub(crate) fn init() {
     c.forget();
     set_class("train-out", "d-none", false);
     show_model();
-    let _ = win();
 }
