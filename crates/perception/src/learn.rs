@@ -36,6 +36,9 @@ const T_MIN: f32 = 0.02;
 const T_MAX: f32 = 0.98;
 /// Noise level a previously painted cell is brought back to before it is denoised again (0.98 = pure noise, 0.02 = no noise).
 const T_PREV: f32 = 0.45;
+/// Diffusion works on the RESIDUAL (near colour minus far colour) in units of `RES`, so that a net that has learned nothing gives the far
+/// colour back and the global colour shift between the far and the near view is a small, centred target instead of the whole colour.
+const RES: f32 = 0.5;
 const STEPS_SCORE: usize = 8;
 const STEPS_PAINT: usize = 6;
 const SAMPLES_SCORE: usize = 4;
@@ -333,23 +336,22 @@ impl Learn {
                 })
                 .collect();
             let abs: Vec<f32> = ts.iter().map(|&t| alpha_bar(t)).collect();
-            let x0 = self
-                .tensor(xt, [BATCH, 3, P, P])
-                .mul_scalar(2.0)
-                .sub_scalar(1.0);
+            let cond = self.tensor(xi, [BATCH, CH_IN, P, P]);
+            let far = cond.clone().narrow(1, 0, 3);
+            let x0 = ((self.tensor(xt, [BATCH, 3, P, P]) - far) / RES).clamp(-1.0, 1.0);
             let sa = self.tensor(abs.iter().map(|a| a.sqrt()).collect(), [BATCH, 1, 1, 1]);
             let sb = self.tensor(
                 abs.iter().map(|a| (1.0 - a).sqrt()).collect(),
                 [BATCH, 1, 1, 1],
             );
             let eps = self.tensor(noise, [BATCH, 3, P, P]);
-            let xt_noisy = x0 * sa + eps.clone() * sb;
-            let cond = self.tensor(xi, [BATCH, CH_IN, P, P]);
+            let xt_noisy = x0.clone() * sa + eps * sb;
             let tplane = self.tensor(
                 ts.iter().flat_map(|&t| vec![t; P * P]).collect(),
                 [BATCH, 1, P, P],
             );
-            let d = net.eps(xt_noisy, cond, tplane) - eps;
+            // the net predicts the clean residual x0 (not the noise): dividing a noise error by sqrt(ab) at high noise made speckle
+            let d = net.eps(xt_noisy, cond, tplane) - x0;
             (d.clone() * d * m).sum().div_scalar(denom)
         };
         let l = loss.clone().into_scalar();
@@ -383,6 +385,7 @@ impl Learn {
         steps: usize,
         prev: Option<(&[f32], &[bool])>,
     ) -> Vec<f32> {
+        let cond_vec = cond.clone();
         let condt = self.tensor(cond, [b, CH_IN, h, w]);
         if self.arch == 0 {
             return net
@@ -395,6 +398,7 @@ impl Learn {
                 .collect();
         }
         let n = b * h * w;
+        let far_of = |k: usize| cond_vec[k];
         // the noise level every cell starts from
         let start: Vec<f32> = (0..n)
             .map(|i| match prev {
@@ -410,7 +414,9 @@ impl Learn {
                         let ab = alpha_bar(T_PREV);
                         for c in 0..3 {
                             let k = (bi * 3 + c) * h * w + i;
-                            init[k] = ab.sqrt() * (p[k] * 2.0 - 1.0) + (1.0 - ab).sqrt() * init[k];
+                            let far = far_of(bi * CH_IN * h * w + c * h * w + i);
+                            let r = ((p[k] - far) / RES).clamp(-1.0, 1.0);
+                            init[k] = ab.sqrt() * r + (1.0 - ab).sqrt() * init[k];
                         }
                     }
                 }
@@ -430,8 +436,8 @@ impl Learn {
                 [b, 1, h, w],
             );
             let tp = self.tensor(t, [b, 1, h, w]);
-            let eps = net.eps(x.clone(), condt.clone(), tp);
-            let x0 = ((x - eps.clone() * sb) / sa).clamp(-1.0, 1.0);
+            let x0 = net.eps(x.clone(), condt.clone(), tp).clamp(-1.0, 1.0);
+            let eps = (x - x0.clone() * sa) / sb;
             x = if k + 1 == steps {
                 x0
             } else {
@@ -447,8 +453,7 @@ impl Learn {
                 x0 * san + eps * sbn
             };
         }
-        x.add_scalar(1.0)
-            .div_scalar(2.0)
+        (x * RES + condt.narrow(1, 0, 3))
             .into_data()
             .try_to_vec::<f32>()
             .unwrap_or_default()
