@@ -25,6 +25,7 @@ const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stre
 const ctx = await browser.newContext({ serviceWorkers: process.env.BUILD === 'single' ? 'block' : 'allow', viewport: { width: Number(process.env.W || 390), height: Number(process.env.H || 844) }, deviceScaleFactor: 2, permissions: ['camera'] });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
 await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
+await ctx.addInitScript(() => { localStorage.setItem('fsd-compute', 'cpu'); localStorage.setItem('fsd-dev', '1'); }); // headless Chromium has navigator.gpu but no adapter: Auto would report that error
 await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Depth and Segmentation views exist only in development mode
 const page = await ctx.newPage();
 if (process.env.FOV) await page.addInitScript((v) => localStorage.setItem('fsd-fov-long', v), process.env.FOV); // calibration of the motion field of view (long side, degrees)
@@ -38,9 +39,9 @@ const text = (id) => page.textContent('#' + id);
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 // the networks load themselves when the live loop needs them
 if (process.env.MOTION) await tap('[data-group=motion][data-value=on]'); // MOTION=1: the experimental motion tracker
-if (mode === 'both') await tap('[data-group=livenets][data-value=both]');
+if (mode === 'both') await tap('[data-group=view][data-value=render]'); // the Render view runs both networks
 else await tap('[data-group=view][data-value=' + (mode === 'seg' ? 'seg' : mode === 'camera' ? 'camera' : 'depth') + ']');
-console.log('view:', await page.textContent('[data-group=view].active'), '| networks:', await page.textContent('[data-group=livenets].active'));
+console.log('view:', await page.textContent('[data-group=view].active'));
 if (process.env.GAPS) {
   // main-thread responsiveness: a 10 ms timer; its largest and 95th percentile gaps show how long the page was blocked
   await page.evaluate(() => { window.__gaps = []; let last = performance.now(); setInterval(() => { const n = performance.now(); window.__gaps.push(n - last); last = n; }, 10); });

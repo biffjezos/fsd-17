@@ -83,8 +83,7 @@ check(measured(line), `2. both places of both networks measured by the backgroun
 check(navs === 0, '1b. the page was not reloaded after it settled');
 
 // 3: live with both networks, Auto
-await tap('[data-group=view][data-value=camera]');
-await tap('[data-group=livenets][data-value=both]');
+await tap('[data-group=view][data-value=render]'); // runs both networks
 await page.evaluate(() => { window.__gaps = []; let last = performance.now(); setInterval(() => { const n = performance.now(); window.__gaps.push(n - last); last = n; }, 10); });
 await tap('#pc-live');
 await page.waitForFunction(() => /frames in|Failed/.test(document.getElementById('pc-out').textContent), null, { timeout: 600000 });

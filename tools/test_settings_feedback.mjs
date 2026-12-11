@@ -53,19 +53,19 @@ check(weightDownloads === first, 'second start downloaded no weights file (' + (
 // 2. full storage
 await openDev();
 await page.evaluate(() => { let n = 0; for (let size = 1 << 20; size >= 1; size >>= 1) { for (;;) { try { localStorage.setItem('junk' + n++, 'x'.repeat(size)); } catch (e) { break; } } } });
-await page.click('[data-group=livenets][data-value=both]');
+await page.click('[data-group=motion][data-value=on]');
 check(/NOT SAVED/.test(await msg()) && await page.isVisible('#set-msg'), 'full storage: the settings window says NOT SAVED: ' + (await msg()).slice(0, 90));
 await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('junk')) localStorage.removeItem(k); });
 
 // 1. WebGPU click
-await page.click('[data-group=livenets][data-value=view]');
+await page.click('[data-group=motion][data-value=off]');
 await page.locator('#btn-gpu').scrollIntoViewIfNeeded();
 await page.click('#btn-gpu');
 check(/reloads in a moment/.test(await msg()), 'WebGPU click: message in the window before the reload: ' + (await msg()));
 await page.waitForFunction(() => document.querySelector('#settings')?.classList.contains('show') && /Compute: WebGPU/.test(document.getElementById('set-msg').textContent), null, { timeout: 60000 });
 check(true, 'after the reload the window is open and says: ' + (await msg()));
 check(await page.evaluate(() => localStorage.getItem('fsd-compute')) === 'gpu', 'compute=gpu stored');
-check(await page.evaluate(() => localStorage.getItem('fsd-livenets')) === 'view', 'other setting stored');
+check(await page.evaluate(() => localStorage.getItem('fsd-motion')) === 'off', 'other setting stored');
 // 5. source and element switches
 await page.evaluate(() => localStorage.setItem('fsd-compute', 'cpu'));
 await page.reload(); await ready();

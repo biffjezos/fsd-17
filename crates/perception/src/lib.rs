@@ -2066,12 +2066,11 @@ async fn live() -> Result<(), JsValue> {
         let t_frame = now();
         let mut idle = false;
         let step: Result<(), JsValue> = async {
-            let both = settings::is("livenets", "both");
             let view = view();
             let render = view == 4; // the memory needs depth, classes and the pose
             let (use_depth, use_seg) = (
-                both || view == 2 || render || (settings::is("motion", "on") && view < 3),
-                both || view == 1 || render,
+                view == 2 || render || (settings::is("motion", "on") && view < 3),
+                view == 1 || render,
             );
             need_networks(use_depth, use_seg).await?;
             if view == 3 || view == 5 {
