@@ -22,7 +22,8 @@ const server = http.createServer((q, r) => {
   fs.readFile(f, (e, d) => { if (e) { r.statusCode = 404; r.end(); return; } r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream'); r.end(d); });
 });
 await new Promise((ok) => server.listen(0, ok));
-const browser = await chromium.launch();
+// the Map view asks for tiles from the OpenStreetMap host: a test must not, the name is made unresolvable inside the browser
+const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.openstreetmap.org ~NOTFOUND'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
 await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });

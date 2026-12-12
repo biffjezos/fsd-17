@@ -44,7 +44,8 @@ addEventListener('message', (e) => {
 });
 <\/script>`;
 
-const browser = await chromium.launch();
+// the Map view asks for tiles from the OpenStreetMap host: a test must not, the name is made unresolvable inside the browser
+const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.openstreetmap.org ~NOTFOUND'] });
 let fails = 0;
 const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL ') + msg); };
 

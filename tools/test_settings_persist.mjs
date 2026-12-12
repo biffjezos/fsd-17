@@ -23,7 +23,8 @@ const server = http.createServer((q, r) => {
   fs.readFile(f, (e, d) => { if (e) { r.statusCode = 404; r.end(); return; } r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream'); r.end(d); });
 });
 await new Promise((ok) => server.listen(0, ok));
-const browser = await chromium.launch();
+// the Map view asks for tiles from the OpenStreetMap host: a test must not, the name is made unresolvable inside the browser
+const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.openstreetmap.org ~NOTFOUND'] });
 const url = 'http://localhost:' + server.address().port + '/';
 let fails = 0;
 const check = (name, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (info ? ' (' + info + ')' : '')); if (!ok) fails++; };

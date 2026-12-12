@@ -91,7 +91,6 @@ pub fn init() {
 pub fn show(on: bool) {
     ON.with(|o| o.set(on));
     set_class("stage", "map-on", on);
-    set_class("map-attr", "d-none", !on);
     if on {
         redraw();
     }

@@ -181,7 +181,7 @@
     #settings .seg .btn { padding: .4rem .3rem; font-size: .85rem; }
     .pane.active:not(#pane-about):not(#pane-dev):not(#pane-train) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; align-content: start; }
   }
-  .ui-off { display: none !important; }
+  .ui-off, .view-off { display: none !important; }
   .ui-ghost { opacity: 0 !important; }
   .vset { display: none; }
   .vset.on { display: block; }
@@ -246,7 +246,7 @@
 </div>
 <div id="viewcatch"></div>
 <div id="viewcol">
-  <button id="centerbtn" class="glass" disabled aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
+  <button id="centerbtn" class="glass" aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
   <div id="viewbar" class="glass" role="group" aria-label="What the screen shows. Tap to switch, hold to see all.">
     <button data-group="view" data-value="camera" title="Input: the camera or the video"><i class="bi bi-camera-video"></i><span>Input</span></button>
     <button data-group="view" data-value="depth" title="Depth"><i class="bi bi-rulers"></i><span>Depth</span></button>
@@ -256,9 +256,9 @@
     <button data-group="view" data-value="quiet" title="Quiet: clock and music"><i class="bi bi-moon-stars"></i><span>Quiet</span></button>
   </div>
 </div>
-<a id="map-attr" class="d-none glass" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+<a id="map-attr" class="glass" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
 <div id="fsd-status" class="glass"><span id="fsd-status-t"></span></div>
-<div id="legend" class="d-none"><div class="bar"></div><div class="d-flex justify-content-between"><span>near</span><span>→</span><span>far</span></div></div>
+<div id="legend"><div class="bar"></div><div class="d-flex justify-content-between"><span>near</span><span>→</span><span>far</span></div></div>
 <div id="build"></div>
 <div id="yt-box"></div>
 

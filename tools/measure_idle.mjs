@@ -18,7 +18,7 @@ const server = http.createServer((q, r) => {
 });
 await new Promise((ok) => server.listen(0, ok));
 const cam = process.argv[2];
-const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
+const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.openstreetmap.org ~NOTFOUND', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + path.resolve(cam)] });
 const cdp = await browser.newBrowserCDPSession();
 const cpu = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInfo.reduce((a, p) => a + p.cpuTime, 0);
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });

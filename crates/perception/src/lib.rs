@@ -277,8 +277,7 @@ fn sync_groups() {
             .class_list()
             .toggle_with_force("on", e.get_attribute("data-view").as_deref() == Some(sv));
     });
-    set_class("legend", "d-none", view() != 2);
-    el::<web_sys::HtmlButtonElement>("centerbtn").set_disabled(view() != 3);
+    apply_parts();
 }
 
 /// Switches the view (from the selector or the code), starts or stops the GPS as the map needs it.
@@ -474,7 +473,7 @@ fn apply(key: &str) -> bool {
             learn::setting_changed(key);
             sync_groups();
         }
-        k if UI_TOGGLES.iter().any(|(s, _)| *s == k) => apply_ui(k),
+        k if PARTS.iter().any(|p| p.key == k) => apply_ui(k),
         _ => {}
     }
     false
@@ -873,37 +872,80 @@ fn depth_tier() -> usize {
         }
 }
 
-/// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches):
-/// the setting that shows it and the element. A hidden element only gets the class `ui-off`, so its own logic (training label, legend,
-/// centre button) goes on.
-const UI_TOGGLES: [(&str, &str); 16] = [
-    ("ui-icons", "sb-icons"),
-    ("ui-live", "pc-live"),
-    ("ui-train", "pc-train"),
-    ("ui-status", "fsd-status"),
-    ("ui-viewbar", "viewbar"),
-    ("ui-fs", "fs-btn"),
-    ("ui-build", "build"),
-    ("ui-legend", "legend"),
-    ("ui-centre", "centerbtn"),
-    ("ui-menu", "menu-btn"),
-    ("ui-unit", "spd-unit"),
-    ("ui-hint", "hint"),
-    ("ui-qclock", "q-time"),
-    ("ui-qdate", "q-date"),
-    ("ui-qplayer", "q-player"),
-    ("ui-qtitle", "q-title"),
+// ---- the parts of the main screen: ONE table says which views need which part
+
+/// The views as bits, in the order of `settings::VIEWS` (camera, seg, depth, map, render, quiet).
+#[allow(dead_code)] // the whole vocabulary stays, a part for one of these views is one line in `PARTS`
+const V_CAMERA: u8 = 1 << 0;
+#[allow(dead_code)]
+const V_SEG: u8 = 1 << 1;
+const V_DEPTH: u8 = 1 << 2;
+const V_MAP: u8 = 1 << 3;
+#[allow(dead_code)]
+const V_RENDER: u8 = 1 << 4;
+const V_QUIET: u8 = 1 << 5;
+const V_ALL: u8 = 0b11_1111;
+
+/// One part of the main screen. `key` is the setting that switches it on and off (Settings, Views; empty when it has no switch: the map's
+/// attribution is a licence requirement), `id` the element, `views` the views that need it. A part that the view does not need is not
+/// shown at all (class `view-off`, written to the element as `data-views` too, so a test can read the table from the page); a part that
+/// the user switched off gets `ui-off` (the menu button `ui-ghost`: it stays tappable, the settings must stay reachable). Both hide it,
+/// each on its own account, and the part's own logic (training label, legend, centre button) goes on. A new part is ONE line here.
+struct Part {
+    key: &'static str,
+    id: &'static str,
+    views: u8,
+}
+const fn part(key: &'static str, id: &'static str, views: u8) -> Part {
+    Part { key, id, views }
+}
+const PARTS: [Part; 17] = [
+    part("ui-icons", "sb-icons", V_ALL),
+    part("ui-live", "pc-live", V_ALL),
+    part("ui-train", "pc-train", V_ALL),
+    part("ui-status", "fsd-status", V_ALL),
+    part("ui-viewbar", "viewbar", V_ALL),
+    part("ui-fs", "fs-btn", V_ALL),
+    part("ui-build", "build", V_ALL),
+    part("ui-legend", "legend", V_DEPTH),
+    part("ui-centre", "centerbtn", V_MAP),
+    part("", "map-attr", V_MAP),
+    part("ui-menu", "menu-btn", V_ALL),
+    part("ui-unit", "spd-unit", V_ALL),
+    part("ui-hint", "hint", V_ALL),
+    part("ui-qclock", "q-time", V_QUIET),
+    part("ui-qdate", "q-date", V_QUIET),
+    part("ui-qplayer", "q-player", V_QUIET),
+    part("ui-qtitle", "q-title", V_QUIET),
 ];
 
+/// Shows every part in the views that need it and in no other (called whenever the view changes).
+fn apply_parts() {
+    let v = view();
+    for p in &PARTS {
+        let needed = p.views & (1 << v) != 0;
+        let e = el::<web_sys::HtmlElement>(p.id);
+        let _ = e.class_list().toggle_with_force("view-off", !needed);
+        if let Ok(b) = e.clone().dyn_into::<web_sys::HtmlButtonElement>() {
+            b.set_disabled(!needed);
+        }
+        let names: Vec<&str> = (0..VIEW_NAMES.len())
+            .filter(|i| p.views & (1 << i) != 0)
+            .map(|i| VIEW_NAMES[i])
+            .collect();
+        let _ = e.set_attribute("data-views", &names.join(","));
+    }
+}
+
 fn apply_ui(key: &str) {
-    if let Some((_, target)) = UI_TOGGLES.iter().find(|(s, _)| *s == key) {
+    if let Some(p) = PARTS.iter().find(|p| p.key == key) {
         // the menu button stays where it is and can be tapped when it is invisible: the settings must stay reachable
         let class = if key == "ui-menu" {
             "ui-ghost"
         } else {
             "ui-off"
         };
-        set_class(target, class, !settings::on(key));
+        set_class(p.id, class, !settings::on(key));
     }
 }
 
@@ -1313,8 +1355,8 @@ pub fn main() {
         c.forget();
     });
     bind_switches();
-    for (key, _) in UI_TOGGLES {
-        apply_ui(key);
+    for p in PARTS.iter().filter(|p| !p.key.is_empty()) {
+        apply_ui(p.key);
     }
     apply_dev();
     on("pc-run", Box::new(|| spawn(run())));
