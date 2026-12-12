@@ -67,7 +67,7 @@ for p in "${pids[@]}"; do wait "$p" || fail=1; done
 # --- the networks the page downloads: the ONNX files themselves (the page reads and plans them; fp16 weights are widened to fp32 when they
 # are loaded, so no conversion step exists), and a manifest with their sha256 so the page keeps them in the browser and downloads again
 # only when the file changed ---
-cp ../../web/models/metric_outdoor_196.onnx ../../web/models/metric_outdoor_266.onnx ../../web/models/metric_indoor_196.onnx ../../web/models/metric_indoor_266.onnx "$OUT/"
+cp ../../web/models/metric_outdoor_196.onnx ../../web/models/metric_outdoor_266.onnx ../../web/models/metric_indoor_196.onnx ../../web/models/metric_indoor_266.onnx ../../web/models/metric_outdoor_518.onnx ../../web/models/metric_indoor_518.onnx "$OUT/"
 cp model/segformer_cityscapes_b0.onnx "$OUT/"
 ( cd "$OUT" && { echo "{"; sha256sum *.onnx | awk '{printf "%s  \"%s\": \"%s\"", (NR>1?",\n":""), $2, $1}'; echo; echo "}"; } > weights.json )
 ls -la "$OUT"

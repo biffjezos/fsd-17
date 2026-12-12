@@ -33,13 +33,17 @@ mod seg;
 mod settings;
 mod stats;
 
-/// Depth networks: name, square input size, weights file. Index = 2 x (indoor) + (Standard size). The outdoor and indoor networks
-/// have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor, 20 m indoor).
-const DEPTH_TIERS: [(&str, usize, &str); 4] = [
+/// Depth networks: name, square input size, weights file. Index = 3 x (indoor) + size (0 Phone 196, 1 Standard 266, 2 Quality 518).
+/// The outdoor and indoor networks have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor,
+/// 20 m indoor). The 518 px files are the same small network exported for a 518 px input (the size it was trained at): about 5x the
+/// work of 266 px, much sharper depth (12 Dec 2026 comparison in CLAUDE.md).
+const DEPTH_TIERS: [(&str, usize, &str); 6] = [
     ("Outdoor Phone 196", 196, "metric_outdoor_196.onnx"),
     ("Outdoor Standard 266", 266, "metric_outdoor_266.onnx"),
+    ("Outdoor Quality 518", 518, "metric_outdoor_518.onnx"),
     ("Indoor Phone 196", 196, "metric_indoor_196.onnx"),
     ("Indoor Standard 266", 266, "metric_indoor_266.onnx"),
+    ("Indoor Quality 518", 518, "metric_indoor_518.onnx"),
 ];
 
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -776,7 +780,7 @@ fn stop_gps() {
 fn depth_tier() -> usize {
     settings::index("depthsize")
         + if settings::is("scene", "indoor") {
-            2
+            3
         } else {
             0
         }

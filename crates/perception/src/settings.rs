@@ -61,7 +61,7 @@ pub static DEFS: &[Def] = &[
     choice("source", "cam", &["cam", "file"]),
     // the networks
     choice("scene", "outdoor", &["outdoor", "indoor"]),
-    choice("depthsize", "1", &["0", "1"]),
+    choice("depthsize", "1", &["0", "1", "2"]),
     choice("segsize", "1", &["0", "1"]),
     // how much of the computer the live loop may use: it rests this many times the length of a picture before the next one
     choice("power", "balanced", &["full", "balanced", "saving"]),
