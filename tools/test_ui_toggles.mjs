@@ -41,7 +41,7 @@ const load = async () => {
   await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 30000 });
 };
 await load();
-const PAIRS = [['sw-ui-live', 'pc-live'], ['sw-ui-train', 'pc-train'], ['sw-ui-status', 'fsd-status'], ['sw-ui-viewbar', 'viewbar'], ['sw-ui-fs', 'fs-btn'], ['sw-ui-icons', 'sb-icons'], ['sw-ui-build', 'build'], ['sw-ui-legend', 'legend'], ['sw-ui-centre', 'centerbtn']];
+const PAIRS = [['sw-ui-live', 'pc-live'], ['sw-ui-status', 'fsd-status'], ['sw-ui-viewbar', 'viewbar'], ['sw-ui-fs', 'fs-btn'], ['sw-ui-icons', 'sb-icons'], ['sw-ui-build', 'build'], ['sw-ui-legend', 'legend'], ['sw-ui-centre', 'centerbtn']];
 const offs = () => page.evaluate((p) => p.filter(([, t]) => document.getElementById(t).classList.contains('ui-off')).map(([, t]) => t), PAIRS);
 const flip = (sw, on) => page.evaluate(([sw, on]) => { const e = document.getElementById(sw); e.checked = on; e.dispatchEvent(new Event('change')); }, [sw, on]);
 const shown = (id) => page.evaluate((id) => { const e = document.getElementById(id); const b = e.getBoundingClientRect(); return getComputedStyle(e).display !== 'none' && b.width > 0 && b.height > 0; }, id);

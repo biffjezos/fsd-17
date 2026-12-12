@@ -4,7 +4,6 @@ pub mod bars;
 pub mod convnet;
 pub mod ego;
 pub mod grid;
-pub mod learn;
 pub mod log;
 pub mod orient;
 pub mod report;

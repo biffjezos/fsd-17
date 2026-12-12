@@ -8,7 +8,7 @@
 //!   25 % longer than (waiting for the other place + the pass time there), and the other place's pass time has been measured. So when the
 //!   default place is busy with another network the pass overflows to the other one, even if that is slower, instead of waiting; and the
 //!   next pass looks again, so it is back on the default as soon as that is free.
-//! * The card is the trainer's while GPU training runs (`learn::gpu_reserved`): every pass goes to the CPU.
+//! * The card is the trainer's while GPU training runs (`clean::gpu_reserved`): every pass goes to the CPU.
 //! * Measuring: every real pass updates the time of the place it ran on (moving average). A background test with a made-up picture fills a
 //!   place that has no time yet, and renews one that has not been used for five minutes, only when that place is free. Failures are shown.
 //!
@@ -312,7 +312,7 @@ impl Net {
     /// The places a pass may use right now (the card is not one while the trainer has it).
     fn usable(&self, p: Place) -> bool {
         // a card the browser took away is not a place until it is started again (the icon and the status line say so)
-        self.has(p) && !(p == Place::Gpu && (crate::learn::gpu_reserved() || card_lost().is_some()))
+        self.has(p) && !(p == Place::Gpu && (crate::clean::gpu_reserved() || card_lost().is_some()))
     }
 
     fn known(&self, p: Place) -> Option<f64> {
@@ -351,7 +351,7 @@ impl Net {
                 "default GPU · GPU {} · CPU {} · {} · passes: {n_gpu} on the GPU, {n_cpu} on the CPU ({} left the default because it was busy or slower)",
                 t(Place::Gpu),
                 t(Place::Cpu),
-                if crate::learn::gpu_reserved() {
+                if crate::clean::gpu_reserved() {
                     "card reserved for training: CPU".to_string()
                 } else {
                     format!("next pass goes to the {}", self.place().name())

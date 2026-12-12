@@ -730,11 +730,6 @@ fn show_pairs() {
     });
 }
 
-/// Runs `f` on the memory's grid and the rider's position; None when there is no memory yet.
-pub fn with_grid<R>(f: impl FnOnce(&Grid, [f64; 3]) -> R) -> Option<R> {
-    MEM.with(|m| m.borrow().as_ref().map(|mem| f(&mem.grid, mem.pos)))
-}
-
 /// The camera now (the pose moves between pictures): keeps the arrow and the fading current.
 pub fn update_pose(pose: (M3, V3), t_s: f32) {
     MEM.with(|m| {

@@ -99,10 +99,6 @@
   /* the camera switch: the label under the speed */
   #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
   #pc-live:active { transform: scale(.96); }
-  #pc-train { pointer-events: auto; margin-top: .35rem; display: flex; width: fit-content; align-items: center; gap: .45rem; padding: .25rem .7rem; border-radius: 99px; font-size: .72rem; letter-spacing: .03em; text-shadow: none; color: #aab6ca; }
-  #pc-train:active { transform: scale(.96); }
-  #pc-train .dot { width: .5rem; height: .5rem; border-radius: 50%; background: #6b7690; display: inline-block; }
-  #pc-train.on .dot { background: #4dff9a; animation: blink 1.2s ease-in-out infinite; }
   #pc-live, #pc-live #spd-sub { color: #aab6ca; }
   #pc-live.on .dot { background: #ff4d4d; animation: blink 1.2s ease-in-out infinite; }
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
@@ -232,7 +228,6 @@
     <div class="unit" id="spd-unit">KM/H</div>
   </div>
   <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
-  <button id="pc-train" class="glass d-none" aria-label="Turn training on or off"><span class="dot"></span><span id="pc-train-t">Training off</span></button>
 </div>
 
 <div id="sbar" class="glass" role="toolbar" aria-label="Status">
@@ -292,7 +287,6 @@
             <div class="setting"><h2>On the screen</h2>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="speed" role="switch" id="sw-speed"><label class="form-check-label" for="sw-speed">Speed (GPS)</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-live" role="switch" id="sw-ui-live"><label class="form-check-label" for="sw-ui-live">Camera / play button</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-train" role="switch" id="sw-ui-train"><label class="form-check-label" for="sw-ui-train">Training label</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-status" role="switch" id="sw-ui-status"><label class="form-check-label" for="sw-ui-status">Status line</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-viewbar" role="switch" id="sw-ui-viewbar"><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-icons" role="switch" id="sw-ui-icons"><label class="form-check-label" for="sw-ui-icons">Status icons (GPS, source, compute, networks, training)</label></div>
@@ -411,60 +405,6 @@
               <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>
               <button class="btn btn-outline-primary" data-group="threads" data-value="half">Half</button>
             </div></div>
-            <h2 class="sect">Ground model training</h2>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div></div>
-            <div class="setting"><h2>Model type</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression<small class="d-block opacity-75">small network</small></button>
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion<small class="d-block opacity-75">small network</small></button>
-            </div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="freeze" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
-            <div class="setting"><h2>Model size</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small">Small</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium">Medium</button>
-            </div></div>
-            <div class="setting"><button id="train-more" class="btn btn-outline-primary w-100 mb-2">Train more on the collected data</button></div>
-            <div class="setting"><h2>Training result</h2>
-            <pre id="train-out">Nothing trained yet.</pre>
-            <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
-            <details class="setting more"><summary>Ground model: files and experiments</summary>
-            <div class="setting"><h2>Where</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
-              <button class="btn btn-outline-primary" data-group="trainwhere" data-value="remote" disabled>Server</button>
-            </div></div>
-            <div class="setting"><h2>Segment to learn</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="ground">Street and sidewalk</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="houses" disabled>Houses</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="signs" disabled>Signs and poles</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="green" disabled>Greens and trees</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="vehicles" disabled>Vehicles</button>
-              <button class="btn btn-outline-primary" data-group="trainseg" data-value="people" disabled>People and bikes</button>
-            </div></div>
-            <div class="setting"><h2>Collected data</h2>
-            <button id="train-control" class="btn btn-outline-primary w-100 mb-2">Check with shuffled targets</button>
-            <button id="train-clear" class="btn btn-outline-danger w-100">Forget the collected patches</button></div>
-            <div class="setting"><h2>Patch set (fixed data)</h2>
-            <div class="d-flex flex-wrap gap-2">
-              <button id="patches-save" class="btn btn-outline-primary btn-sm">Save patches file</button>
-              <button id="patches-load" class="btn btn-outline-primary btn-sm">Load patches file</button>
-              <input type="file" id="patches-file" class="d-none">
-            </div></div>
-            <div class="setting"><h2>Model file</h2>
-            <div id="train-model" class="mb-2 small"></div>
-            <div class="d-flex flex-wrap gap-2">
-              <button id="ground-save" class="btn btn-outline-primary btn-sm">Save</button>
-              <button id="ground-load" class="btn btn-outline-primary btn-sm">Load saved</button>
-              <button id="ground-export" class="btn btn-outline-primary btn-sm">Export file</button>
-              <button id="ground-import" class="btn btn-outline-primary btn-sm">Import file</button>
-              <button id="ground-server" class="btn btn-outline-primary btn-sm">Latest from server</button>
-              <button id="ground-reset" class="btn btn-outline-danger btn-sm">Reset to random</button>
-              <input type="file" id="ground-file" class="d-none">
-            </div></div>
-            </details>
             <h2 class="sect">Training pairs</h2>
             <div class="setting"><div class="small mb-2">Left: the earlier pictures as patches, seen from where the camera is now (black = no patch there). Right: what the camera really sees now. Needs the Render view running on the camera or a video. A cleaning network will learn to turn the left into the right.</div>
             <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>

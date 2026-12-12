@@ -2,7 +2,7 @@
 // writes it to every part as `data-views="depth,map"`. This test reads that table from the page and checks the screen against it.
 //   node tools/test_view_parts.mjs
 // Limits set before the first run (Biff: "the centre icon reappeared on all views, it has no function"):
-//  1. at least 17 parts carry `data-views`; the centre button's is exactly "map", the legend's "depth", the map attribution's "map";
+//  1. at least 16 parts carry `data-views`; the centre button's is exactly "map", the legend's "depth", the map attribution's "map";
 //  2. in each of the six views every part whose `data-views` does not name the view is not displayed (computed display none, no box), and
 //     every part that names it does not have the class `view-off`;
 //  3. the centre button is displayed and enabled in the map view and in no other; the legend in the depth view and in no other;
@@ -41,7 +41,7 @@ await page.waitForFunction(() => document.body.classList.contains('ready'), null
 const parts = await page.evaluate(() => [...document.querySelectorAll('[data-views]')].map((e) => ({ id: e.id, views: e.dataset.views })));
 console.log(parts.map((p) => `${p.id}:${p.views === 'camera,seg,depth,map,render,quiet' ? 'all' : p.views}`).join('  '));
 const of = (id) => parts.find((p) => p.id === id)?.views;
-check(parts.length >= 17, `1. ${parts.length} parts carry data-views`);
+check(parts.length >= 16, `1. ${parts.length} parts carry data-views`);
 check(of('centerbtn') === 'map' && of('legend') === 'depth' && of('map-attr') === 'map', `1b. centre button "${of('centerbtn')}", legend "${of('legend')}", map attribution "${of('map-attr')}"`);
 
 const probe = () => page.evaluate(() => {

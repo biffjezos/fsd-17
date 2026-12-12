@@ -22,7 +22,6 @@ mod gpu_train;
 mod gpu_train;
 mod gravity;
 mod keep;
-mod learn;
 mod map;
 mod models;
 mod mesh;
@@ -442,7 +441,6 @@ fn apply(key: &str) -> bool {
             preload();
         }
         "segsize" => preload(),
-        "source" => learn::update_label(),
         "motion" => status(
             if settings::is("motion", "on") {
                 "Motion on: it starts with the next Live (it needs the depth network)"
@@ -472,10 +470,6 @@ fn apply(key: &str) -> bool {
                 );
             }
             render::redraw();
-        }
-        "trainsize" | "trainarch" | "train" => {
-            learn::setting_changed(key);
-            sync_groups();
         }
         k if PARTS.iter().any(|p| p.key == k) => apply_ui(k),
         _ => {}
@@ -765,16 +759,11 @@ pub(crate) fn update_sbar() {
         3 => icon("sb-net", "exclamation-triangle-fill", "bad", "Networks: not loaded (see the status line)"),
         _ => icon("sb-net", "cloud-download", "off", "Networks: not loaded yet"),
     }
-    let enabled = learn::enabled();
-    let ground = enabled && learn::training_now();
-    let cleaning = clean::running();
-    let on = ground || cleaning;
-    let title = match (ground, cleaning) {
-        (true, true) => "Training: the ground model and the cleaning network",
-        (true, false) => "Training: the ground model",
-        (false, true) => "Training: the cleaning network",
-        (false, false) if enabled => "Training: paused (ground model)",
-        (false, false) => "Training: off (Development)",
+    let on = clean::running();
+    let title = if on {
+        "Training: the cleaning network"
+    } else {
+        "Training: off (Development)"
     };
     icon("sb-train", "mortarboard", if on { "ok" } else { "off" }, title);
 }
@@ -913,10 +902,9 @@ struct Part {
 const fn part(key: &'static str, id: &'static str, views: u8) -> Part {
     Part { key, id, views }
 }
-const PARTS: [Part; 17] = [
+const PARTS: [Part; 16] = [
     part("ui-icons", "sb-icons", V_ALL),
     part("ui-live", "pc-live", V_ALL),
-    part("ui-train", "pc-train", V_ALL),
     part("ui-status", "fsd-status", V_ALL),
     part("ui-viewbar", "viewbar", V_ALL),
     part("ui-fs", "fs-btn", V_ALL),
@@ -1004,7 +992,6 @@ fn apply_dev() {
             sync_groups();
         }
     }
-    learn::update_label();
     if !on {
         // the numbers of the last live picture belong to development mode too
         el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(""));
@@ -1278,7 +1265,6 @@ pub fn main() {
     map::init();
     render::init();
     quiet::init();
-    learn::init();
     clean::init();
     init_fullscreen();
     let pick = Closure::<dyn FnMut()>::new(|| {
@@ -1711,12 +1697,8 @@ async fn gpu_matrix_probe(report: &mut String) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power). Training takes the whole
-/// computer: it is what the user asked it to do.
+/// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power).
 fn power_rest() -> f64 {
-    if learn::training_now() {
-        return 0.0;
-    }
     match settings::get("power").as_str() {
         "full" => 0.0,
         "saving" => 3.0,
@@ -2322,7 +2304,6 @@ async fn live() -> Result<(), JsValue> {
     LIVE.with(|l| l.set(true));
     motion::reset();
     render::reset();
-    learn::on_run_start();
     gravity::start();
     wasm_bindgen_futures::spawn_local(motion_loop());
     update_gps();
@@ -2436,8 +2417,6 @@ async fn live() -> Result<(), JsValue> {
                         // the ground reads the camera picture itself (up to 640 px wide), not only the depth network's small copy
                         Some((&full, w, h)),
                     );
-                    // the ground trainer: a quarter of the time of a picture, never less than 80 ms
-                    learn::tick((ema_f * 0.25).clamp(80.0, 600.0));
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
@@ -2526,9 +2505,6 @@ async fn live() -> Result<(), JsValue> {
     });
     set_live_button(false);
     show_speed();
-    if result.is_ok() && finished && learn::clip_requested() {
-        learn::finish_clip().await;
-    }
     if result.is_ok() {
         status("", false);
         out(&format!(

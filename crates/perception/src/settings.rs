@@ -79,7 +79,6 @@ pub static DEFS: &[Def] = &[
     choice("units", "kmh", &["kmh", "mph"]),
     flag("speed", true),
     flag("ui-live", true),
-    flag("ui-train", true),
     flag("ui-status", true),
     flag("ui-viewbar", true),
     flag("ui-icons", true),
@@ -101,28 +100,19 @@ pub static DEFS: &[Def] = &[
     flag("quiet-show", false),
     // the Quiet player plays the playlist in random order
     flag("quiet-shuffle", false),
-    // development mode and training
+    // development mode
     flag("dev", false),
-    flag("train", false),
-    flag("freeze", false),
-    choice("trainsize", "tiny", &["tiny", "small", "medium"]),
     // "20" has no button: the browser test uses it to see the automatic save without waiting for hundreds of steps
     choice("cleansave", "500", &["20", "100", "500", "2000"]),
-    choice("trainarch", "regression", &["regression", "diffusion"]),
-    choice("trainseg", "ground", &["ground"]),
-    choice("trainwhere", "local", &["local"]),
 ];
 
 /// Keys that older builds used for the same settings: read once, when the new key has no value yet.
 const LEGACY: &[(&str, &str)] = &[
-    ("fsd-ground-size", "fsd-trainsize"),
-    ("fsd-ground-arch", "fsd-trainarch"),
     ("fsd-cam-height", "fsd-camheight"),
     ("fsd-depth-tier", "fsd-depthsize"),
     ("fsd-seg-tier", "fsd-segsize"),
     ("fsd-ui-sw-speed", "fsd-speed"),
     ("fsd-ui-sw-ui-live", "fsd-ui-live"),
-    ("fsd-ui-sw-ui-train", "fsd-ui-train"),
     ("fsd-ui-sw-ui-status", "fsd-ui-status"),
     ("fsd-ui-sw-ui-viewbar", "fsd-ui-viewbar"),
     ("fsd-ui-sw-ui-fs", "fsd-ui-fs"),

@@ -68,6 +68,8 @@ Idea: a ground cell seen far away is seen again near a few seconds later, so the
 
 Reading: with about 100 training patches the limit is data, not network size.
 
+Removed on 12 Dec 2026 (the trainer, its settings Regression and Diffusion, the patch files and the training label). It showed nothing in the Render view since the triangle surfaces; the code is in git history before that commit.
+
 ## Quality of the pictures themselves
 
 | Attempt | Result |
