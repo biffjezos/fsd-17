@@ -225,21 +225,22 @@ thread_local! {
     static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the net takes training steps now: development mode and "Enable training" on, not paused, and for a camera also "Train on the
-/// live camera". Patches are collected whenever training is enabled, paused or not.
-pub(crate) fn training_now(from_file: bool) -> bool {
-    enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
+/// Whether the net takes training steps now: development mode and "Enable training" on, and not paused with the label under the camera
+/// switch. Whatever feeds the pictures (camera or video file) is used. Patches are collected whenever training is enabled, paused or not.
+pub(crate) fn training_now() -> bool {
+    enabled() && !PAUSED.with(|p| p.get())
 }
 
 /// The small label under the camera / video switch: hidden unless "Enable training" is on (in development mode), else "Training on" or
 /// "Training off"; a tap turns training on or off without touching the picture feed.
 pub(crate) fn update_label() {
+    crate::update_sbar();
     let shown = enabled();
     set_class("pc-train", "d-none", !shown);
     if !shown {
         return;
     }
-    let on = training_now(crate::source_is_file());
+    let on = training_now();
     // "on" only means something once a picture has been through the networks into the memory; before that nothing can train
     let fed = FED.with(|f| f.get());
     set_class("pc-train", "on", on && fed);
@@ -253,18 +254,7 @@ pub(crate) fn update_label() {
 }
 
 fn toggle_training() {
-    let from_file = crate::source_is_file();
-    if training_now(from_file) {
-        PAUSED.with(|p| p.set(true));
-    } else {
-        PAUSED.with(|p| p.set(false));
-        // a camera trains only with "Train on the live camera": the tap turns that on too
-        if !from_file && !on_camera() {
-            let c = el::<HtmlInputElement>("sw-train-cam");
-            c.set_checked(true);
-            let _ = c.dispatch_event(&web_sys::Event::new("change").unwrap());
-        }
-    }
+    PAUSED.with(|p| p.set(training_now()));
     update_label();
 }
 
@@ -308,9 +298,6 @@ fn alpha_bar(t: f32) -> f32 {
 /// Training is switched on (development mode and "Enable training").
 pub(crate) fn enabled() -> bool {
     settings::on("dev") && settings::on("train")
-}
-fn on_camera() -> bool {
-    settings::on("train-cam")
 }
 
 const SIZE_KEYS: [&str; 3] = ["tiny", "small", "medium"];
@@ -799,9 +786,9 @@ pub(crate) fn on_run_start() {
 }
 
 /// After a picture went into the memory: cut new patches out of it and train for about `budget_ms`.
-pub(crate) fn tick(from_file: bool, budget_ms: f64) {
-    // patches are collected whenever training is enabled for this source; steps only when it is not paused
-    if !enabled() || !(from_file || on_camera()) {
+pub(crate) fn tick(budget_ms: f64) {
+    // patches are collected whenever training is enabled; steps only when it is not paused
+    if !enabled() {
         return;
     }
     let train = !PAUSED.with(|p| p.get());
@@ -869,7 +856,7 @@ fn use_gpu() -> bool {
 /// The graphics card belongs to the trainer: Compute is WebGPU and training is running (a burst of steps is on the card, or training is on
 /// and not paused). The networks (depth, segmentation) then run on the CPU and the background test waits, so every step has the whole card.
 pub(crate) fn gpu_reserved() -> bool {
-    (use_gpu() && (GPU_BUSY.with(Cell::get) || training_now(crate::source_is_file())))
+    (use_gpu() && (GPU_BUSY.with(Cell::get) || training_now()))
         || crate::clean::gpu_reserved()
 }
 
@@ -1192,7 +1179,7 @@ pub(crate) fn setting_changed(key: &str) {
             show_model();
             status(&format!("Ground model: {}", ARCH_NAMES[arch()]), false);
         }
-        "train" | "train-cam" => update_label(),
+        "train" => update_label(),
         _ => {}
     }
 }

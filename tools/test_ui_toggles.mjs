@@ -12,6 +12,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -26,6 +27,7 @@ const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
 await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 const logs = [];
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 const url = 'http://localhost:' + server.address().port + '/';
@@ -37,7 +39,7 @@ const load = async () => {
   await page.waitForFunction(() => document.body.classList.contains('ready'), null, { timeout: 30000 });
 };
 await load();
-const PAIRS = [['sw-ui-live', 'pc-live'], ['sw-ui-train', 'pc-train'], ['sw-ui-status', 'fsd-status'], ['sw-ui-viewbar', 'viewbar'], ['sw-ui-fs', 'fs-btn'], ['sw-ui-build', 'build'], ['sw-ui-legend', 'legend'], ['sw-ui-centre', 'centerbtn']];
+const PAIRS = [['sw-ui-live', 'pc-live'], ['sw-ui-train', 'pc-train'], ['sw-ui-status', 'fsd-status'], ['sw-ui-viewbar', 'viewbar'], ['sw-ui-fs', 'fs-btn'], ['sw-ui-icons', 'sb-icons'], ['sw-ui-build', 'build'], ['sw-ui-legend', 'legend'], ['sw-ui-centre', 'centerbtn']];
 const offs = () => page.evaluate((p) => p.filter(([, t]) => document.getElementById(t).classList.contains('ui-off')).map(([, t]) => t), PAIRS);
 const flip = (sw, on) => page.evaluate(([sw, on]) => { const e = document.getElementById(sw); e.checked = on; e.dispatchEvent(new Event('change')); }, [sw, on]);
 const shown = (id) => page.evaluate((id) => { const e = document.getElementById(id); const b = e.getBoundingClientRect(); return getComputedStyle(e).display !== 'none' && b.width > 0 && b.height > 0; }, id);

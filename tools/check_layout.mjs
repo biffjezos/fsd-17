@@ -8,6 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
@@ -26,7 +27,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const sizes = [[390, 844], [360, 680], [820, 360], [820, 280], [1640, 720]];
-const MAIN = ['#speed', '#menu-btn', '#fs-btn', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar', '#build'];
+const MAIN = ['#speed', '#sbar', '#menu-btn', '#fs-btn', '#sb-gps', '#sb-src', '#sb-comp', '#sb-net', '#sb-train', '#viewcol', '#fsd-status', '#legend', '#map-attr', '#centerbtn', '#viewbar', '#build'];
 let fails = 0;
 const fail = (m) => { fails++; console.log('  FAIL', m); };
 
@@ -58,6 +59,7 @@ for (const [W, H] of sizes) {
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, hasTouch: true });
   await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the full selector of six views is a development-mode layout
   const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
   const logs = [];
   page.on('pageerror', (e) => logs.push(e.message));
   await page.goto('http://localhost:' + server.address().port + '/');
@@ -66,6 +68,8 @@ for (const [W, H] of sizes) {
   // the networks load at start-up and block the page for a while (one thread): measure the layout after that
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
   const tag = W + 'x' + H;
+  const noGlyph = await page.evaluate(() => [...document.querySelectorAll('#sbar .sb, #sbar button i')].filter((e) => { const c = getComputedStyle(e, '::before').content; return !c || c === 'none' || c === 'normal' || c === '""'; }).map((e) => e.id || e.className));
+  if (noGlyph.length) fail(tag + ': status bar icons without a glyph in icons.css: ' + noGlyph.join(', '));
   console.log('== ' + tag);
   const shot = (n) => page.screenshot({ path: path.join(out, 'layout-' + tag + '-' + n + '.png') });
 

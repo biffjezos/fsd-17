@@ -1,5 +1,5 @@
 //! Segmentation on the Perception page: SegFormer-B0 trained on Cityscapes (19 street classes), run by the page's own network engine
-//! (`net`) on the CPU or WebGPU. Two size tiers (Phone, Standard), each for landscape and portrait pictures: one ONNX file, planned
+//! (`net`) on the CPU or WebGPU. Two sizes (192x384, 384x768), each for landscape and portrait pictures: one ONNX file, planned
 //! for each input size.
 
 use crate::*;
@@ -9,7 +9,7 @@ const WEIGHTS: &str = "segformer_cityscapes_b0.onnx";
 
 /// (name, landscape height, landscape width) of the size tiers. The portrait network is the same size turned around.
 const TIERS: [(&str, usize, usize); 2] =
-    [("Phone 192x384", 192, 384), ("Standard 384x768", 384, 768)];
+    [("192x384", 192, 384), ("384x768", 384, 768)];
 
 pub const CLASSES: [&str; 19] = [
     "road",
@@ -95,7 +95,7 @@ pub fn reset() {
     SEG.with(|s| *s.borrow_mut() = None);
 }
 
-/// The chosen size (the setting `segsize`): an index into `TIERS`, 0 = Phone, 1 = Standard.
+/// The chosen size (the setting `segsize`): an index into `TIERS`, 0 = 192x384, 1 = 384x768.
 pub fn tier() -> usize {
     crate::settings::index("segsize").min(TIERS.len() - 1)
 }

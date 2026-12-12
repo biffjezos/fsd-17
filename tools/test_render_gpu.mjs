@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const [video, outDir = '.'] = process.argv.slice(2);
@@ -29,6 +30,7 @@ const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enab
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 await ctx.addInitScript(() => { for (const [k, v] of Object.entries({ 'fsd-dev': '1', 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu' })) localStorage.setItem(k, v); });
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 const logs = [];
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') logs.push('[console] ' + m.text()); });

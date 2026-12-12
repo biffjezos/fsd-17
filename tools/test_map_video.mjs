@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
@@ -40,6 +41,7 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block', geolocation: { latitude: 47.3769, longitude: 8.5417, accuracy: 12 }, permissions: ['geolocation'] });
 await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Depth and Segmentation views exist only in development mode
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 const reqs = [];
 await page.route('https://tile.openstreetmap.org/**', (route) => {
   const m = route.request().url().match(/\/(\d+)\/(\d+)\/(\d+)\.png/);

@@ -7,6 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -25,6 +26,7 @@ if (process.env.POWER) await ctx.addInitScript((v) => localStorage.setItem('fsd-
 if (process.env.PHONE) await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Depth and Segmentation views exist only in development mode
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 page.on('pageerror', (e) => console.log('[pageerror] ' + e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});

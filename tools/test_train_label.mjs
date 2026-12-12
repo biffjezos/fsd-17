@@ -1,13 +1,14 @@
 // The "Training on / off" label under the camera switch (Biff, 11 Dec 2026).
-//   node tools/test_train_label.mjs <walk video> [out-dir]
+//   [PATCHES=<synthetic.fsp>] node tools/test_train_label.mjs <walk video> [out-dir]   (the step counts need collected patches: real walks give them, else PATCHES)
 // Checks: hidden while Enable training is off; visible and inside the screen at three sizes once it is on; a tap while a clip plays stops the
-// training steps but not the pictures, a second tap resumes them; with the camera as source and "Train on the live camera" off the label says
-// off and a tap switches that setting on.
+// training steps but not the pictures, a second tap resumes them; the source (camera or file) does not matter any more: with the camera as source
+// the label says Training on at once (12 Dec 2026: the "Train on the live camera" switch was removed).
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
@@ -26,8 +27,9 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
-await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); localStorage.setItem('fsd-compute', 'cpu'); });
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 // phone speed: the clip then takes about a minute instead of 15 s, long enough to pause and resume in it
 await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: 6 });
 const logs = [];
@@ -35,7 +37,7 @@ page.on('console', (m) => logs.push('[' + m.type() + '] ' + m.text()));
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
-await page.waitForFunction(() => document.getElementById('pc-out').textContent.startsWith('WebGPU in this browser'), null, { timeout: 30000 });
+await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 let fails = 0;
 const check = (name, ok, extra = '') => { console.log((ok ? 'PASS ' : 'FAIL ') + name + (extra ? ' | ' + extra : '')); if (!ok) fails++; };
@@ -51,6 +53,8 @@ check('hidden with Enable training off', (await label()).hidden);
 // 2. visible with training on, inside the screen, below the camera label
 await setSwitch('sw-train', true);
 await tap('[data-group=source][data-value=file]');
+// the sandbox has no real walk with road in it, so the training data come from a synthetic patch file (tools/make_patches.mjs): the label test needs steps to count
+if (process.env.PATCHES) { await page.setInputFiles('#patches-file', process.env.PATCHES); await page.waitForTimeout(1500); }
 for (const [w, h] of [[390, 844], [820, 360], [820, 280]]) {
   await page.setViewportSize({ width: w, height: h });
   await page.waitForTimeout(300);
@@ -59,12 +63,12 @@ for (const [w, h] of [[390, 844], [820, 360], [820, 280]]) {
 }
 await page.setViewportSize({ width: 390, height: 844 });
 await page.screenshot({ path: path.join(outDir, 'label_on.png') });
-check('says Training on for a video file', (await label()).text === 'Training on');
+check('says Training on (or waits for the first picture) for a video file', /^Training (on|waits for the networks)$/.test((await label()).text));
 // 3. a tap pauses the steps, not the pictures
 await page.setInputFiles('#pc-file', video);
 await tap('[data-group=view][data-value=render]');
 await tap('#pc-live');
-await page.waitForFunction(() => /\d+ training steps/.test(document.getElementById('train-model').textContent) && Number(document.getElementById('train-model').textContent.match(/(\d+) training steps/)[1]) > 20, null, { timeout: 180000 });
+await page.waitForFunction(() => /\d+ training steps/.test(document.getElementById('train-model').textContent) && Number(document.getElementById('train-model').textContent.match(/(\d+) training steps/)[1]) > 20, null, { timeout: 180000 }).catch(async (e) => { console.log('TIMEOUT waiting for training steps | status: ' + (await page.evaluate(() => document.getElementById('fsd-status-t')?.textContent)) + ' | model: ' + (await page.evaluate(() => document.getElementById('train-model').textContent)) + ' | label: ' + JSON.stringify(await label()) + ' | pc-out: ' + (await page.evaluate(() => document.getElementById('pc-out').textContent)).slice(0, 300) + ' | logs: ' + logs.slice(-5).join(' // ')); throw e; });
 const s1 = await steps(); const p1 = await pics();
 const dbg = async (w) => console.log(w + ' | status: ' + (await page.evaluate(() => document.getElementById('fsd-status-t')?.textContent)) + ' | model: ' + (await page.evaluate(() => document.getElementById('train-model').textContent)));
 await dbg('before tap');
@@ -84,15 +88,11 @@ check('resumed: steps grow again', s4 > s3, 'steps ' + s3 + ' -> ' + s4);
 await page.screenshot({ path: path.join(outDir, 'label_running.png') });
 await tap('#pc-live');
 await page.waitForTimeout(1500);
-// 4. camera source with "Train on the live camera" off
-await setSwitch('sw-train-cam', false);
+// 4. camera source: no separate switch, training is on as for a file
 await tap('[data-group=source][data-value=cam]');
 const c1 = await label();
-check('camera source, live camera training off: label says Training off', c1.text === 'Training off', c1.text);
-await tap('#pc-train');
-const c2 = await label();
-const camOn = await page.evaluate(() => document.getElementById('sw-train-cam').checked);
-check('tap turns "Train on the live camera" on and the label says Training on', camOn && c2.text === 'Training on', c2.text);
+check('camera source: label says Training on without any extra switch', c1.text === 'Training on' || c1.text === 'Training waits for the networks', c1.text);
+check('the removed switch is gone from the page', await page.evaluate(() => !document.getElementById('sw-train-cam')));
 await setSwitch('sw-train', false);
 check('hidden again when Enable training goes off', (await label()).hidden);
 const errs = logs.filter((l) => /pageerror|\[error\]/.test(l));

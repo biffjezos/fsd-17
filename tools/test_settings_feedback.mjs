@@ -1,5 +1,5 @@
 // What the user sees when a setting cannot be applied, in the isolated (threaded) page, with REAL mouse clicks:
-//   1. WebGPU click: a message in the settings window, the reload, the same window open afterwards with what is running now
+//   1. WebGPU click without an adapter: the real error in the settings window, the choice kept, no reload
 //   2. a full browser storage: a setting says NOT SAVED instead of silently vanishing
 //   3. the downloaded networks are kept in the browser: a second start downloads no weights file
 //   5. the source (camera / video file) and every element switch of the screen survive a reload
@@ -10,6 +10,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -26,8 +27,9 @@ const browser = await chromium.launch();
 let fails = 0;
 const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL ') + msg); };
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-dev')) localStorage.setItem('fsd-dev', '1'); });
+await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-dev')) localStorage.setItem('fsd-dev', '1'); if (!localStorage.getItem('fsd-compute')) localStorage.setItem('fsd-compute', 'cpu'); }); // headless Chromium has navigator.gpu but no adapter: Auto would report that error
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 const errs = []; page.on('pageerror', (e) => errs.push(e.message));
 const ready = async () => {
   await page.waitForFunction(() => crossOriginIsolated || !navigator.serviceWorker, null, { timeout: 60000 });
@@ -61,10 +63,12 @@ await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.sta
 await page.click('[data-group=motion][data-value=off]');
 await page.locator('#btn-gpu').scrollIntoViewIfNeeded();
 await page.click('#btn-gpu');
-check(/reloads in a moment/.test(await msg()), 'WebGPU click: message in the window before the reload: ' + (await msg()));
-await page.waitForFunction(() => document.querySelector('#settings')?.classList.contains('show') && /Compute: WebGPU/.test(document.getElementById('set-msg').textContent), null, { timeout: 60000 });
-check(true, 'after the reload the window is open and says: ' + (await msg()));
-check(await page.evaluate(() => localStorage.getItem('fsd-compute')) === 'gpu', 'compute=gpu stored');
+// Compute no longer reloads the page (both places live in it). Headless Chromium has navigator.gpu but no adapter, so the click must show the REAL
+// error inside the open settings window, keep the choice (no fallback to the CPU) and not reload.
+await page.waitForFunction(() => /WebGPU could not start|no WebGPU adapter/.test(document.getElementById('set-msg').textContent), null, { timeout: 120000 }).catch(() => {});
+check(/WebGPU could not start|no WebGPU adapter/.test(await msg()) && await page.isVisible('#set-msg'), 'WebGPU click: the adapter error shows in the settings window: ' + (await msg()).slice(0, 120));
+check(await page.evaluate(() => document.querySelector('#settings')?.classList.contains('show')), 'the settings window is still open (no reload)');
+check(await page.evaluate(() => localStorage.getItem('fsd-compute')) === 'gpu', 'compute=gpu stored (no fallback to the CPU)');
 check(await page.evaluate(() => localStorage.getItem('fsd-motion')) === 'off', 'other setting stored');
 // 5. source and element switches
 await page.evaluate(() => localStorage.setItem('fsd-compute', 'cpu'));

@@ -8,6 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const [file] = process.argv.slice(2);
@@ -21,6 +22,7 @@ await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] });
 const ctx = await browser.newContext({ viewport: { width: 700, height: 1200 }, serviceWorkers: 'block' });  // the single-thread build, the one with WebGPU
 const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
 const logs = [];
 page.on('pageerror', (e) => logs.push('[pageerror] ' + e.message));
 await page.goto('http://localhost:' + server.address().port + '/');

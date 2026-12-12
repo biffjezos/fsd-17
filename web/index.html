@@ -83,10 +83,17 @@
   .live .dot { background: #ff4d4d; box-shadow: 0 0 0 0 rgba(255, 77, 77, .6); animation: pulse 1.6s infinite; }
   @keyframes pulse { 70% { box-shadow: 0 0 0 .6rem rgba(255, 77, 77, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0); } }
 
-  .round { position: fixed; z-index: 6; border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; transition: transform .15s, background .2s; }
-  .round:active { transform: scale(.92); }
-  #fs-btn { top: max(14px, env(safe-area-inset-top)); right: calc(max(14px, env(safe-area-inset-right)) + 52px + 12px); width: 52px; height: 52px; font-size: 1.4rem; }
-  #menu-btn { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); width: 52px; height: 52px; font-size: 1.7rem; }
+  /* the status bar, top right: small state icons, full screen and the menu in one glass strip (like a phone's status bar) */
+  #sbar { position: fixed; z-index: 6; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); height: 38px; display: flex; align-items: center; gap: .15rem; padding: 0 .35rem 0 .6rem; border-radius: 99px; }
+  #sb-icons { display: flex; align-items: center; gap: .6rem; margin-right: .25rem; }
+  #sbar .sb { font-size: .95rem; color: #aab6ca; }
+  #sbar .sb.off { opacity: .4; }
+  #sbar .sb.ok { color: #5cf0a0; }
+  #sbar .sb.warn { color: #ffcf5c; }
+  #sbar .sb.bad { color: #ff6b6b; }
+  #sbar button { width: 32px; height: 32px; border: 0; background: transparent; color: #eef2f8; border-radius: 50%; display: flex; align-items: center; justify-content: center; padding: 0; font-size: 1.15rem; transition: transform .15s, background .2s; }
+  #sbar button:active { transform: scale(.88); background: rgba(255, 255, 255, .14); }
+  #sbar #menu-btn { font-size: 1.4rem; }
   /* the camera switch: the label under the speed */
   #pc-live { pointer-events: auto; margin-top: .6rem; display: inline-flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-radius: 99px; font-size: .85rem; letter-spacing: .02em; text-shadow: none; transition: background .2s; }
   #pc-live:active { transform: scale(.96); }
@@ -127,6 +134,10 @@
 
   /* settings: left menu, right pane */
   #backdrop { position: fixed; inset: 0; z-index: 1040; background: rgba(2, 4, 8, .62); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); display: none; }
+  #mbackdrop { position: fixed; inset: 0; z-index: 1060; background: rgba(2, 4, 8, .7); display: none; }
+  #model-dlg { z-index: 1065; }
+  #model-dlg .modal-content { background: rgba(16, 20, 28, .94); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); border: 1px solid var(--fsd-line); border-radius: 1.2rem; color: #dbe3f1; }
+  #model-dlg .modal-header { border: 0; }
   #settings .modal-content { background: rgba(16, 20, 28, .86); -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); border: 1px solid var(--fsd-line); border-radius: 1.4rem; height: min(88dvh, 620px); overflow: hidden; }
   #settings .modal-dialog { max-width: 860px; margin: 6dvh auto; }
   @media (max-width: 575.98px), (max-height: 480px) { #settings .modal-dialog { margin: .5rem; max-width: none; } #settings .modal-content { height: calc(100dvh - 1rem); border-radius: 1.1rem; } }
@@ -215,8 +226,17 @@
   <button id="pc-train" class="glass d-none" aria-label="Turn training on or off"><span class="dot"></span><span id="pc-train-t">Training off</span></button>
 </div>
 
-<button id="menu-btn" class="round glass" aria-label="Menu"><i class="bi bi-list"></i></button>
-<button id="fs-btn" class="round glass d-none" aria-label="Full screen" title="Full screen"><i class="bi bi-fullscreen"></i></button>
+<div id="sbar" class="glass" role="toolbar" aria-label="Status">
+  <span id="sb-icons">
+    <i id="sb-gps" class="sb bi bi-geo-alt off" title="GPS"></i>
+    <i id="sb-src" class="sb bi bi-camera-video off" title="Source"></i>
+    <i id="sb-comp" class="sb bi bi-lightning-charge-fill" title="Compute"></i>
+    <i id="sb-net" class="sb bi bi-cloud-download off" title="Networks"></i>
+    <i id="sb-train" class="sb bi bi-mortarboard off" title="Training"></i>
+  </span>
+  <button id="fs-btn" class="d-none" aria-label="Full screen" title="Full screen"><i class="bi bi-fullscreen"></i></button>
+  <button id="menu-btn" aria-label="Menu" title="Menu"><i class="bi bi-list"></i></button>
+</div>
 <div id="viewcatch"></div>
 <div id="viewcol">
   <button id="centerbtn" class="glass" disabled aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
@@ -266,6 +286,7 @@
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-train" role="switch" id="sw-ui-train"><label class="form-check-label" for="sw-ui-train">Training label</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-status" role="switch" id="sw-ui-status"><label class="form-check-label" for="sw-ui-status">Status line</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-viewbar" role="switch" id="sw-ui-viewbar"><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-icons" role="switch" id="sw-ui-icons"><label class="form-check-label" for="sw-ui-icons">Status icons (GPS, source, compute, networks, training)</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-fs" role="switch" id="sw-ui-fs"><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-build" role="switch" id="sw-ui-build"><label class="form-check-label" for="sw-ui-build">Build number</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-menu" role="switch" id="sw-ui-menu"><label class="form-check-label" for="sw-ui-menu">Menu button (invisible but still tappable when off)</label></div>
@@ -352,14 +373,14 @@
             </div></div>
 <div class="setting"><h2>Depth network</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">Phone · 196 px</button>
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">Standard · 266 px</button>
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="2">Quality · 518 px</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">196 px</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">266 px</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="2">518 px</button>
             </div></div>
 <div class="setting"><h2>Segmentation network</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="segsize" data-value="0">Phone · 192×384</button>
-              <button class="btn btn-outline-primary" data-group="segsize" data-value="1">Standard · 384×768</button>
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="0">192×384</button>
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="1">384×768</button>
             </div></div>
 <div class="setting"><h2>Motion (experimental)</h2>
             <div class="seg" role="group">
@@ -380,8 +401,7 @@
               <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>
               <button class="btn btn-outline-primary" data-group="threads" data-value="half">Half</button>
             </div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train-cam" role="switch" id="sw-train-cam"><label class="form-check-label" for="sw-train-cam">Train on the live camera</label></div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div></div>
             <div class="setting"><h2>Where</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
@@ -487,6 +507,27 @@
             </dl>
           </section>
 
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="mbackdrop"></div>
+<div class="modal" id="model-dlg" tabindex="-1" role="dialog" aria-modal="true" aria-label="Network file">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h1 class="modal-title fs-6 fw-semibold"><i class="bi bi-download me-2"></i><span id="md-title">Network</span></h1>
+        <button type="button" id="md-close" class="btn-close" aria-label="Cancel"></button>
+      </div>
+      <div class="modal-body">
+        <p id="md-text" class="small mb-3"></p>
+        <div id="md-msg" class="small mb-3 d-none"></div>
+        <div class="d-grid gap-2">
+          <button type="button" id="md-save" class="btn btn-primary"><i class="bi bi-save me-2"></i>Download and save to file</button>
+          <button type="button" id="md-file" class="btn btn-outline-primary"><i class="bi bi-folder2-open me-2"></i>Load from file…</button>
+          <input type="file" id="md-input" class="d-none" accept=".onnx">
         </div>
       </div>
     </div>

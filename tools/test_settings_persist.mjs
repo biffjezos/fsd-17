@@ -13,6 +13,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -29,6 +30,7 @@ const check = (name, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + name 
 const errors = [];
 async function open(ctx) {
   const page = await ctx.newPage();
+await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(url);
   await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
@@ -44,8 +46,8 @@ const CHOICES = {
   trainsize: 'medium', trainarch: 'diffusion', power: 'saving',
   setview: 'map', source: 'file',
 };
-const FLAGS = ['speed', 'ui-live', 'ui-train', 'ui-status', 'ui-viewbar', 'ui-fs', 'ui-build', 'ui-legend', 'ui-centre', 'quiet-show', 'train', 'train-cam', 'freeze'];
-const FLAG_DEFAULT = { speed: 1, 'ui-live': 1, 'ui-train': 1, 'ui-status': 1, 'ui-viewbar': 1, 'ui-fs': 1, 'ui-build': 1, 'ui-legend': 1, 'ui-centre': 1 };
+const FLAGS = ['speed', 'ui-live', 'ui-train', 'ui-status', 'ui-viewbar', 'ui-fs', 'ui-icons', 'ui-build', 'ui-legend', 'ui-centre', 'quiet-show', 'train', 'freeze'];
+const FLAG_DEFAULT = { speed: 1, 'ui-live': 1, 'ui-train': 1, 'ui-status': 1, 'ui-viewbar': 1, 'ui-fs': 1, 'ui-icons': 1, 'ui-build': 1, 'ui-legend': 1, 'ui-centre': 1 };
 const groupOf = (k) => k;
 
 {
@@ -119,7 +121,7 @@ const groupOf = (k) => k;
   check('5 invalid stored value falls back to the default', th === 'all', th);
   // 6 no stray keys
   const keys = await page.evaluate(() => Object.keys(localStorage));
-  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|motion|camheight|fov-long|units|speed|ui-[a-z]+|quiet-list|quiet-show|dev|train|train-cam|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
+  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|motion|camheight|fov-long|units|speed|ui-[a-z]+|quiet-list|quiet-show|dev|train|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
   const stray = keys.filter((k) => !known(k) && !/^fsd-(ground-view|ground-size|ground-arch|view-[a-z]+|map|cam-height|depth-tier|seg-tier|ui-sw-.+|playlist|ground-reuse|yt-show)$/.test(k));
   check('6 no storage key outside the settings table', stray.length === 0, stray.join(','));
   await ctx.close();

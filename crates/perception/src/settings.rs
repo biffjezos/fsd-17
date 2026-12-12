@@ -82,6 +82,7 @@ pub static DEFS: &[Def] = &[
     flag("ui-train", true),
     flag("ui-status", true),
     flag("ui-viewbar", true),
+    flag("ui-icons", true),
     flag("ui-fs", true),
     flag("ui-build", true),
     flag("ui-legend", true),
@@ -99,7 +100,6 @@ pub static DEFS: &[Def] = &[
     // development mode and training
     flag("dev", false),
     flag("train", false),
-    flag("train-cam", false),
     flag("freeze", false),
     choice("trainsize", "tiny", &["tiny", "small", "medium"]),
     // "20" has no button: the browser test uses it to see the automatic save without waiting for hundreds of steps
@@ -234,4 +234,9 @@ pub fn set(key: &str, value: &str) -> bool {
         ),
     }
     true
+}
+
+/// The default of a setting (an unknown key gives an empty text).
+pub fn default_of(key: &str) -> &'static str {
+    def(key).map_or("", |d| d.default)
 }

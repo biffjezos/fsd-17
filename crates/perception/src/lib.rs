@@ -24,6 +24,7 @@ mod gravity;
 mod keep;
 mod learn;
 mod map;
+mod models;
 mod mesh;
 mod motion;
 mod net;
@@ -33,17 +34,17 @@ mod seg;
 mod settings;
 mod stats;
 
-/// Depth networks: name, square input size, weights file. Index = 3 x (indoor) + size (0 Phone 196, 1 Standard 266, 2 Quality 518).
+/// Depth networks: name, square input size, weights file. Index = 3 x (indoor) + size (0 = 196 px, 1 = 266 px, 2 = 518 px).
 /// The outdoor and indoor networks have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor,
 /// 20 m indoor). The 518 px files are the same small network exported for a 518 px input (the size it was trained at): about 5x the
 /// work of 266 px, much sharper depth (12 Dec 2026 comparison in CLAUDE.md).
 const DEPTH_TIERS: [(&str, usize, &str); 6] = [
-    ("Outdoor Phone 196", 196, "metric_outdoor_196.onnx"),
-    ("Outdoor Standard 266", 266, "metric_outdoor_266.onnx"),
-    ("Outdoor Quality 518", 518, "metric_outdoor_518.onnx"),
-    ("Indoor Phone 196", 196, "metric_indoor_196.onnx"),
-    ("Indoor Standard 266", 266, "metric_indoor_266.onnx"),
-    ("Indoor Quality 518", 518, "metric_indoor_518.onnx"),
+    ("Outdoor 196 px", 196, "metric_outdoor_196.onnx"),
+    ("Outdoor 266 px", 266, "metric_outdoor_266.onnx"),
+    ("Outdoor 518 px", 518, "metric_outdoor_518.onnx"),
+    ("Indoor 196 px", 196, "metric_indoor_196.onnx"),
+    ("Indoor 266 px", 266, "metric_indoor_266.onnx"),
+    ("Indoor 518 px", 518, "metric_indoor_518.onnx"),
 ];
 
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -421,6 +422,7 @@ fn apply(key: &str) -> bool {
             return true;
         }
         "compute" => {
+            update_sbar();
             // networks made for the other places are dropped and made again (no reload: both places live in the page)
             LOADED.with(|l| *l.borrow_mut() = None);
             seg::reset();
@@ -463,7 +465,7 @@ fn apply(key: &str) -> bool {
             }
             render::redraw();
         }
-        "trainsize" | "trainarch" | "train" | "train-cam" => {
+        "trainsize" | "trainarch" | "train" => {
             learn::setting_changed(key);
             sync_groups();
         }
@@ -655,6 +657,7 @@ fn toggle_fullscreen() {
 fn init_fullscreen() {
     let supported = fs_supported();
     set_class("fs-btn", "d-none", !supported);
+    update_sbar();
     if !supported {
         return;
     }
@@ -694,6 +697,60 @@ fn show_speed() {
             (true, true, _) => "Playing".to_string(),
         },
     );
+    update_sbar();
+}
+
+/// The small icons of the status bar (top right, next to full screen and the menu): each shows one state and says it in words as its
+/// title. GPS (fix, waiting, off), source (camera / video file, lit while it runs), where the networks run (Compute setting), the
+/// networks (loading, loaded, failed), training (lit while it trains). Called wherever one of these changes.
+pub(crate) fn update_sbar() {
+    let icon = |id: &str, glyph: &str, state: &str, title: &str| {
+        let e = el::<web_sys::HtmlElement>(id);
+        e.set_class_name(&format!("sb bi bi-{glyph} {state}"));
+        e.set_title(title);
+        let _ = e.set_attribute("aria-label", title);
+    };
+    let fresh = SPEED.with(Cell::get).is_some_and(|(_, t)| now() - t < 8000.0);
+    let note = GPS_NOTE.with(|n| n.borrow().clone());
+    if GPS_ID.with(Cell::get).is_none() {
+        icon("sb-gps", "geo-alt", "off", "GPS is off (it runs while the camera is live with speed, or the map is shown)");
+    } else if fresh {
+        icon("sb-gps", "geo-alt-fill", "ok", "GPS has a fix");
+    } else {
+        let t = if note.is_empty() { "GPS: waiting for a fix".to_string() } else { format!("GPS: {note}") };
+        icon("sb-gps", "geo-alt", "warn", &t);
+    }
+    let file = source_is_file();
+    let live = LIVE.with(Cell::get);
+    let what = match (file, live) {
+        (false, true) => "Camera: live",
+        (false, false) => "Camera: off",
+        (true, true) => "Video file: playing",
+        (true, false) => "Video file: paused",
+    };
+    icon("sb-src", if file { "film" } else { "camera-video" }, if live { "ok" } else { "off" }, what);
+    let (glyph, label) = match settings::get("compute").as_str() {
+        "cpu" => ("cpu", "Compute: CPU only"),
+        "gpu" => ("gpu-card", "Compute: WebGPU only"),
+        _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
+    };
+    icon("sb-comp", glyph, "", label);
+    match NET_STATE.with(Cell::get) {
+        1 => icon("sb-net", "cloud-download", "warn", "Networks: loading"),
+        2 => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
+        3 => icon("sb-net", "exclamation-triangle-fill", "bad", "Networks: not loaded (see the status line)"),
+        _ => icon("sb-net", "cloud-download", "off", "Networks: not loaded yet"),
+    }
+    let enabled = learn::enabled();
+    let on = enabled && learn::training_now();
+    let title = if !enabled {
+        "Training: off (Development)"
+    } else if on {
+        "Training: on"
+    } else {
+        "Training: paused"
+    };
+    icon("sb-train", "mortarboard", if on { "ok" } else { "off" }, title);
 }
 
 /// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).
@@ -789,7 +846,8 @@ fn depth_tier() -> usize {
 /// Every element of the main screen has its own switch in Settings, Views (the menu button has none: it is the way back to the switches):
 /// the setting that shows it and the element. A hidden element only gets the class `ui-off`, so its own logic (training label, legend,
 /// centre button) goes on.
-const UI_TOGGLES: [(&str, &str); 15] = [
+const UI_TOGGLES: [(&str, &str); 16] = [
+    ("ui-icons", "sb-icons"),
     ("ui-live", "pc-live"),
     ("ui-train", "pc-train"),
     ("ui-status", "fsd-status"),
@@ -930,6 +988,8 @@ fn show_notice() {
 }
 
 thread_local! {
+    /// 0 nothing asked yet, 1 loading, 2 loaded, 3 failed or cancelled (shown by the status bar icon)
+    static NET_STATE: Cell<u8> = const { Cell::new(0) };
     static PRELOADING: Cell<bool> = const { Cell::new(false) };
     static PRELOAD_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
@@ -944,6 +1004,8 @@ fn preload() {
     wasm_bindgen_futures::spawn_local(async {
         loop {
             PRELOAD_AGAIN.with(|a| a.set(false));
+            NET_STATE.with(|n| n.set(1));
+            update_sbar();
             let r: Result<(), JsValue> = async {
                 // the places for the networks first: the CPU worker (its thread pool) and/or the card, as the setting Compute says
                 while !ISOLATION_DONE.with(Cell::get) {
@@ -972,19 +1034,53 @@ fn preload() {
             }
             .await;
             match r {
-                Ok(()) => status("Networks loaded", false),
+                Ok(()) => {
+                    NET_STATE.with(|n| n.set(2));
+                    status("Networks loaded", false);
+                }
+                Err(e) if models::cancelled(&e).is_some() => {
+                    NET_STATE.with(|n| n.set(3));
+                    cancelled_download(&models::cancelled(&e).unwrap_or_default());
+                }
                 Err(e) => {
+                    NET_STATE.with(|n| n.set(3));
                     let m = format!("Loading the networks failed: {}", err_text(&e));
                     out(&m);
                     status(&m, true);
                 }
             }
+            update_sbar();
             if !PRELOAD_AGAIN.with(Cell::get) {
                 break;
             }
         }
         PRELOADING.with(|p| p.set(false));
     });
+}
+
+/// The user closed the download dialog of `name`. A depth network that is not the default one goes back to the default (the user's
+/// own request: "the setting returns to the default"), which then loads (and asks, if it is missing too); anything else stays as it is.
+fn cancelled_download(name: &str) {
+    let depth_keys = ["scene", "depthsize"];
+    let off_default = depth_keys
+        .iter()
+        .any(|k| settings::get(k) != settings::default_of(k));
+    if name.starts_with("metric_") && off_default {
+        for k in depth_keys {
+            settings::set(k, settings::default_of(k));
+        }
+        sync_groups();
+        status(
+            "Download cancelled: the depth setting is back to the default.",
+            false,
+        );
+        PRELOAD_AGAIN.with(|a| a.set(true));
+    } else {
+        status(
+            &format!("Download of {name} cancelled: that network is not loaded."),
+            true,
+        );
+    }
 }
 
 /// The networks a view needs must already be loaded (see `preload`): waits for a load that is running, says so when there is none.
@@ -1155,6 +1251,7 @@ pub fn main() {
         }
         c.forget();
     });
+    models::wire();
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
@@ -1276,7 +1373,8 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
             true,
         ),
     }
-    let bytes = fetch_bytes(url).await?;
+    // not in this browser (or an older build's copy): the user decides how it comes here
+    let bytes = models::ask(name, url, &want).await?;
     if let Err(e) = keep::put_bytes("fsd-weights", name, &bytes, &want).await {
         status(
             &format!(
@@ -1289,7 +1387,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     Ok(bytes)
 }
 
-async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
+pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
     let r: web_sys::Response = JsFuture::from(win().fetch_with_str(url))
         .await?
         .dyn_into()?;
@@ -1419,8 +1517,8 @@ async fn gpu_matrix_probe(report: &mut String) -> Result<(), JsValue> {
 
 /// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power). Training takes the whole
 /// computer: it is what the user asked it to do.
-fn power_rest(from_file: bool) -> f64 {
-    if learn::training_now(from_file) {
+fn power_rest() -> f64 {
+    if learn::training_now() {
         return 0.0;
     }
     match settings::get("power").as_str() {
@@ -1459,7 +1557,7 @@ async fn load_now() -> Result<(), JsValue> {
     let tier = depth_tier();
     let t0 = now();
     out(&format!(
-        "Downloading the network (about 50 MB) for {}…",
+        "Getting the depth network (from this browser, or you choose how) for {}…",
         backend_name()
     ));
     let weights = net::fetch_model(DEPTH_TIERS[tier].2).await?;
@@ -2143,7 +2241,7 @@ async fn live() -> Result<(), JsValue> {
                         Some((&full, w, h)),
                     );
                     // the ground trainer: a quarter of the time of a picture, never less than 80 ms
-                    learn::tick(from_file, (ema_f * 0.25).clamp(80.0, 600.0));
+                    learn::tick((ema_f * 0.25).clamp(80.0, 600.0));
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
@@ -2210,7 +2308,7 @@ async fn live() -> Result<(), JsValue> {
             pace_video(if idle {
                 None
             } else {
-                Some(ema_f * (1.0 + power_rest(from_file)))
+                Some(ema_f * (1.0 + power_rest()))
             });
         }
         // camera only: no network ran, so do not spin the CPU; about 60 pictures a second is plenty.
@@ -2218,7 +2316,7 @@ async fn live() -> Result<(), JsValue> {
         sleep(if idle {
             16
         } else {
-            (ema_f * power_rest(from_file)) as i32
+            (ema_f * power_rest()) as i32
         })
         .await;
     }
