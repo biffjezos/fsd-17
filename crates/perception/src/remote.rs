@@ -67,7 +67,7 @@ fn page_origin() -> String {
 /// origin, so both reasons are named.
 fn unreachable(base: &str, e: &JsValue) -> JsValue {
     JsValue::from_str(&format!(
-        "The compute server {base} did not answer ({}). Is it running, is the address right, and does its FSD_ORIGIN list this page's origin ({})?",
+        "No answer from {base} ({}). Server off, wrong address, or FSD_ORIGIN lacks {}.",
         err_text(e),
         page_origin()
     ))
@@ -156,10 +156,9 @@ pub(crate) async fn check() -> Result<String, JsValue> {
     })?;
     let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
     Ok(format!(
-        "{} · {} · {} · answered in {:.0} ms",
+        "{} · {} · {:.0} ms",
         field("server"),
         field("backend"),
-        field("describe"),
         now() - t
     ))
 }

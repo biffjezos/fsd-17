@@ -171,7 +171,7 @@ pub(crate) async fn put_making_room(
         let (free, need) = (allowed - used, bytes.len() as f64);
         if free >= need {
             return Err(JsValue::from_str(&format!(
-                "{}. The browser reports {:.0} MB used of {:.0} MB allowed ({:.0} MB free) and the file is {:.0} MB, so a lack of room is not the cause: the browser refused this one write. Nothing was removed.",
+                "{}. Not kept: browser refused the write ({:.0} of {:.0} MB used, {:.0} MB free, file {:.0} MB). Nothing removed.",
                 crate::err_text(&first),
                 used / 1e6,
                 allowed / 1e6,
@@ -211,7 +211,7 @@ pub(crate) async fn put_making_room(
         match put_bytes(name, key, bytes, meta).await {
             Ok(()) => {
                 said(format!(
-                    "The browser's storage was full: {} removed from this browser to keep {key} ({:.0} MB). It downloads again when it is needed.",
+                    "Storage full: removed {} to keep {key} ({:.0} MB).",
                     removed.join(", "),
                     need / 1e6,
                 ));

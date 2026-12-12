@@ -439,7 +439,15 @@ impl Net {
         let mut last = 0.0;
         for _ in 0..2 {
             let t = now();
-            self.run(vec![0.1; self.input_len]).await?;
+            let input = vec![0.1; self.input_len];
+            match &self.remote {
+                Some((spec, _)) if spec.kind == birdseye_core::fsdp::Kind::Seg => {
+                    self.remote_labels(&input).await?;
+                }
+                _ => {
+                    self.run(input).await?;
+                }
+            }
             last = now() - t;
         }
         Ok(last)

@@ -103,7 +103,8 @@ const FILL_W: usize = 128;
 /// Gaps are filled only this close (pixels at `FILL_W`) to something that was drawn: the net completes the picture, it does not invent a
 /// world around it.
 const FILL_REACH: usize = 10;
-const SHIPPED: &str = "trained/fsd-cleaning-network.fsdclean";
+/// The cleaning network we trained, served and kept like the depth graphs (manifest, sha256, kept in the browser): `fetch_weights`.
+const SHIPPED: &str = "pkg-perception/fsd-cleaning-network.fsdclean";
 
 thread_local! {
     static FILL_MS: Cell<f64> = const { Cell::new(0.0) };
@@ -131,7 +132,7 @@ pub(crate) fn ensure_model() {
         let res = if server {
             server_weights(None).await
         } else {
-            crate::fetch_bytes(SHIPPED).await.map_err(|e| err_text(&e)).map(Some)
+            crate::fetch_weights(SHIPPED).await.map_err(|e| err_text(&e)).map(Some)
         };
         LOADING.with(|l| l.set(false));
         let from = if server { "the compute server" } else { "the page" };

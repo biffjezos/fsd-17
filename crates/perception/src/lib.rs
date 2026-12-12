@@ -1606,7 +1606,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| status(&t, true)).await {
         status(
             &format!(
-                "{name} could not be kept in this browser, it downloads again next time: {}",
+                "{name} not kept in this browser: {}",
                 err_text(&e)
             ),
             true,
@@ -1792,6 +1792,8 @@ fn depth_remote_name(tier: usize) -> String {
 async fn load_now() -> Result<(), JsValue> {
     let (want_gpu, want_cpu) = (webgpu(), cpu_place());
     let tier = depth_tier();
+    // the compute setting this load started under: a switch while the weights come in must make the result stale, not be stamped onto it
+    let backend = backend_name();
     let t0 = now();
     if remote::wanted() {
         out("Contacting the compute server…");
@@ -1810,7 +1812,7 @@ async fn load_now() -> Result<(), JsValue> {
             *l.borrow_mut() = Some(Loaded {
                 net,
                 tier,
-                backend: backend_name(),
+                backend,
             })
         });
         stats::with(|s| s.depth_load = format!("{:.0} ms (compute server)", now() - t0));
@@ -1821,14 +1823,14 @@ async fn load_now() -> Result<(), JsValue> {
     }
     out(&format!(
         "Getting the depth network (from this browser, or you choose how) for {}…",
-        backend_name()
+        backend
     ));
     let weights = net::fetch_model(DEPTH_TIERS[tier].2).await?;
     let t1 = now();
     let size = DEPTH_TIERS[tier].1;
     out(&format!(
         "Planning and building the network on {}…",
-        backend_name()
+        backend
     ));
     sleep(30).await;
     let net = net::Net::new(&weights, vec![1, 3, size, size], want_gpu, want_cpu).await?;
@@ -1837,7 +1839,7 @@ async fn load_now() -> Result<(), JsValue> {
         *l.borrow_mut() = Some(Loaded {
             net,
             tier,
-            backend: backend_name(),
+            backend,
         })
     });
     stats::with(|s| {
@@ -1850,7 +1852,7 @@ async fn load_now() -> Result<(), JsValue> {
     });
     out(&format!(
         "Network loaded on {}.\ndownload and read {:.0} ms, plan and build {:.0} ms\nNow pick an image or a video and press Run.",
-        backend_name(),
+        backend,
         t1 - t0,
         t2 - t1
     ));
