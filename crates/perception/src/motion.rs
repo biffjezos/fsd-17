@@ -126,23 +126,12 @@ pub fn step(video: &web_sys::HtmlVideoElement) -> Result<bool, JsValue> {
         return Ok(false);
     }
     LAST_T.with(|l| l.set(t));
-    let (vw, vh) = (video.video_width() as f64, video.video_height() as f64);
+    let (_, _, vw, vh) = crate::source_rect(video);
     let scale = (SHORT_SIDE / vw.min(vh)).min(1.0);
     let (w, h) = (((vw * scale) as u32).max(16), ((vh * scale) as u32).max(16));
     let t_grab = now();
     let ctx = motion_canvas(w, h)?;
-    let source: JsValue = video.clone().into();
-    call(
-        ctx.as_ref(),
-        "drawImage",
-        &[
-            source,
-            0.0.into(),
-            0.0.into(),
-            (w as f64).into(),
-            (h as f64).into(),
-        ],
-    )?;
+    crate::draw_video(&ctx, video, w, h)?;
     let rgba = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
     let grab_ms = now() - t_grab;
     let t0 = now();

@@ -1759,6 +1759,88 @@ async fn run() -> Result<(), JsValue> {
 
 thread_local! {
     static LIVE: Cell<bool> = const { Cell::new(false) };
+    /// Picture area of the video element as fractions (left, top, width, height): a video FILE with black bars baked in is cut
+    /// to its picture; a camera is always the whole frame.
+    static CROP: Cell<(f64, f64, f64, f64)> = const { Cell::new((0.0, 0.0, 1.0, 1.0)) };
+}
+
+/// The picture area of the video element in its own pixels: (left, top, width, height).
+pub(crate) fn source_rect(v: &web_sys::HtmlVideoElement) -> (f64, f64, f64, f64) {
+    let (fx, fy, fw, fh) = CROP.with(Cell::get);
+    let (w, h) = (v.video_width() as f64, v.video_height() as f64);
+    (
+        (fx * w).round(),
+        (fy * h).round(),
+        (fw * w).round().max(1.0),
+        (fh * h).round().max(1.0),
+    )
+}
+
+/// Draws the picture area of the video element scaled to `dw` x `dh`.
+pub(crate) fn draw_video(
+    ctx: &CanvasRenderingContext2d,
+    v: &web_sys::HtmlVideoElement,
+    dw: u32,
+    dh: u32,
+) -> Result<(), JsValue> {
+    let (sx, sy, sw, sh) = source_rect(v);
+    call(
+        ctx.as_ref(),
+        "drawImage",
+        &[
+            v.clone().into(),
+            sx.into(),
+            sy.into(),
+            sw.into(),
+            sh.into(),
+            0.0.into(),
+            0.0.into(),
+            (dw as f64).into(),
+            (dh as f64).into(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Looks for black bars baked into the picked video file in five pictures spread over the clip (a dark scene alone is not a bar:
+/// at most a third of an axis is ever cut) and remembers the picture area in `CROP`. Leaves the clip at its start.
+async fn find_video_bars(v: &web_sys::HtmlVideoElement) -> Result<String, JsValue> {
+    let dur = v.duration();
+    let (w, h) = (v.video_width(), v.video_height());
+    if !dur.is_finite() || w == 0 || h == 0 {
+        return Err("the video has no length or size, so black bars cannot be looked for".into());
+    }
+    let target: web_sys::EventTarget = v.clone().into();
+    let (dw, dh) = shown_size(w, h, 320.0);
+    let (_c, ctx) = canvas("pc-in", dw, dh)?;
+    let mut b = Bars::new(dw as usize, dh as usize);
+    for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        once(&target, "seeked", 5000, || v.set_current_time(dur * f)).await?;
+        draw(&ctx, v.as_ref(), dw, dh)?;
+        b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+    }
+    once(&target, "seeked", 5000, || v.set_current_time(0.0)).await?;
+    let (l, t, pw, ph) = b.picture();
+    CROP.with(|c| {
+        c.set((
+            l as f64 / dw as f64,
+            t as f64 / dh as f64,
+            pw as f64 / dw as f64,
+            ph as f64 / dh as f64,
+        ))
+    });
+    Ok(if (pw as u32, ph as u32) == (dw, dh) {
+        format!("video {w}x{h}, no black bars found")
+    } else {
+        let (_, _, cw, ch) = source_rect(v);
+        format!(
+            "video {w}x{h} -> picture {cw}x{ch} (black bars cut: left {:.0} px, right {:.0}, top {:.0}, bottom {:.0})",
+            l as f64 / dw as f64 * w as f64,
+            (dw as usize - l - pw) as f64 / dw as f64 * w as f64,
+            t as f64 / dh as f64 * h as f64,
+            (dh as usize - t - ph) as f64 / dh as f64 * h as f64
+        )
+    })
 }
 
 /// Opens the back camera into the hidden video element.
@@ -1781,6 +1863,7 @@ async fn start_camera() -> Result<JsValue, JsValue> {
     js_sys::Reflect::set(&c, &"audio".into(), &false.into())?;
     let p: js_sys::Promise = call(&devices, "getUserMedia", &[c.into()])?.dyn_into()?;
     let stream = JsFuture::from(p).await?;
+    CROP.with(|c| c.set((0.0, 0.0, 1.0, 1.0)));
     let v: web_sys::HtmlVideoElement = el("pc-video");
     js_sys::Reflect::set(v.as_ref(), &"srcObject".into(), &stream)?;
     let pl: js_sys::Promise = call(v.as_ref(), "play", &[])?.dyn_into()?;
@@ -1796,7 +1879,7 @@ async fn start_camera() -> Result<JsValue, JsValue> {
 
 /// Opens the picked video file in the hidden video element (paused on its first picture); the live loop reads its frames like a camera's
 /// and sets its speed with `pace_video`.
-/// Black bars baked into a file are not cut here.
+/// Black bars baked into a file are found and cut (`find_video_bars`).
 async fn start_video() -> Result<JsValue, JsValue> {
     let file = el::<HtmlInputElement>("pc-file")
         .files()
@@ -1814,6 +1897,8 @@ async fn start_video() -> Result<JsValue, JsValue> {
         if v.video_width() > 0 {
             // wait on the first picture: the networks may take half a minute to load, and the clip must not run meanwhile
             let _ = call(v.as_ref(), "pause", &[]);
+            let note = find_video_bars(&v).await?;
+            status(&note, false);
             return Ok(JsValue::from_str(&url));
         }
         sleep(50).await;
@@ -1851,9 +1936,10 @@ fn stop_camera(stream: &JsValue) {
 /// The pixels are only read back when a network needs them.
 fn grab_camera(max_w: f64, need_pixels: bool) -> Result<(usize, usize, Vec<u8>), JsValue> {
     let v: web_sys::HtmlVideoElement = el("pc-video");
-    let (dw, dh) = shown_size(v.video_width(), v.video_height(), max_w);
+    let (_, _, sw, sh) = source_rect(&v);
+    let (dw, dh) = shown_size(sw as u32, sh as u32, max_w);
     let (_c, ctx) = canvas("pc-in", dw, dh)?;
-    draw(&ctx, v.as_ref(), dw, dh)?;
+    draw_video(&ctx, &v, dw, dh)?;
     HAVE_FRAME.with(|f| f.set(true));
     let data = if need_pixels {
         ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0
