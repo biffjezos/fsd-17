@@ -10,6 +10,7 @@
 .bi-crosshair::before{content:"\f769"}
 .bi-film::before{content:"\f3c3"}
 .bi-fullscreen::before{content:"\f3df"}
+.bi-fullscreen-exit::before{content:"\f3de"}
 .bi-gpu-card::before{content:"\f6e2"}
 .bi-info-circle::before{content:"\f431"}
 .bi-layers::before{content:"\f45b"}
@@ -17,10 +18,12 @@
 .bi-map::before{content:"\f47f"}
 .bi-moon-stars::before{content:"\f496"}
 .bi-palette::before{content:"\f4b1"}
+.bi-pause-fill::before{content:"\f4c3"}
 .bi-play-fill::before{content:"\f4f4"}
 .bi-rulers::before{content:"\f523"}
 .bi-skip-end-fill::before{content:"\f557"}
 .bi-skip-start-fill::before{content:"\f563"}
 .bi-sliders2::before{content:"\f789"}
+.bi-speedometer2::before{content:"\f580"}
 .bi-stop-fill::before{content:"\f592"}
 .bi-tools::before{content:"\f5db"}
