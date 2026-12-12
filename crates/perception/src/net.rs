@@ -15,7 +15,6 @@
 //! The user's setting Compute (auto / CPU only / WebGPU only) decides which places exist; a place that cannot start is an error, never a
 //! reason to run somewhere else.
 use crate::*;
-#[cfg(feature = "gpu")]
 use fsd_nn::onnx::Model;
 #[cfg(feature = "gpu")]
 use fsd_nn::plan::Plan;
@@ -85,16 +84,28 @@ fn wait_ms(p: Place) -> f64 {
 /// The weights of a network: the ONNX file's bytes (kept in the browser, see `fetch_weights`). Each place parses them into its own plan.
 pub(crate) struct Weights {
     pub bytes: Vec<u8>,
+    /// the checkpoint (`.safetensors`, from the network's original source) a graph file takes its weights from, when it names one
+    pub extra: Option<Vec<u8>>,
     pub name: String,
 }
 
-/// The ONNX file `name` from the page's package directory.
+/// The ONNX file `name` from the page's package directory and, when it is a graph without weights (`fsd.weights`), the weights file it
+/// names (from its original source; the user decides how it comes here, see `models`).
 pub(crate) async fn fetch_model(name: &str) -> Result<Weights, JsValue> {
     let bytes = fetch_weights(&format!("pkg-perception/{name}")).await?;
+    let wname = Model::from_bytes(&bytes)
+        .map_err(|e| JsValue::from_str(&format!("{name}: {e}")))?
+        .weights_name()
+        .map(str::to_string);
+    let extra = match wname {
+        Some(w) => Some(fetch_weights(&format!("pkg-perception/{w}")).await?),
+        None => None,
+    };
     // let the page repaint before the long, blocking steps that follow
     sleep(30).await;
     Ok(Weights {
         bytes,
+        extra,
         name: name.to_string(),
     })
 }
@@ -203,7 +214,7 @@ impl Net {
                 return Ok(None);
             }
             let r = cpu_worker::remote().ok_or("the CPU worker is not running")?;
-            r.load(&w.bytes, &shape, &w.name)
+            r.load(&w.bytes, w.extra.as_deref(), &shape, &w.name)
                 .await
                 .map(|(id, _work)| Some(id))
                 .map_err(|e| {
@@ -218,7 +229,7 @@ impl Net {
             let card = card().await?;
             // let the CPU worker's message go out before this thread is busy planning
             sleep(0).await;
-            let model = Model::from_bytes(&w.bytes)
+            let model = Model::from_parts(&w.bytes, w.extra.as_deref())
                 .map_err(|e| JsValue::from_str(&format!("{}: {e}", w.name)))?;
             let plan = Plan::from_model(model, &shape)
                 .map_err(|e| JsValue::from_str(&format!("{}: {e}", w.name)))?;
@@ -340,6 +351,17 @@ impl Net {
                 t(Place::Cpu)
             ),
         }
+    }
+
+    /// Time of one pass on a made-up picture (the second of two: the first compiles the card's shaders), through the scheduler like a real pass.
+    pub(crate) async fn bench_ms(self: &Arc<Self>) -> Result<f64, JsValue> {
+        let mut last = 0.0;
+        for _ in 0..2 {
+            let t = now();
+            self.run(vec![0.1; self.input_len]).await?;
+            last = now() - t;
+        }
+        Ok(last)
     }
 
     fn record(&self, p: Place, ms: f64) {

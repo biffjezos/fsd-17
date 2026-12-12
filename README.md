@@ -115,7 +115,7 @@ The view selector at the bottom left shows the active view; a tap goes to the ne
 
 The menu holds the settings:
 
-- **Model**: run on CPU or WebGPU; CPU threads (all cores or half); depth size (Phone 196 px, Standard 266 px); depth scene (outdoors or indoors, downloads only that network); segmentation size (Phone or Standard); which networks run follows the view on the screen.
+- **Model**: run on CPU or WebGPU; CPU threads (all cores or half); depth size (196 px, 266 px, 518 px, 518 px Base; the app starts with the smallest and offers a bigger one when its speed test says this device runs it near real time); depth scene (outdoors or indoors, downloads only that network); segmentation size (Phone or Standard); which networks run follows the view on the screen.
 - **Input**: camera or a video file from the phone.
 - **Display**: speed on or off, km/h or mph; full screen.
 - **Motion** (experimental): estimates how the camera turns and moves from consecutive pictures.

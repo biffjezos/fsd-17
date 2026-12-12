@@ -2,13 +2,13 @@
 //   node tools/test_model_dialog.mjs         (needs web/pkg-perception built, headless Chromium, the page's own server)
 // Limits, written BEFORE the first run:
 //  A (fresh browser, Depth size 518 stored, CPU):
-//    1 the dialog opens for metric_outdoor_518.onnx and no .onnx file was fetched before a button was pressed (only a one-byte range request for the size)
+//    1 the dialog opens for depth_anything_v2_metric_outdoor_base.safetensors (the original-source weights; the 0.2 MB graph comes with the page, silently) and nothing over 2 MB was fetched from the server before a button was pressed (only a one-byte range request for the size)
 //    2 the dialog and its X are inside the screen at 390x844 and at 820x280
 //    3 a wrong file is refused with a message about the sha256 and the dialog stays
 //    4 the X returns Depth size and Depth scene to their defaults (stored too), says so, and the dialog asks for the DEFAULT network
 //    5 the X on the default network leaves the networks not loaded, with an error, and the status bar icon says so
 //  B (fresh browser, defaults, CPU):
-//    6 the depth network chosen from its file loads (dialog closes, next dialog asks for the segmentation network)
+//    6 (set SAFETENSORS=<outdoor small model.safetensors>) the depth network chosen from its file loads (dialog closes, next dialog asks for the segmentation network)
 //    7 "Download and save to file" delivers a file with the sha256 of the server's file, and the network loads: "Networks loaded"
 //    8 the status bar network icon is green after loading
 //    9 after a reload nothing is asked and nothing is downloaded again
@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const web = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.json': 'application/json' };
-let onnxGets = 0, onnxRanges = 0;
+let onnxGets = 0, onnxRanges = 0, bigGets = 0;
 const server = http.createServer((q, r) => {
   const f = path.join(web, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
@@ -34,7 +34,7 @@ const server = http.createServer((q, r) => {
       onnxRanges++;
       r.statusCode = 206; r.setHeader('content-range', `bytes 0-0/${d.length}`); r.setHeader('content-length', 1); r.end(d.subarray(0, 1)); return;
     }
-    if (f.endsWith('.onnx')) onnxGets++;
+    if (f.endsWith('.onnx')) { onnxGets++; if (d.length > 2e6) bigGets++; }
     r.setHeader('content-length', d.length);
     r.end(d);
   });
@@ -64,11 +64,11 @@ const status = (page) => page.textContent('#fsd-status-t');
 
 // ---- A
 {
-  const { ctx, page } = await start({ 'fsd-depthsize': '2' });
-  await waitDlg(page, 'metric_outdoor_518.onnx').catch(() => {});
-  check((await dlgName(page)) === 'metric_outdoor_518.onnx', '1 the dialog asks for metric_outdoor_518.onnx', await dlgName(page));
+  const { ctx, page } = await start({ 'fsd-depthsize': '3' });
+  await waitDlg(page, 'depth_anything_v2_metric_outdoor_base.safetensors').catch(() => {});
+  check((await dlgName(page)) === 'depth_anything_v2_metric_outdoor_base.safetensors', '1 the dialog asks for depth_anything_v2_metric_outdoor_base.safetensors', await dlgName(page));
   await page.waitForTimeout(1500);
-  check(onnxGets === 0, '1 no .onnx fetched before a button is pressed', 'full GET ' + onnxGets + ', size probes ' + onnxRanges);
+  check(bigGets === 0, '1 nothing big fetched before a button is pressed (only the 0.2-0.7 MB graph files of the page)', 'full GET ' + onnxGets + ', size probes ' + onnxRanges);
   const geom = () => page.evaluate(() => {
     const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.x, b.y, b.right, b.bottom]; };
     return { vw: innerWidth, vh: innerHeight, dlg: r('model-dlg'), close: r('md-close'), save: r('md-save'), file: r('md-file') };
@@ -81,28 +81,28 @@ const status = (page) => page.textContent('#fsd-status-t');
     check(inside(g.close) && inside(g.save) && inside(g.file), `2 X and both buttons inside ${w}x${h}`, JSON.stringify([g.close, g.save, g.file].map((b) => b.map(Math.round))));
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.setInputFiles('#md-input', { name: 'wrong.onnx', mimeType: 'application/octet-stream', buffer: Buffer.from('not a network at all') });
+  await page.setInputFiles('#md-input', { name: 'wrong.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.from('not a network at all') });
   await page.waitForFunction(() => /not the one the server publishes/.test(document.getElementById('md-msg').textContent), null, { timeout: 10000 }).catch(() => {});
-  check(/not the one the server publishes/.test(await page.textContent('#md-msg')) && (await dlgName(page)) === 'metric_outdoor_518.onnx', '3 a wrong file is refused and the dialog stays', (await page.textContent('#md-msg')).slice(0, 90));
+  check(/not the one the server publishes/.test(await page.textContent('#md-msg')) && (await dlgName(page)) === 'depth_anything_v2_metric_outdoor_base.safetensors', '3 a wrong file is refused and the dialog stays', (await page.textContent('#md-msg')).slice(0, 90));
   await page.dispatchEvent('#md-close', 'click');
-  await waitDlg(page, 'metric_outdoor_266.onnx', 20000).catch(() => {});
+  await waitDlg(page, 'depth_anything_v2_metric_outdoor_small.safetensors', 20000).catch(() => {});
   const stored = await page.evaluate(() => [localStorage.getItem('fsd-depthsize'), localStorage.getItem('fsd-scene')]);
   const st = await status(page);
-  check((await dlgName(page)) === 'metric_outdoor_266.onnx' && stored[0] === '1' && (stored[1] === null || stored[1] === 'outdoor'), '4 X returns the depth setting to its default and asks for the default network', 'stored ' + JSON.stringify(stored) + ', dialog ' + (await dlgName(page)) + ', status "' + st + '"');
+  check((await dlgName(page)) === 'depth_anything_v2_metric_outdoor_small.safetensors' && stored[0] === '0' && (stored[1] === null || stored[1] === 'outdoor'), '4 X returns the depth setting to its default and asks for the default network', 'stored ' + JSON.stringify(stored) + ', dialog ' + (await dlgName(page)) + ', status "' + st + '"');
   await page.dispatchEvent('#md-close', 'click');
   await page.waitForFunction(() => /cancelled/i.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 20000 }).catch(() => {});
   const net = await page.evaluate(() => ({ cls: document.getElementById('sb-net').className, title: document.getElementById('sb-net').title }));
   check(/cancelled/i.test(await status(page)) && (await dlgName(page)) === '' && /bad/.test(net.cls), '5 X on the default leaves the network unloaded with an error and the icon says so', '"' + (await status(page)) + '" | ' + net.cls + ' | ' + net.title);
-  check(onnxGets === 0, 'A: still no .onnx download in A', 'GET ' + onnxGets);
+  check(bigGets === 0, 'A: still no big download in A', 'GET ' + onnxGets);
   await ctx.close();
 }
 
 // ---- B
 {
-  const { ctx, page } = await start({ 'fsd-segsize': '0', 'fsd-depthsize': '0' });
-  await waitDlg(page, 'metric_outdoor_196.onnx').catch(() => {});
-  check((await dlgName(page)) === 'metric_outdoor_196.onnx', 'B the dialog asks for the depth network of the setting', await dlgName(page));
-  await page.setInputFiles('#md-input', model('metric_outdoor_196.onnx'));
+  const { ctx, page } = await start({ 'fsd-segsize': '0', 'fsd-depthsize': '0', 'fsd-offers-no': 'd1 d2 d3 s1' });
+  await waitDlg(page, 'depth_anything_v2_metric_outdoor_small.safetensors').catch(() => {});
+  check((await dlgName(page)) === 'depth_anything_v2_metric_outdoor_small.safetensors', 'B the dialog asks for the depth network of the setting', await dlgName(page));
+  await page.setInputFiles('#md-input', process.env.SAFETENSORS || '/tmp/claude-0/s/466049834454/scratchpad/big/Small/hf/model.safetensors');
   await waitDlg(page, 'segformer_cityscapes_b0.onnx', 120000).catch(() => {});
   check((await dlgName(page)) === 'segformer_cityscapes_b0.onnx', '6 the depth network chosen from its file loads; the segmentation network is asked for next', await dlgName(page));
   const segHost = await page.textContent('#md-text');

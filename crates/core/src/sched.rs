@@ -33,6 +33,26 @@ pub fn pick_other(default: PlaceState, other: PlaceState, margin: f64) -> bool {
     other.wait_ms + t_other < margin * (default.wait_ms + t_default)
 }
 
+/// A bigger network that this machine should be offered, or None. `gmac[i]` is the work of size `i` (sizes are in ascending order of work),
+/// `current` the size now chosen and `measured_ms` the time of one of its passes on this machine (the best place). The time of a bigger
+/// size is predicted from the work (time x work ratio): measured on this machine's CPU, 196 -> 266 -> 518 px took 0.61 / 1.2 / 6.0 s and the
+/// ratio of the work is 1.0 / 1.93 / 9.4. The largest size whose predicted time is at most `limit_ms` and that is not `declined` wins.
+pub fn offer_size(
+    gmac: &[f64],
+    current: usize,
+    measured_ms: f64,
+    limit_ms: f64,
+    declined: &dyn Fn(usize) -> bool,
+) -> Option<(usize, f64)> {
+    if current >= gmac.len() || measured_ms.is_nan() || measured_ms <= 0.0 || gmac[current] <= 0.0 {
+        return None;
+    }
+    (current + 1..gmac.len())
+        .rev()
+        .map(|i| (i, measured_ms * gmac[i] / gmac[current]))
+        .find(|&(i, ms)| ms <= limit_ms && !declined(i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +153,24 @@ mod tests {
         ));
         // only the default exists
         assert!(!pick_other(st(true, None, 0.0), st(false, None, 0.0), M));
+    }
+
+    #[test]
+    fn offers_the_largest_size_that_is_fast_enough() {
+        let g = [6.0, 12.0, 60.0, 220.0];
+        let none = |_: usize| false;
+        // 100 ms at size 0: size 1 = 200 ms, size 2 = 1000 ms, size 3 = 3667 ms
+        assert_eq!(offer_size(&g, 0, 100.0, 500.0, &none).map(|x| x.0), Some(1));
+        assert_eq!(offer_size(&g, 0, 100.0, 1000.0, &none).map(|x| x.0), Some(2));
+        assert_eq!(offer_size(&g, 0, 100.0, 5000.0, &none).map(|x| x.0), Some(3));
+        // too slow for any bigger size
+        assert_eq!(offer_size(&g, 0, 400.0, 500.0, &none), None);
+        // a declined size is skipped, the next smaller one that fits is offered instead
+        assert_eq!(offer_size(&g, 0, 100.0, 1000.0, &|i| i == 2).map(|x| x.0), Some(1));
+        // the biggest size has nothing above it; nonsense measurements offer nothing
+        assert_eq!(offer_size(&g, 3, 10.0, 500.0, &none), None);
+        assert_eq!(offer_size(&g, 0, f64::NAN, 500.0, &none), None);
+        let (_, ms) = offer_size(&g, 1, 50.0, 500.0, &none).unwrap();
+        assert!((ms - 50.0 * 220.0 / 12.0).abs() < 1e-9 || ms <= 500.0);
     }
 }

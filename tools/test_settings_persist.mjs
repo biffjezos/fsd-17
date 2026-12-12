@@ -121,7 +121,7 @@ const groupOf = (k) => k;
   check('5 invalid stored value falls back to the default', th === 'all', th);
   // 6 no stray keys
   const keys = await page.evaluate(() => Object.keys(localStorage));
-  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|motion|camheight|fov-long|units|speed|ui-[a-z]+|quiet-list|quiet-show|dev|train|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source)$/.test(k);
+  const known = (k) => k.startsWith('fsd-ground-') || /^fsd-(compute|threads|scene|depthsize|segsize|motion|camheight|fov-long|units|speed|ui-[a-z]+|quiet-list|quiet-show|dev|train|freeze|trainsize|trainarch|trainseg|trainwhere|view|setview|source|offers-no)$/.test(k);
   const stray = keys.filter((k) => !known(k) && !/^fsd-(ground-view|ground-size|ground-arch|view-[a-z]+|map|cam-height|depth-tier|seg-tier|ui-sw-.+|playlist|ground-reuse|yt-show)$/.test(k));
   check('6 no storage key outside the settings table', stray.length === 0, stray.join(','));
   await ctx.close();

@@ -28,23 +28,29 @@ mod models;
 mod mesh;
 mod motion;
 mod net;
+mod offer;
 mod quiet;
 mod render;
 mod seg;
 mod settings;
 mod stats;
 
-/// Depth networks: name, square input size, weights file. Index = 3 x (indoor) + size (0 = 196 px, 1 = 266 px, 2 = 518 px).
+/// Depth networks: name, square input size, graph file. Index = 4 x (indoor) + size (0 = 196 px, 1 = 266 px, 2 = 518 px, 3 = 518 px Base).
+/// The graph files (a few hundred KB each, made by `tools/make_depth_graphs.py`) are stored with the page; the weights are the published
+/// checkpoint (`depth_anything_v2_metric_<scene>_<small|base>.safetensors`), which the page downloads from its original source (Hugging
+/// Face) once and keeps in the browser, shared by the sizes of one scene.
 /// The outdoor and indoor networks have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor,
 /// 20 m indoor). The 518 px files are the same small network exported for a 518 px input (the size it was trained at): about 5x the
 /// work of 266 px, much sharper depth (12 Dec 2026 comparison in CLAUDE.md).
-const DEPTH_TIERS: [(&str, usize, &str); 6] = [
-    ("Outdoor 196 px", 196, "metric_outdoor_196.onnx"),
-    ("Outdoor 266 px", 266, "metric_outdoor_266.onnx"),
-    ("Outdoor 518 px", 518, "metric_outdoor_518.onnx"),
-    ("Indoor 196 px", 196, "metric_indoor_196.onnx"),
-    ("Indoor 266 px", 266, "metric_indoor_266.onnx"),
-    ("Indoor 518 px", 518, "metric_indoor_518.onnx"),
+const DEPTH_TIERS: [(&str, usize, &str); 8] = [
+    ("Outdoor 196 px", 196, "depth_outdoor_small_196.onnx"),
+    ("Outdoor 266 px", 266, "depth_outdoor_small_266.onnx"),
+    ("Outdoor 518 px", 518, "depth_outdoor_small_518.onnx"),
+    ("Outdoor 518 px Base", 518, "depth_outdoor_base_518.onnx"),
+    ("Indoor 196 px", 196, "depth_indoor_small_196.onnx"),
+    ("Indoor 266 px", 266, "depth_indoor_small_266.onnx"),
+    ("Indoor 518 px", 518, "depth_indoor_small_518.onnx"),
+    ("Indoor 518 px Base", 518, "depth_indoor_base_518.onnx"),
 ];
 
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -832,11 +838,16 @@ fn stop_gps() {
     GPS_NOTE.with(|n| n.borrow_mut().clear());
 }
 
+/// The loaded depth network, when there is one.
+pub(crate) fn loaded_net() -> Option<std::sync::Arc<net::Net>> {
+    LOADED.with(|l| l.borrow().as_ref().map(|x| x.net.clone()))
+}
+
 /// Index into `DEPTH_TIERS` of the chosen scene and size.
 fn depth_tier() -> usize {
     settings::index("depthsize")
         + if settings::is("scene", "indoor") {
-            3
+            4
         } else {
             0
         }
@@ -1036,6 +1047,7 @@ fn preload() {
                 Ok(()) => {
                     NET_STATE.with(|n| n.set(2));
                     status("Networks loaded", false);
+                    offer::schedule();
                 }
                 Err(e) if models::cancelled(&e).is_some() => {
                     NET_STATE.with(|n| n.set(3));
@@ -1064,7 +1076,9 @@ fn cancelled_download(name: &str) {
     let off_default = depth_keys
         .iter()
         .any(|k| settings::get(k) != settings::default_of(k));
-    if name.starts_with("metric_") && off_default {
+    if name.starts_with("depth_anything_") && off_default {
+        // the size that was asked for is not offered again
+        offer::decline(&format!("d{}", settings::index("depthsize")));
         for k in depth_keys {
             settings::set(k, settings::default_of(k));
         }
@@ -1251,6 +1265,7 @@ pub fn main() {
         c.forget();
     });
     models::wire();
+    offer::wire();
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
@@ -1354,6 +1369,9 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     let manifest = js_sys::JSON::parse(&fetch_text_fresh(&format!("{dir}/weights.json")).await?)?;
     // an entry is the sha256 of a file stored next to the page, or {sha256, url} of a file that lives at its original source
     let entry = get(&manifest, name);
+    // a file stored with the page is one of ours (the depth graphs are a few hundred KB): it comes without a question; a file at its original
+    // source is third party and big: the user decides how it comes here (`models::ask`)
+    let ours = entry.as_string().is_some();
     let (want, url) = match entry.as_string() {
         Some(sha) => (sha, url.to_string()),
         None => match (get(&entry, "sha256").as_string(), get(&entry, "url").as_string()) {
@@ -1384,7 +1402,18 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         ),
     }
     // not in this browser (or an older build's copy): the user decides how it comes here
-    let bytes = models::ask(name, url, &want).await?;
+    let bytes = if ours {
+        let b = fetch_bytes(url).await?;
+        let got = models::sha256_hex(&b).await?;
+        if got != want {
+            return Err(JsValue::from_str(&format!(
+                "{name} from this server has sha256 {got}, the manifest says {want}"
+            )));
+        }
+        b
+    } else {
+        models::ask(name, url, &want).await?
+    };
     if let Err(e) = keep::put_bytes("fsd-weights", name, &bytes, &want).await {
         status(
             &format!(

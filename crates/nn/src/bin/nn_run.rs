@@ -1,11 +1,11 @@
-//! `nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32>`: runs a network on the CPU (a measuring tool for the tests against onnxruntime).
+//! `nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32> [weights.safetensors]`: runs a network on the CPU (a measuring tool for the tests against onnxruntime).
 use fsd_nn::{onnx::Model, plan::Plan};
 use std::time::Instant;
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() != 5 {
-        return Err("usage: nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32>".into());
+    if a.len() != 5 && a.len() != 6 {
+        return Err("usage: nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32> [weights.safetensors]".into());
     }
     let bytes = std::fs::read(&a[1]).map_err(|e| e.to_string())?;
     let shape: Vec<usize> = a[3]
@@ -20,7 +20,12 @@ fn main() -> Result<(), String> {
         .map(|c| f32::from_le_bytes(*c))
         .collect();
     let t = Instant::now();
-    let model = Model::from_bytes(&bytes)?;
+    let mut model = Model::from_bytes(&bytes)?;
+    if let Some(w) = a.get(5) {
+        let wb = std::fs::read(w).map_err(|e| e.to_string())?;
+        let n = model.link_weights(&fsd_nn::safetensors::Safetensors::parse(&wb)?)?;
+        eprintln!("{n} tensors from {w}");
+    }
     let plan = Plan::new(&model, &shape)?;
     eprintln!(
         "planned in {:?}: {} steps, {} weights, {:.2} GMAC",

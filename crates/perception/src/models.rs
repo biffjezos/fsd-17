@@ -117,7 +117,7 @@ pub(crate) fn wire() {
     c.forget();
 }
 
-async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
+pub(crate) async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
     let subtle = get(&get(&win().into(), "crypto"), "subtle");
     if subtle.is_undefined() {
         return Err("this page has no crypto.subtle (it needs a secure page)".into());

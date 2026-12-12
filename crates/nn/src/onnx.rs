@@ -30,6 +30,8 @@ pub struct Model {
     /// graph inputs that are not initializers: name and dimensions (0 = free)
     pub inputs: Vec<(String, Vec<usize>)>,
     pub outputs: Vec<String>,
+    /// the model's metadata_props (key, value)
+    pub metadata: HashMap<String, String>,
 }
 
 struct Reader<'a> {
@@ -132,7 +134,7 @@ fn push_ints(out: &mut Vec<i64>, v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn f16_to_f32(h: u16) -> f32 {
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
     let (s, e, m) = (
         u32::from(h >> 15),
         u32::from((h >> 10) & 0x1f),
@@ -351,14 +353,33 @@ impl Model {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut r = Reader::new(bytes);
         let mut graph: Option<&[u8]> = None;
+        let mut meta = HashMap::new();
         while !r.done() {
             let (n, v) = r.field()?;
-            if n == 7 {
-                graph = Some(v.bytes()?);
+            match n {
+                7 => graph = Some(v.bytes()?),
+                // metadata_props: StringStringEntryProto { key = 1, value = 2 }
+                14 => {
+                    let mut e = Reader::new(v.bytes()?);
+                    let (mut k, mut val) = (String::new(), String::new());
+                    while !e.done() {
+                        let (n, v) = e.field()?;
+                        match n {
+                            1 => k = v.text()?,
+                            2 => val = v.text()?,
+                            _ => {}
+                        }
+                    }
+                    meta.insert(k, val);
+                }
+                _ => {}
             }
         }
         let mut g = Reader::new(graph.ok_or("the file has no graph")?);
-        let mut m = Model::default();
+        let mut m = Model {
+            metadata: meta,
+            ..Model::default()
+        };
         let mut inputs = vec![];
         while !g.done() {
             let (n, v) = g.field()?;
@@ -378,6 +399,45 @@ impl Model {
             .filter(|(n, _)| !m.initializers.contains_key(n))
             .collect();
         Ok(m)
+    }
+
+    /// A graph file and, when the graph says it needs one (`fsd.weights`), the checkpoint that holds its weights.
+    pub fn from_parts(graph: &[u8], weights: Option<&[u8]>) -> Result<Self, String> {
+        let mut m = Self::from_bytes(graph)?;
+        match (m.weights_name().map(str::to_string), weights) {
+            (Some(_), Some(w)) => {
+                m.link_weights(&crate::safetensors::Safetensors::parse(w)?)?;
+            }
+            (Some(n), None) => return Err(format!("the graph needs the weights file {n}, none was given")),
+            (None, _) => {}
+        }
+        Ok(m)
+    }
+
+    /// The name of the weights file this graph needs (`fsd.weights`), when its weights are not stored inside it.
+    pub fn weights_name(&self) -> Option<&str> {
+        self.metadata.get("fsd.weights").map(String::as_str)
+    }
+
+    /// Fills the tensors a graph file leaves out from a published checkpoint. `fsd.map` has one line per tensor:
+    /// `graph name <TAB> checkpoint key <TAB> T` where T = 1 means the graph holds the checkpoint tensor transposed.
+    pub fn link_weights(&mut self, st: &crate::safetensors::Safetensors) -> Result<usize, String> {
+        let map = self
+            .metadata
+            .get("fsd.map")
+            .ok_or("this graph has no fsd.map: it does not take weights from a checkpoint")?
+            .clone();
+        let mut n = 0;
+        for line in map.lines().filter(|l| !l.trim().is_empty()) {
+            let mut p = line.split('\t');
+            let (name, key, t) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or("0"));
+            if name.is_empty() || key.is_empty() {
+                return Err(format!("fsd.map: a line is not 'name, key, T': {line}"));
+            }
+            self.initializers.insert(name.to_string(), st.tensor(key, t.trim() == "1")?);
+            n += 1;
+        }
+        Ok(n)
     }
 }
 

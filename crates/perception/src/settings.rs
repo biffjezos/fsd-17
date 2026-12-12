@@ -61,8 +61,8 @@ pub static DEFS: &[Def] = &[
     choice("source", "cam", &["cam", "file"]),
     // the networks
     choice("scene", "outdoor", &["outdoor", "indoor"]),
-    choice("depthsize", "1", &["0", "1", "2"]),
-    choice("segsize", "1", &["0", "1"]),
+    choice("depthsize", "0", &["0", "1", "2", "3"]),
+    choice("segsize", "0", &["0", "1"]),
     // how much of the computer the live loop may use: it rests this many times the length of a picture before the next one
     choice("power", "balanced", &["full", "balanced", "saving"]),
     choice("motion", "off", &["off", "on"]),
@@ -96,6 +96,8 @@ pub static DEFS: &[Def] = &[
     flag("ui-qtitle", true),
     // quiet view
     text("quiet-list", ""),
+    // sizes of a bigger network the user said "not now" to (tags such as "d2 s1", see offer.rs)
+    text("offers-no", ""),
     flag("quiet-show", false),
     // development mode and training
     flag("dev", false),

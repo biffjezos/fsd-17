@@ -47,7 +47,7 @@ check(/Networks loaded/.test(await page.textContent('#fsd-status-t')), 'networks
 
 // 3. the weights stay in the browser
 const first = weightDownloads;
-check(first >= 2, 'first start downloaded the weights (' + first + ' files)');
+check(first >= 1, 'first start fetched the depth graph from this server (the weights come from their original source) (' + first + ' files)');
 await page.reload(); await ready();
 await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
 check(weightDownloads === first, 'second start downloaded no weights file (' + (weightDownloads - first) + ' more)');

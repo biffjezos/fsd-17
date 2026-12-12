@@ -203,6 +203,20 @@ pub async fn prepare(portrait: bool) -> Result<(), JsValue> {
     ensure_net(tier(), portrait).await.map(|_| ())
 }
 
+/// Time of one pass of the chosen size on this machine (any orientation that is built).
+pub async fn bench_ms() -> Result<Option<f64>, JsValue> {
+    let t = tier();
+    let net = SEG.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|st| st.nets.iter().find(|((x, _), _)| *x == t).map(|(_, n)| n.clone()))
+    });
+    match net {
+        Some(n) => n.bench_ms().await.map(Some),
+        None => Ok(None),
+    }
+}
+
 /// Runs the chosen tier once on an RGBA picture. `ready()` must have been awaited.
 pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let tier = tier();

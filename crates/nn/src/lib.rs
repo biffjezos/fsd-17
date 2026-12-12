@@ -4,4 +4,5 @@ pub mod gemm;
 pub mod onnx;
 pub mod ops;
 pub mod plan;
+pub mod safetensors;
 pub mod tensor;

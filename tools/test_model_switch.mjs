@@ -44,14 +44,15 @@ await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 2000
 const loaded = () => page.waitForFunction(() => /Networks loaded|failed|cancelled/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 300000 });
 const pick = async (v) => { await page.evaluate(() => { document.getElementById('fsd-status-t').textContent = ''; }); await page.dispatchEvent('[data-group=depthsize][data-value="' + v + '"]', 'click'); await page.waitForTimeout(300); await loaded(); };
 await loaded();
-const names = { 0: 'metric_outdoor_196.onnx', 1: 'metric_outdoor_266.onnx', 2: 'metric_outdoor_518.onnx' };
+const names = { 0: 'depth_outdoor_small_196.onnx', 1: 'depth_outdoor_small_266.onnx', 2: 'depth_outdoor_small_518.onnx' };
+const WEIGHTS = 'depth_anything_v2_metric_outdoor_small.safetensors'; // the three sizes share this one file
 for (const v of [0, 2]) await pick(v);
 await pick(1);
-check(Object.values(names).every((n) => gets[n] === 1) && Object.values(names).every((n) => dialogs.filter((d) => d === n).length === 1), '1 each size asked once and downloaded once', JSON.stringify(gets) + ' dialogs ' + JSON.stringify(dialogs));
+check(Object.values(names).every((n) => gets[n] === 1) && dialogs.filter((d) => d === WEIGHTS).length === 1, '1 the three sizes ask for their shared weights once (their small graphs come with the page)', JSON.stringify(gets) + ' dialogs ' + JSON.stringify(dialogs));
 const g0 = JSON.stringify(gets), d0 = dialogs.length;
 const times = [];
 for (const v of [0, 2, 1, 0]) {
-  const t = Date.now(); await pick(v); times.push(`${names[v].replace('metric_outdoor_', '').replace('.onnx', '')}: ${((Date.now() - t) / 1000).toFixed(1)} s`);
+  const t = Date.now(); await pick(v); times.push(`${names[v].replace('depth_outdoor_small_', '').replace('.onnx', '')}: ${((Date.now() - t) / 1000).toFixed(1)} s`);
   await page.waitForTimeout(100);
   check(/Networks loaded/.test(await page.textContent('#fsd-status-t')), '3 switch to ' + names[v] + ' ends with Networks loaded');
 }

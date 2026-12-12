@@ -67,12 +67,24 @@ for p in "${pids[@]}"; do wait "$p" || fail=1; done
 # --- the networks the page downloads: the ONNX files themselves (the page reads and plans them; fp16 weights are widened to fp32 when they
 # are loaded, so no conversion step exists), and a manifest with their sha256 so the page keeps them in the browser and downloads again
 # only when the file changed ---
-cp ../../web/models/metric_outdoor_196.onnx ../../web/models/metric_outdoor_266.onnx ../../web/models/metric_indoor_196.onnx ../../web/models/metric_indoor_266.onnx ../../web/models/metric_outdoor_518.onnx ../../web/models/metric_indoor_518.onnx "$OUT/"
+cp ../../web/models/depth_*.onnx "$OUT/"
+# The depth networks' weights are NOT stored with the page either: the graph files above name the published checkpoint they need
+# (`fsd.weights`), and the manifest says where that file is (Hugging Face, pinned revision) and which sha256 to expect. The Base weights are
+# CC-BY-NC (not for commercial use): the page downloads them only when the user chooses that size, and nothing of them is in this repository.
+HF=https://huggingface.co/depth-anything
+DA_OUT_S="$HF/Depth-Anything-V2-Metric-Outdoor-Small-hf/resolve/fd2c22027eaf20374204f14099b8341e1925ad39/model.safetensors"
+DA_IN_S="$HF/Depth-Anything-V2-Metric-Indoor-Small-hf/resolve/8078d68a9c75a972131914f6afd0c1723be0da7f/model.safetensors"
+DA_OUT_B="$HF/Depth-Anything-V2-Metric-Outdoor-Base-hf/resolve/5b575fded0346068343a6d96d0ce3ab6dbc9fb49/model.safetensors"
+DA_IN_B="$HF/Depth-Anything-V2-Metric-Indoor-Base-hf/resolve/c6d9784685727bfc6d0a7b5452ce94afaee1e7f5/model.safetensors"
 # The segmentation network is NOT served from here: the page downloads it from its original source (Hugging Face, pinned revision), and the
 # manifest only says where and which sha256 to expect. Only networks we made ourselves are stored with the page.
 SEG_REV=64e537ca2bf6bf2afc13727ee6bb61cfca9e1048
 SEG_SHA=142427caa45a47d57d5bd23b62c3bfc852fa7df0c6c2291c5ef34f581fa406bf
 SEG_URL="https://huggingface.co/Xenova/segformer-b0-finetuned-cityscapes-1024-1024/resolve/$SEG_REV/onnx/model.onnx"
-( cd "$OUT" && { echo "{"; for f in metric_*.onnx; do printf '  "%s": "%s",\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done
+( cd "$OUT" && { echo "{"; for f in depth_*.onnx; do printf '  "%s": "%s",\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done
+    printf '  "depth_anything_v2_metric_outdoor_small.safetensors": {"sha256": "ad065c77a7421ca55159a1f0db9433397a607690f2d76bb8a6fc54b1be7a3124", "url": "%s"},\n' "$DA_OUT_S"
+    printf '  "depth_anything_v2_metric_indoor_small.safetensors": {"sha256": "e990eb82fbf11b05b7813261196a2b841bdcf5a05f64396724a8987fa90504a3", "url": "%s"},\n' "$DA_IN_S"
+    printf '  "depth_anything_v2_metric_outdoor_base.safetensors": {"sha256": "1f2e9ed13ee39126686994669f8d1bfd9cd8f093a4d2a0891e5a0e5263b480c9", "url": "%s"},\n' "$DA_OUT_B"
+    printf '  "depth_anything_v2_metric_indoor_base.safetensors": {"sha256": "8b902f5d9a8c8a9520f3a8c6a00afe442b464eff5aaf0cb405d1da721cd9f79f", "url": "%s"},\n' "$DA_IN_B"
     printf '  "segformer_cityscapes_b0.onnx": {"sha256": "%s", "url": "%s"}\n' "$SEG_SHA" "$SEG_URL"; echo "}"; } > weights.json )
 ls -la "$OUT"

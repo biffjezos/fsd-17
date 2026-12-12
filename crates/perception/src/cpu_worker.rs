@@ -214,6 +214,7 @@ impl Remote {
     pub(crate) async fn load(
         &self,
         bytes: &[u8],
+        extra: Option<&[u8]>,
         shape: &[usize],
         name: &str,
     ) -> Result<(u32, f64), JsValue> {
@@ -229,6 +230,12 @@ impl Remote {
         }
         set(&msg, "shape", dims.into());
         let transfer = js_sys::Array::of1(&buf.buffer());
+        if let Some(x) = extra {
+            let eb = js_sys::Uint8Array::new_with_length(x.len() as u32);
+            eb.copy_from(x);
+            set(&msg, "extra", eb.buffer().into());
+            transfer.push(&eb.buffer());
+        }
         let r = self.call(&msg, &transfer).await?;
         Ok((
             get(&r, "net").as_f64().unwrap_or(0.0) as u32,
@@ -322,7 +329,9 @@ mod worker_side {
                     .map(|v| v.as_f64().unwrap_or(0.0) as usize)
                     .collect();
                 let name = get(&data, "name").as_string().unwrap_or_default();
-                let planned = Model::from_bytes(&bytes)
+                let extra = get(&data, "extra");
+                let extra = (!extra.is_undefined()).then(|| js_sys::Uint8Array::new(&extra).to_vec());
+                let planned = Model::from_parts(&bytes, extra.as_deref())
                     .and_then(|m| Plan::from_model(m, &shape))
                     .map_err(|e| format!("{name}: {e}"));
                 match planned {
