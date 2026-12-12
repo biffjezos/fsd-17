@@ -762,13 +762,15 @@ pub(crate) fn update_sbar() {
         _ => icon("sb-net", "cloud-download", "off", "Networks: not loaded yet"),
     }
     let enabled = learn::enabled();
-    let on = enabled && learn::training_now();
-    let title = if !enabled {
-        "Training: off (Development)"
-    } else if on {
-        "Training: on"
-    } else {
-        "Training: paused"
+    let ground = enabled && learn::training_now();
+    let cleaning = clean::running();
+    let on = ground || cleaning;
+    let title = match (ground, cleaning) {
+        (true, true) => "Training: the ground model and the cleaning network",
+        (true, false) => "Training: the ground model",
+        (false, true) => "Training: the cleaning network",
+        (false, false) if enabled => "Training: paused (ground model)",
+        (false, false) => "Training: off (Development)",
     };
     icon("sb-train", "mortarboard", if on { "ok" } else { "off" }, title);
 }

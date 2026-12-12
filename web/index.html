@@ -168,6 +168,8 @@
   #settings a.tool i { font-size: 1.4rem; color: var(--fsd-accent); }
   #settings a.tool small { display: block; color: #8896ad; }
   .setting { min-width: 0; }
+  details.more > summary { cursor: pointer; padding: .5rem 0; font-weight: 600; opacity: .85; }
+  details.more:not([open]) > summary::after { content: ' (more)'; font-weight: 400; opacity: .6; }
   .panes, .menu { scrollbar-width: none; }
   .panes::-webkit-scrollbar, .menu::-webkit-scrollbar { display: none; }
   /* a short landscape screen: two settings side by side, tighter spacing, so the common panes need no scrolling */
@@ -396,8 +398,8 @@
               <button class="btn btn-outline-primary" data-group="motion" data-value="on">On</button>
             </div></div>
 
-            <h2 class="sect">Training</h2>
-<div class="setting"><h2>Compute</h2>
+            <h2 class="sect">Compute</h2>
+<div class="setting"><h2>Backend</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="compute" data-value="auto">Auto</button>
               <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU only</button>
@@ -409,7 +411,25 @@
               <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>
               <button class="btn btn-outline-primary" data-group="threads" data-value="half">Half</button>
             </div></div>
+            <h2 class="sect">Ground model training</h2>
             <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="train" role="switch" id="sw-train"><label class="form-check-label" for="sw-train">Enable training</label></div></div>
+            <div class="setting"><h2>Model type</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression<small class="d-block opacity-75">small network</small></button>
+              <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion<small class="d-block opacity-75">small network</small></button>
+            </div></div>
+            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="freeze" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
+            <div class="setting"><h2>Model size</h2>
+            <div class="seg" role="group">
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small">Small</button>
+              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium">Medium</button>
+            </div></div>
+            <div class="setting"><button id="train-more" class="btn btn-outline-primary w-100 mb-2">Train more on the collected data</button></div>
+            <div class="setting"><h2>Training result</h2>
+            <pre id="train-out">Nothing trained yet.</pre>
+            <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
+            <details class="setting more"><summary>Ground model: files and experiments</summary>
             <div class="setting"><h2>Where</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="trainwhere" data-value="local">This phone</button>
@@ -424,20 +444,7 @@
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="vehicles" disabled>Vehicles</button>
               <button class="btn btn-outline-primary" data-group="trainseg" data-value="people" disabled>People and bikes</button>
             </div></div>
-            <div class="setting"><h2>Model type</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="regression">Regression<small class="d-block opacity-75">small network</small></button>
-              <button class="btn btn-outline-primary" data-group="trainarch" data-value="diffusion">Diffusion<small class="d-block opacity-75">small network</small></button>
-            </div></div>
-            <div class="setting"><div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="freeze" role="switch" id="sw-freeze"><label class="form-check-label" for="sw-freeze">Score only (do not train, do not save)</label></div></div>
-            <div class="setting"><h2>Model size</h2>
-            <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="tiny">Tiny</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="small">Small</button>
-              <button class="btn btn-outline-primary" data-group="trainsize" data-value="medium">Medium</button>
-            </div></div>
             <div class="setting"><h2>Collected data</h2>
-            <button id="train-more" class="btn btn-outline-primary w-100 mb-2">Train more on the collected data</button>
             <button id="train-control" class="btn btn-outline-primary w-100 mb-2">Check with shuffled targets</button>
             <button id="train-clear" class="btn btn-outline-danger w-100">Forget the collected patches</button></div>
             <div class="setting"><h2>Patch set (fixed data)</h2>
@@ -457,13 +464,11 @@
               <button id="ground-reset" class="btn btn-outline-danger btn-sm">Reset to random</button>
               <input type="file" id="ground-file" class="d-none">
             </div></div>
-            <div class="setting"><h2>Training result</h2>
-            <pre id="train-out">Nothing trained yet.</pre>
-            <button class="btn btn-outline-primary btn-sm" data-copy="train-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>
+            </details>
             <h2 class="sect">Training pairs</h2>
             <div class="setting"><div class="small mb-2">Left: the earlier pictures as patches, seen from where the camera is now (black = no patch there). Right: what the camera really sees now. Needs the Render view running on the camera or a video. A cleaning network will learn to turn the left into the right.</div>
             <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>
-            <h2 class="sect">Cleaning network</h2>
+            <h2 class="sect">Cleaning network training</h2>
             <div class="setting"><div class="small mb-2">Learns to turn the left picture above into the right one. Pairs collect while a video plays in the Render view (several videos in a row add up as long as this page stays open). Choose the save file once; the model is written to it every N steps and when you stop, so a night of training survives a crash and tomorrow you can load it and go on.</div>
             <div class="d-flex flex-wrap gap-2 mb-2">
               <button class="btn btn-outline-primary btn-sm" id="clean-file-choose">Choose save file</button>

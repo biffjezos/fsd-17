@@ -79,9 +79,13 @@ const first = await page.evaluate(() => Array.from(window.__writes[0] || []));
 const firstBytes = Uint8Array.from(first);
 check('3a automatic save happened without a button', autoWrites >= 1, autoWrites + ' writes after ' + Math.round((Date.now() - t1) / 1000) + ' s; ' + (await text('clean-out')).split('\n').slice(0, 3).join(' | '));
 check('3b file starts with FSDCLN1 and holds >= 20 steps', firstBytes.length > 100 && new TextDecoder().decode(firstBytes.slice(0, 7)) === 'FSDCLN1' && stepsInFile(firstBytes) >= 20, firstBytes.length + ' bytes, steps ' + (firstBytes.length > 16 ? stepsInFile(firstBytes) : '-'));
+const sbOn = await page.evaluate(() => { const e = document.getElementById('sb-train'); return { cls: e.className, title: e.title || e.getAttribute('aria-label') }; });
+check('3b2 status bar training icon shows the cleaning network while it trains', /ok/.test(sbOn.cls) && /cleaning network/.test(sbOn.title), JSON.stringify(sbOn));
 await tap('#clean-run'); // Stop
 await page.waitForFunction(() => !/training on/.test(document.getElementById('clean-out').textContent), null, { timeout: 120000 });
 await page.waitForTimeout(3000);
+const sbOff = await page.evaluate(() => { const e = document.getElementById('sb-train'); return { cls: e.className, title: e.title || e.getAttribute('aria-label') }; });
+check('3c2 icon is off again after Stop', !/ok/.test(sbOff.cls) && !/cleaning network/.test(sbOff.title), JSON.stringify(sbOff));
 const all = await page.evaluate(() => window.__writes.map((a) => Array.from(a)));
 const last = Uint8Array.from(all[all.length - 1]);
 check('3c Stop wrote the file again with at least as many steps', all.length > autoWrites - 0 && stepsInFile(last) >= stepsInFile(firstBytes), all.length + ' writes, last file steps ' + stepsInFile(last));

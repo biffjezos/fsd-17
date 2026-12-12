@@ -973,7 +973,13 @@ fn set_note(t: &str) {
     show_counts();
 }
 
+/// Whether the cleaning network takes training steps now (the status bar's training icon reads this together with the ground trainer).
+pub(crate) fn running() -> bool {
+    C.with(|c| c.try_borrow().map(|c| c.running).unwrap_or(false))
+}
+
 fn set_button() {
+    crate::update_sbar();
     let running = with(|c| c.running);
     el::<web_sys::HtmlElement>("clean-run").set_text_content(Some(if running {
         "Stop"
