@@ -122,11 +122,24 @@ pub(crate) fn card_now() -> Option<Arc<gpu_nn::Gpu>> {
     CARD.with(|c| c.borrow().clone())
 }
 
-/// The started graphics card (the first caller starts it).
+/// Why the card is gone, when the browser took it away: every network built on it is dead until it is started again (`card`).
+#[cfg(feature = "gpu")]
+pub(crate) fn card_lost() -> Option<String> {
+    CARD.with(|c| c.borrow().as_ref().and_then(|g| g.lost()))
+}
+#[cfg(not(feature = "gpu"))]
+pub(crate) fn card_lost() -> Option<String> {
+    None
+}
+
+/// The started graphics card (the first caller starts it; a card that was lost is started again, which is what loading the networks
+/// again does, by a change of Compute or of a network size).
 #[cfg(feature = "gpu")]
 pub(crate) async fn card() -> Result<Arc<gpu_nn::Gpu>, JsValue> {
     if let Some(c) = CARD.with(|c| c.borrow().clone()) {
-        return Ok(c);
+        if c.lost().is_none() {
+            return Ok(c);
+        }
     }
     let g = Arc::new(
         gpu_nn::Gpu::start()
@@ -298,7 +311,8 @@ impl Net {
 
     /// The places a pass may use right now (the card is not one while the trainer has it).
     fn usable(&self, p: Place) -> bool {
-        self.has(p) && !(p == Place::Gpu && crate::learn::gpu_reserved())
+        // a card the browser took away is not a place until it is started again (the icon and the status line say so)
+        self.has(p) && !(p == Place::Gpu && (crate::learn::gpu_reserved() || card_lost().is_some()))
     }
 
     fn known(&self, p: Place) -> Option<f64> {

@@ -739,7 +739,15 @@ pub(crate) fn update_sbar() {
         "gpu" => ("gpu-card", "Compute: WebGPU only"),
         _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
     };
-    icon("sb-comp", glyph, "", label);
+    match net::card_lost() {
+        Some(why) => icon(
+            "sb-comp",
+            glyph,
+            "bad",
+            &format!("Compute: the graphics card was lost ({why}). Passes go to the CPU worker where Compute allows it. Change Compute or a network size, or reload, to start the card again."),
+        ),
+        None => icon("sb-comp", glyph, "", label),
+    }
     match NET_STATE.with(Cell::get) {
         1 => icon("sb-net", "cloud-download", "warn", "Networks: loading"),
         2 => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
@@ -756,6 +764,18 @@ pub(crate) fn update_sbar() {
         "Training: paused"
     };
     icon("sb-train", "mortarboard", if on { "ok" } else { "off" }, title);
+}
+
+/// The browser took the graphics card away (the device-lost callback of the card): shown at once, never answered by a quiet switch to
+/// another place by the user's setting; Auto leaves the card out of the places (see `Net::usable`) and says so.
+pub(crate) async fn card_lost_notice() {
+    update_sbar();
+    if let Some(why) = net::card_lost() {
+        status(
+            &format!("The graphics card was lost: {why}. Auto uses the CPU worker until the card is started again (change Compute or a network size, or reload)."),
+            true,
+        );
+    }
 }
 
 /// The GPS runs while the camera is live (speed) or the map is shown, and not otherwise (battery).

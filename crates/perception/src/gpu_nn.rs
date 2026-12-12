@@ -790,6 +790,8 @@ impl Gpu {
         let l2 = lost.clone();
         device.set_device_lost_callback(move |reason, msg| {
             *l2.lock().expect("lost") = Some(format!("graphics device lost ({reason:?}): {msg}"));
+            // the browser took the card away (not our own doing): say so now, on the status bar and in the status line
+            wasm_bindgen_futures::spawn_local(crate::card_lost_notice());
         });
         Ok(Self {
             device,
@@ -799,6 +801,11 @@ impl Gpu {
             adapter_handle: adapter,
             lost,
         })
+    }
+
+    /// The browser's own reason when the card was lost (taken away by the system, a driver reset, memory), else None.
+    pub fn lost(&self) -> Option<String> {
+        self.lost.lock().expect("lost").clone()
     }
 
     /// An error with the system's own reason when the card was lost.
