@@ -13,8 +13,14 @@
 //     not kept) and after "Download" the page says "Networks loaded" for indoor.
 //  5. (left out: the map tiles come from tile.openstreetmap.org, which this sandbox's proxy refuses, and a test must not ask for it. The
 //     retry of failed tiles (`map::connection_back`) is therefore NOT checked in a browser.)
-//  6. A reload of the page while the connection is cut shows the browser's own offline page or a message, never an empty app that
-//     claims to run (the page's own status line does not exist), and after the connection is back and a reload the app starts.
+//  6. (12 Dec 2026, Biff: "the app should start without a network connection, given that everything has been loaded into the browser";
+//     this REPLACES the earlier limit that an offline reload shows no app.) A reload while the connection is cut starts the app from the copy
+//     this browser kept: the page is there and isolated, the networks that are kept in the browser load ("Networks loaded"), the status line
+//     and the networks icon SAY that it runs from the kept copy without a check against the server, no HTTP error text, no page error.
+//     When the connection is back the page says to reload; a reload then starts normally (the icon no longer says "kept copy").
+//  7. A browser that never had the app (fresh profile) with the connection cut gets no app (the first start needs the network).
+//  3/4 above run with the kept copy of weights.json removed first (the case "the manifest was never kept"): with a kept manifest the load
+//     goes on to the download dialog instead, which is limit 6's world.
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -96,6 +102,8 @@ await page.waitForTimeout(3000);
 
 // 3 + 4: a setting that has to load a network, connection cut
 await tap('#menu-btn');
+// the manifest is normally kept by the service worker (limit 6); remove that copy so that this step meets the "never kept" case
+await page.evaluate(async () => { const c = await caches.open('fsd-shell'); for (const k of await c.keys()) if (/weights\.json$/.test(k.url)) await c.delete(k); });
 cut();
 await page.waitForTimeout(500);
 await tap('[data-group=scene][data-value=indoor]');
@@ -115,18 +123,37 @@ check(await page.evaluate(() => document.querySelector('[data-group=scene][data-
 await page.evaluate(() => document.getElementById('settings')?.classList.contains('show') && document.getElementById('settings-close')?.click());
 
 check(errs.length === 0, `no page errors in 1-4 (${errs.length}) ${errs.slice(0, 3).join(' | ')}`);
-// 6: reload while cut (Chrome's own error page is a document of the page: the init script that touches localStorage fails there, which is
-// the test's doing, so errors are counted only up to here)
+// 6: a reload while cut starts from the kept copy (errors counted from here on again, the page is a real page)
+errs.length = 0;
 cut();
-await page.reload().catch(() => {});
-await page.waitForTimeout(3000);
-const hasApp = await page.evaluate(() => !!document.getElementById('fsd-status-t')).catch(() => false);
-console.log('offline reload: app present =', hasApp, '; page text =', (await page.evaluate(() => document.body?.innerText?.slice(0, 120)).catch(() => '?')).replace(/\s+/g, ' '));
-check(!hasApp, '6. a reload while cut does not show an app that cannot work');
-await restore();
 await page.reload();
 await page.waitForFunction(() => /Networks loaded|failed|cancel/i.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 300000 }).catch(() => {});
-check(/Networks loaded/.test(await text('fsd-status-t')), '6b. connection back and reloaded: the app starts and the networks load');
+const offStatus = (await text('fsd-status-t')) + ' | ' + (await text('pc-out'));
+const offIcon = await page.evaluate(() => document.getElementById('sb-net')?.title || '');
+const iso = await page.evaluate(() => self.crossOriginIsolated);
+console.log('offline start:', offStatus.replace(/\s+/g, ' ').slice(0, 300));
+console.log('networks icon:', offIcon);
+check(await page.evaluate(() => !!document.getElementById('fsd-status-t')), '6a the app is there with the connection cut');
+check(iso, '6b the page is cross-origin isolated (the CPU worker can run)');
+check(/Networks loaded/.test(await text('fsd-status-t')), '6c the kept networks load without the server');
+check(/copy kept in this browser/.test(offStatus + ' ' + offIcon) && /kept copy|copy kept/i.test(offIcon), '6d the page says it runs from the kept copy (status line or latest message, and the networks icon)');
+check(!/HTTP 502/.test(offStatus), '6e no HTTP error text');
+check(errs.length === 0, `6f no page error (${errs.length}) ${errs.slice(0, 2).join(' | ')}`);
+await restore();
+await page.waitForTimeout(1500);
+check(/reload/i.test(await text('fsd-status-t')), '6g connection back: the page says to reload for the newest build', (await text('fsd-status-t')).slice(0, 120));
+await page.reload();
+await page.waitForFunction(() => /Networks loaded|failed|cancel/i.test(document.getElementById('fsd-status-t')?.textContent || ''), null, { timeout: 300000 }).catch(() => {});
+check(/Networks loaded/.test(await text('fsd-status-t')), '6h connection back and reloaded: the app starts and the networks load');
+check(!/kept in this browser, no connection/.test(await page.evaluate(() => document.getElementById('sb-net')?.title || '')), '6i the icon no longer says "kept copy"');
+// 7: never had the app
+const fresh = await browser.newContext();
+const pf = await fresh.newPage();
+cut();
+const reached = await pf.goto('http://localhost:' + server.address().port + '/').then(() => true, () => false);
+check(!reached, '7 a browser that never had the app gets no app while the connection is cut');
+await fresh.close();
+await restore();
 console.log(fails ? `${fails} CHECK(S) FAILED` : 'ALL PASSED');
 await browser.close();
 server.close();

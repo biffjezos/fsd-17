@@ -2,7 +2,7 @@
 //! user chooses between "Download and save to file" (the file also goes to the disk, so the next time it can be loaded from there),
 //! "Load from file…" (a copy saved earlier; its sha256 must be the one the server publishes) and the X (cancel). A cancel is an
 //! error with the text "cancelled:<name>"; for a network that is not the default one the caller then puts the settings back to the default.
-use crate::{call, err_text, fetch_bytes, get, set_class, win};
+use crate::{call, err_text, get, set_class, win};
 use js_sys::{Array, Object, Reflect};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -16,6 +16,11 @@ thread_local! {
     static WAIT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
     /// the file name the open dialog is about
     static NAME: RefCell<String> = const { RefCell::new(String::new()) };
+    /// what a download that broke off has already got: (url, bytes). The next Download of the same file continues there (`Range`), in this
+    /// page only (it is not written anywhere); a cancel with the X drops it.
+    static PARTIAL: RefCell<Option<(String, Vec<u8>)>> = const { RefCell::new(None) };
+    /// the running download, so that the X can stop it
+    static ABORT: RefCell<Option<JsValue>> = const { RefCell::new(None) };
 }
 
 /// The file name when `e` is a cancelled dialog.
@@ -67,10 +72,27 @@ pub(crate) fn wire() {
         }
         c.forget();
     };
-    click("md-close", Box::new(|| resolve("cancel", JsValue::NULL)));
+    click(
+        "md-close",
+        Box::new(|| {
+            // a running download is stopped by the X; a waiting dialog is closed by it
+            if let Some(a) = ABORT.with(|a| a.borrow().clone()) {
+                let _ = call(&a, "abort", &[]);
+            }
+            resolve("cancel", JsValue::NULL)
+        }),
+    );
     // the automatic way: download and keep in this browser, no file is written
     click("md-auto", Box::new(|| resolve("auto", JsValue::NULL)));
-    click("mbackdrop", Box::new(|| resolve("cancel", JsValue::NULL)));
+    click(
+        "mbackdrop",
+        Box::new(|| {
+            if let Some(a) = ABORT.with(|a| a.borrow().clone()) {
+                let _ = call(&a, "abort", &[]);
+            }
+            resolve("cancel", JsValue::NULL)
+        }),
+    );
     click(
         "md-file",
         Box::new(|| {
@@ -138,9 +160,9 @@ pub(crate) async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
         .collect())
 }
 
-/// The size of the file at the server in MB, when the server says: a request for the first byte only, whose answer carries the total in
+/// The size of the file at the server in bytes, when the server says: a request for the first byte only, whose answer carries the total in
 /// `content-range` (a plain HEAD does not survive the redirects of a file host).
-async fn size_mb(url: &str) -> Option<f64> {
+async fn size_bytes(url: &str) -> Option<f64> {
     let o = Object::new();
     let h = Object::new();
     Reflect::set(&h, &"range".into(), &"bytes=0-0".into()).ok()?;
@@ -150,15 +172,234 @@ async fn size_mb(url: &str) -> Option<f64> {
         .dyn_into()
         .ok()?;
     let r: web_sys::Response = JsFuture::from(p).await.ok()?.dyn_into().ok()?;
-    let total = call(&get(r.as_ref(), "headers"), "get", &["content-range".into()])
+    let total = call(
+        &get(r.as_ref(), "headers"),
+        "get",
+        &["content-range".into()],
+    )
+    .ok()?
+    .as_string()?;
+    total.rsplit('/').next()?.parse::<f64>().ok()
+}
+
+fn mb(b: f64) -> String {
+    if b >= 100e6 {
+        format!("{:.0} MB", b / 1e6)
+    } else {
+        format!("{:.1} MB", b / 1e6)
+    }
+}
+
+fn duration(s: f64) -> String {
+    if s < 90.0 {
+        format!("{:.0} s", s.max(1.0))
+    } else if s < 5400.0 {
+        format!("{:.0} min {:.0} s", (s / 60.0).floor(), s % 60.0)
+    } else {
+        format!("{:.1} h", s / 3600.0)
+    }
+}
+
+/// The progress bar and its text under the dialog's message (`total` in bytes when known).
+fn progress(done: f64, total: Option<f64>, speed: Option<f64>) {
+    set_class("md-prog", "d-none", false);
+    let mut t = format!("{} downloaded", mb(done));
+    let mut width = 100.0;
+    if let Some(total) = total.filter(|t| *t > 0.0) {
+        width = (done / total * 100.0).clamp(0.0, 100.0);
+        t = format!("{} of {} · {:.0} %", mb(done), mb(total), width.floor());
+        if let Some(sp) = speed.filter(|s| *s > 0.0) {
+            t.push_str(&format!(
+                " · {}/s · about {} left",
+                mb(sp),
+                duration((total - done).max(0.0) / sp)
+            ));
+        }
+    } else if let Some(sp) = speed.filter(|s| *s > 0.0) {
+        t.push_str(&format!(" · {}/s", mb(sp)));
+    }
+    if let Some(b) = crate::doc()
+        .get_element_by_id("md-bar")
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = b.style().set_property("width", &format!("{width:.1}%"));
+        let _ = b.set_attribute("aria-valuenow", &format!("{width:.0}"));
+        b.set_class_name(if total.is_some() {
+            "progress-bar"
+        } else {
+            "progress-bar progress-bar-striped progress-bar-animated"
+        });
+    }
+    text("md-prog-t", &t);
+}
+
+/// The three ways of getting the file are switched off while one of them runs (the X stays).
+fn buttons(on: bool) {
+    for id in ["md-auto", "md-save", "md-file"] {
+        if let Some(b) = crate::doc().get_element_by_id(id) {
+            if on {
+                let _ = b.remove_attribute("disabled");
+            } else {
+                let _ = b.set_attribute("disabled", "");
+            }
+        }
+    }
+}
+
+/// A failed request or read during a download, in words (the dialog's own button continues it; nothing is tried behind the user's back).
+fn lost(url: &str, e: &JsValue) -> JsValue {
+    let host = url.split('/').nth(2).unwrap_or("the server");
+    JsValue::from_str(&format!("No connection to {host} ({})", err_text(e)))
+}
+
+/// Downloads `url` with a progress bar. `total` is the size the server named earlier. A broken connection keeps what has arrived
+/// (`PARTIAL`): the next call for the same file asks the server for the rest with a `Range` request, and the sha256 check at the end
+/// (done by the caller) decides whether the pieces make the file. An error says how far it got.
+async fn download(url: &str, total_hint: Option<f64>) -> Result<Vec<u8>, JsValue> {
+    let (mut buf, resumed) = match PARTIAL.with(|p| p.borrow_mut().take()) {
+        Some((u, b)) if u == url && !b.is_empty() => {
+            let n = b.len();
+            (b, n)
+        }
+        _ => (Vec::new(), 0),
+    };
+    let controller = Reflect::construct(
+        &get(&win().into(), "AbortController").unchecked_into::<js_sys::Function>(),
+        &Array::new(),
+    )?;
+    ABORT.with(|a| *a.borrow_mut() = Some(controller.clone()));
+    let result = download_inner(url, total_hint, &mut buf, resumed, &controller).await;
+    ABORT.with(|a| *a.borrow_mut() = None);
+    match result {
+        Ok(()) => Ok(buf),
+        Err(e) => {
+            let aborted = get(&get(&controller, "signal"), "aborted")
+                .as_bool()
+                .unwrap_or(false);
+            if aborted {
+                // the user pressed the X: nothing is kept
+                return Err(JsValue::from_str(&format!("{CANCELLED}{url}")));
+            }
+            let got = buf.len();
+            if got > 0 {
+                PARTIAL.with(|p| *p.borrow_mut() = Some((url.to_string(), buf)));
+            }
+            Err(JsValue::from_str(&format!(
+                "{} (the download stopped after {}{}: Download continues from there)",
+                err_text(&e),
+                mb(got as f64),
+                total_hint
+                    .map(|t| format!(" of {}", mb(t)))
+                    .unwrap_or_default()
+            )))
+        }
+    }
+}
+
+async fn download_inner(
+    url: &str,
+    total_hint: Option<f64>,
+    buf: &mut Vec<u8>,
+    resumed: usize,
+    controller: &JsValue,
+) -> Result<(), JsValue> {
+    let init = Object::new();
+    Reflect::set(&init, &"signal".into(), &get(controller, "signal"))?;
+    if resumed > 0 {
+        let h = Object::new();
+        Reflect::set(&h, &"range".into(), &format!("bytes={resumed}-").into())?;
+        Reflect::set(&init, &"headers".into(), &h)?;
+    }
+    progress(buf.len() as f64, total_hint, None);
+    let p: js_sys::Promise =
+        call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(p)
+        .await
+        .map_err(|e| lost(url, &e))?
+        .dyn_into()?;
+    if !r.ok() {
+        return Err(format!("{url}: HTTP {}", r.status()).into());
+    }
+    if resumed > 0 && r.status() != 206 {
+        // the server sent the whole file again: start over, say so (never glue a whole file behind a part)
+        buf.clear();
+        text(
+            "md-prog-t",
+            "The server cannot continue a download: starting again from the beginning.",
+        );
+    } else if resumed > 0 {
+        let cr = call(
+            &get(r.as_ref(), "headers"),
+            "get",
+            &["content-range".into()],
+        )?
+        .as_string()
+        .unwrap_or_default();
+        if !cr.starts_with(&format!("bytes {resumed}-")) {
+            buf.clear();
+            return Err(format!("the server answered the continuation with '{cr}' instead of the bytes from {resumed}: the part is dropped, press Download again").into());
+        }
+    }
+    let total = total_hint.or_else(|| {
+        let n = call(
+            &get(r.as_ref(), "headers"),
+            "get",
+            &["content-length".into()],
+        )
         .ok()?
-        .as_string()?;
-    total.rsplit('/').next()?.parse::<f64>().ok().map(|b| b / 1e6)
+        .as_string()?
+        .parse::<f64>()
+        .ok()?;
+        Some(n + buf.len() as f64)
+    });
+    if let Some(t) = total {
+        buf.reserve((t as usize).saturating_sub(buf.len()));
+    }
+    let body = get(r.as_ref(), "body");
+    if body.is_null() || body.is_undefined() {
+        return Err("the answer has no body".into());
+    }
+    let reader = call(&body, "getReader", &[])?;
+    let (start, from) = (crate::now(), buf.len());
+    let mut last = 0.0;
+    loop {
+        let p: js_sys::Promise = call(&reader, "read", &[])?.dyn_into()?;
+        let chunk = JsFuture::from(p).await.map_err(|e| lost(url, &e))?;
+        if get(&chunk, "done").as_bool().unwrap_or(true) {
+            break;
+        }
+        buf.extend_from_slice(&js_sys::Uint8Array::new(&get(&chunk, "value")).to_vec());
+        let t = crate::now();
+        if t - last >= 150.0 {
+            last = t;
+            let secs = ((t - start) / 1000.0).max(0.25);
+            progress(
+                buf.len() as f64,
+                total,
+                Some((buf.len() - from) as f64 / secs),
+            );
+        }
+    }
+    if let Some(t) = total {
+        if (buf.len() as f64) < t {
+            return Err(format!(
+                "the connection ended early: {} of {}",
+                mb(buf.len() as f64),
+                mb(t)
+            )
+            .into());
+        }
+    }
+    progress(buf.len() as f64, total, None);
+    Ok(())
 }
 
 /// "huggingface.co" for a file at its original source, "this server" for one stored next to the page.
 fn host_of(url: &str) -> String {
-    match url.strip_prefix("https://").and_then(|r| r.split('/').next()) {
+    match url
+        .strip_prefix("https://")
+        .and_then(|r| r.split('/').next())
+    {
         Some(h) => h.to_string(),
         None => "this server".to_string(),
     }
@@ -199,17 +440,32 @@ async fn write_file(handle: &JsValue, name: &str, bytes: &[u8]) -> Result<(), Js
 /// "cancelled:<name>" when the user closes the dialog.
 pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, JsValue> {
     NAME.with(|n| *n.borrow_mut() = name.to_string());
-    let size = size_mb(url).await;
+    let size = size_bytes(url).await;
     text("md-title", name);
     text(
         "md-text",
         &format!(
             "This network is not in this browser yet{}. Download it from {} (it is kept in this browser), download it and also save a copy to a file, or load a copy you saved before.",
-            size.map(|s| format!(" ({s:.0} MB)")).unwrap_or_default(),
+            size.map(|s| format!(" ({})", mb(s))).unwrap_or_default(),
             host_of(url)
         ),
     );
     message("", false);
+    set_class("md-prog", "d-none", true);
+    buttons(true);
+    let part = PARTIAL.with(|p| {
+        p.borrow()
+            .as_ref()
+            .filter(|(u, _)| u == url)
+            .map(|(_, b)| b.len())
+    });
+    text(
+        "md-auto-t",
+        &match part {
+            Some(n) => format!("Continue the download (from {})", mb(n as f64)),
+            None => "Download".to_string(),
+        },
+    );
     show(true);
     let result = loop {
         let p = js_sys::Promise::new(&mut |res, _| WAIT.with(|w| *w.borrow_mut() = Some(res)));
@@ -250,14 +506,29 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                         }
                     }
                 };
-                message("Downloading…", false);
-                let bytes = match fetch_bytes(url).await {
+                message("", false);
+                buttons(false);
+                let got = download(url, size).await;
+                buttons(true);
+                let bytes = match got {
                     Ok(b) => b,
                     Err(e) => {
+                        if cancelled(&e).is_some() {
+                            break Err(JsValue::from_str(&format!("{CANCELLED}{name}")));
+                        }
+                        let n = PARTIAL.with(|p| p.borrow().as_ref().map(|(_, b)| b.len()));
+                        text(
+                            "md-auto-t",
+                            &match n {
+                                Some(n) => format!("Continue the download (from {})", mb(n as f64)),
+                                None => "Download".to_string(),
+                            },
+                        );
                         message(&format!("The download failed: {}", err_text(&e)), true);
                         continue;
                     }
                 };
+                text("md-prog-t", "Checking the file…");
                 let sha = sha256_hex(&bytes).await?;
                 if sha != want {
                     message(
@@ -274,7 +545,10 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                     break Ok(bytes);
                 }
                 if let Err(e) = write_file(&handle, name, &bytes).await {
-                    message(&format!("The file could not be written: {}", err_text(&e)), true);
+                    message(
+                        &format!("The file could not be written: {}", err_text(&e)),
+                        true,
+                    );
                     continue;
                 }
                 break Ok(bytes);

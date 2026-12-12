@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Request", "Response", "ResponseInit", "Headers", "ServiceWorkerGlobalScope", "ReadableStream"] }
+web-sys = { version = "0.3", features = ["Request", "RequestMode", "Response", "ResponseInit", "Headers", "ServiceWorkerGlobalScope", "ReadableStream", "WorkerLocation", "CacheStorage", "Cache", "CacheQueryOptions", "Clients", "Client", "ClientQueryOptions"] }
 
 [profile.release]
 opt-level = "s"

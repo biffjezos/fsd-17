@@ -81,7 +81,7 @@ pub(crate) fn source_is_file() -> bool {
     settings::is("source", "file")
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     win().performance().expect("no performance").now()
 }
 fn el<T: JsCast>(id: &str) -> T {
@@ -749,7 +749,15 @@ pub(crate) fn update_sbar() {
     }
     match NET_STATE.with(Cell::get) {
         1 => icon("sb-net", "cloud-download", "warn", "Networks: loading"),
-        2 => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
+        2 => match kept_copy() {
+            Some(d) => icon(
+                "sb-net",
+                "check-circle-fill",
+                "warn",
+                &format!("Networks: loaded from the copy kept in this browser, no connection to the server (app files of {d}); not checked against the server"),
+            ),
+            None => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
+        },
         3 => icon("sb-net", "exclamation-triangle-fill", "bad", "Networks: not loaded (see the status line)"),
         _ => icon("sb-net", "cloud-download", "off", "Networks: not loaded yet"),
     }
@@ -1412,11 +1420,19 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
 thread_local! {
     /// The last failed request never reached the server (no connection): `online` tries the load again.
     static CONN_LOST: Cell<bool> = const { Cell::new(false) };
+    /// The app's files came from the copy this browser kept (the service worker could not reach the server): the date of that copy.
+    /// While it is set the page says so (status line, the networks icon): the kept networks are used without a check against the server.
+    static KEPT_COPY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Set when the app runs from the copy kept in this browser: the date of that copy.
+pub(crate) fn kept_copy() -> Option<String> {
+    KEPT_COPY.with(|k| k.borrow().clone())
 }
 
 /// A request that failed before any answer came: says so (a refused or unreachable connection is not an HTTP error) and remembers it,
 /// so that the page loads again when the browser reports the connection back (`wire_online`).
-fn no_connection(url: &str, e: &JsValue) -> JsValue {
+pub(crate) fn no_connection(url: &str, e: &JsValue) -> JsValue {
     CONN_LOST.with(|c| c.set(true));
     let host = url.split('/').nth(2).unwrap_or("the server");
     let file = url.rsplit('/').next().unwrap_or(url);
@@ -1433,11 +1449,25 @@ fn wire_online() {
         if NET_STATE.with(Cell::get) == 3 && CONN_LOST.with(|c| c.replace(false)) {
             status("The connection is back: loading the networks again…", false);
             preload();
+        } else if kept_copy().is_some() {
+            status("The connection is back. This page runs from the copy kept in this browser: reload it to get the newest build.", false);
         }
         map::connection_back();
     });
     let _ = win().add_event_listener_with_callback("online", cb.as_ref().unchecked_ref());
     cb.forget();
+    // the service worker reports what it cannot do on its own (a copy that could not be kept for a start without a connection)
+    if let Ok(sw) = js_sys::Reflect::get(&win().navigator(), &"serviceWorker".into()) {
+        if !sw.is_undefined() {
+            let m = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(|e: web_sys::MessageEvent| {
+                if let Some(t) = e.data().as_string().and_then(|t| t.strip_prefix("fsd-cache-failed: ").map(str::to_string)) {
+                    status(&t, true);
+                }
+            });
+            let _ = call(&sw, "addEventListener", &["message".into(), m.as_ref().clone()]);
+            m.forget();
+        }
+    }
 }
 
 /// A text file that is always asked from the server (never from the browser's own cache).
@@ -1452,6 +1482,19 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
         .dyn_into()?;
     if !r.ok() {
         return Err(format!("{url}: HTTP {}", r.status()).into());
+    }
+    // the service worker marks an answer from the copy it kept (no connection): said, never quiet
+    let header = |k: &str| call(&get(r.as_ref(), "headers"), "get", &[k.into()]).ok().and_then(|v| v.as_string());
+    if header("x-fsd-served").as_deref() == Some("cache") {
+        let date = header("date").unwrap_or_else(|| "an earlier visit".into());
+        KEPT_COPY.with(|k| *k.borrow_mut() = Some(date.clone()));
+        status(
+            &format!("No connection: the app runs from the copy kept in this browser (files of {date}). Networks kept here load without a check against the server."),
+            false,
+        );
+        update_sbar();
+    } else if KEPT_COPY.with(|k| k.borrow_mut().take()).is_some() {
+        update_sbar();
     }
     JsFuture::from(r.text()?)
         .await?
@@ -1484,10 +1527,17 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     let url = url.as_str();
     match keep::get_bytes("fsd-weights", name).await {
         Ok(Some((bytes, sha))) if sha == want => {
-            out(&format!(
-                "{name}: the copy kept in this browser is current ({:.0} MB).",
-                bytes.len() as f64 / 1e6
-            ));
+            out(&if kept_copy().is_some() {
+                format!(
+                    "{name}: the copy kept in this browser is used ({:.0} MB); there is no connection, so it was not checked against the server.",
+                    bytes.len() as f64 / 1e6
+                )
+            } else {
+                format!(
+                    "{name}: the copy kept in this browser is current ({:.0} MB).",
+                    bytes.len() as f64 / 1e6
+                )
+            });
             return Ok(bytes);
         }
         Ok(_) => {}

@@ -532,8 +532,12 @@
       <div class="modal-body">
         <p id="md-text" class="small mb-3"></p>
         <div id="md-msg" class="small mb-3 d-none"></div>
+        <div id="md-prog" class="mb-3 d-none">
+          <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" style="height: .7rem; background: rgba(255,255,255,.12)"><div id="md-bar" class="progress-bar" style="width: 0%; background: var(--fsd-accent)"></div></div>
+          <div id="md-prog-t" class="small mt-1" style="font-variant-numeric: tabular-nums"></div>
+        </div>
         <div class="d-grid gap-2">
-          <button type="button" id="md-auto" class="btn btn-primary"><i class="bi bi-download me-2"></i>Download</button>
+          <button type="button" id="md-auto" class="btn btn-primary"><i class="bi bi-download me-2"></i><span id="md-auto-t">Download</span></button>
           <button type="button" id="md-save" class="btn btn-outline-primary"><i class="bi bi-save me-2"></i>Download and save to file</button>
           <button type="button" id="md-file" class="btn btn-outline-primary"><i class="bi bi-folder2-open me-2"></i>Load from file…</button>
           <input type="file" id="md-input" class="d-none" accept=".onnx,.safetensors">
