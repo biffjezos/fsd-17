@@ -49,7 +49,31 @@ pub(crate) fn threads() -> usize {
 /// has (the service worker `sw.js` makes the page one).
 pub(crate) fn unavailable() -> Option<String> {
     if !is_isolated() {
-        return Some("the page is not cross-origin isolated (the service worker that adds the headers is not active), so the CPU worker cannot have threads".into());
+        // what the browser says about the parts that make a page isolated, so the cause can be read from the message
+        let win = crate::win();
+        let nav: JsValue = win.navigator().into();
+        let sw = crate::get(&nav, "serviceWorker");
+        let supported = !sw.is_undefined() && !sw.is_null();
+        let controlled = supported && {
+            let c = crate::get(&sw, "controller");
+            !c.is_undefined() && !c.is_null()
+        };
+        let tried = win
+            .session_storage()
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_item("fsd-coi-tried").ok().flatten())
+            .is_some();
+        let yn = |b: bool| if b { "yes" } else { "no" };
+        return Some(format!(
+            "the page is not cross-origin isolated (the service worker that adds the headers is not active), so the CPU worker cannot have threads. \
+             Secure page: {}. Service workers in this browser: {}. This page is controlled by one: {}. Reloaded once already to get it: {}. \
+             Reload the page once; if it stays, open it in Chrome itself (not inside another app) and clear this site's data.",
+            yn(win.is_secure_context()),
+            yn(supported),
+            yn(controlled),
+            yn(tried)
+        ));
     }
     None
 }
