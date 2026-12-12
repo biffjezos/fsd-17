@@ -2558,6 +2558,17 @@ async fn live() -> Result<(), JsValue> {
         }
         .await;
         if let Err(e) = step {
+            // the connection to the compute server is gone: the run waits (a video stands still) and asks again; Stop ends it. A refusal
+            // (wrong token and so on) is not a lost connection and still ends the run with its message.
+            if remote::wanted() && remote::is_connection_error(&e) {
+                if from_file {
+                    let v: web_sys::HtmlVideoElement = el("pc-video");
+                    let _ = call(v.as_ref(), "pause", &[]);
+                }
+                status("Server lost. Retrying…", true);
+                sleep(3000).await;
+                continue;
+            }
             result = Err(e);
             break;
         }

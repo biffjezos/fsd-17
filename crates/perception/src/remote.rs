@@ -65,12 +65,17 @@ fn page_origin() -> String {
 
 /// A failed fetch (no answer at all). A browser gives the same error for an unreachable server and for a server that refuses this page's
 /// origin, so both reasons are named.
-fn unreachable(base: &str, e: &JsValue) -> JsValue {
+fn unreachable(_base: &str, e: &JsValue) -> JsValue {
     JsValue::from_str(&format!(
-        "No answer from {base} ({}). Server off, wrong address, or FSD_ORIGIN lacks {}.",
+        "No answer from the server ({}). Off, wrong address, or FSD_ORIGIN lacks {}.",
         err_text(e),
         page_origin()
     ))
+}
+
+/// Whether an error is a lost connection (no answer, or a pass that stalled three times), not a refusal: a live run waits and goes on.
+pub(crate) fn is_connection_error(e: &JsValue) -> bool {
+    err_text(e).starts_with("No answer from")
 }
 
 /// What the server said when it refused: its own text.
@@ -256,13 +261,13 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
             Err(Stall::Slow) if attempt < TRIES => {
                 attempt += 1;
                 status(
-                    &format!("Server pass stalled for {} s: asking again ({attempt} of {TRIES})", limit / 1000),
+                    &format!("Server slow. Retry {attempt}/{TRIES}"),
                     true,
                 );
             }
             Err(Stall::Slow) => {
                 return Err(format!(
-                    "No answer from {base} in {} s, {TRIES} times. The connection to the server is stalled.",
+                    "No answer from the server ({TRIES} tries, {} s each).",
                     limit / 1000
                 )
                 .into())
