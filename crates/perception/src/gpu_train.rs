@@ -21,7 +21,7 @@ use wgpu::util::DeviceExt;
 /// Threads per workgroup of every kernel.
 const GROUP: u32 = 64;
 
-/// The values every kernel gets (a uniform buffer of 12 words).
+/// The values every kernel gets (a uniform buffer of 16 words).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Uni {
@@ -37,6 +37,8 @@ struct Uni {
     f1: f32,
     f2: f32,
     f3: f32,
+    /// dilation of the convolution taps (conv kernels only)
+    dil: u32,
 }
 
 impl Uni {
@@ -54,13 +56,17 @@ impl Uni {
             self.f1.to_bits(),
             self.f2.to_bits(),
             self.f3.to_bits(),
+            self.dil,
+            0,
+            0,
+            0,
         ];
         w.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 }
 
 const PRELUDE: &str = "
-struct U { b: u32, cin: u32, cout: u32, p: u32, w_off: u32, b_off: u32, flag: u32, n: u32, f0: f32, f1: f32, f2: f32, f3: f32 }
+struct U { b: u32, cin: u32, cout: u32, p: u32, w_off: u32, b_off: u32, flag: u32, n: u32, f0: f32, f1: f32, f2: f32, f3: f32, dil: u32, pad0: u32, pad1: u32, pad2: u32 }
 @group(0) @binding(0) var<uniform> u: U;
 ";
 
@@ -78,10 +84,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   var s = par[u.b_off + o];
   for (var i = 0u; i < u.cin; i++) {
     for (var ky = 0u; ky < 3u; ky++) {
-      let iy = i32(oy) + i32(ky) - 1;
+      let iy = i32(oy) + (i32(ky) - 1) * i32(u.dil);
       if (iy < 0 || iy >= i32(p)) { continue; }
       for (var kx = 0u; kx < 3u; kx++) {
-        let ix = i32(ox) + i32(kx) - 1;
+        let ix = i32(ox) + (i32(kx) - 1) * i32(u.dil);
         if (ix < 0 || ix >= i32(p)) { continue; }
         s += x[((b * u.cin + i) * p + u32(iy)) * p + u32(ix)] * par[u.w_off + ((o * u.cin + i) * 3u + ky) * 3u + kx];
       }
@@ -146,10 +152,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   var s = 0.0;
   for (var o = 0u; o < u.cout; o++) {
     for (var ky = 0u; ky < 3u; ky++) {
-      let oy = i32(iy) - i32(ky) + 1;
+      let oy = i32(iy) - (i32(ky) - 1) * i32(u.dil);
       if (oy < 0 || oy >= i32(p)) { continue; }
       for (var kx = 0u; kx < 3u; kx++) {
-        let ox = i32(ix) - i32(kx) + 1;
+        let ox = i32(ix) - (i32(kx) - 1) * i32(u.dil);
         if (ox < 0 || ox >= i32(p)) { continue; }
         s += dy[((b * u.cout + o) * p + u32(oy)) * p + u32(ox)] * par[u.w_off + ((o * u.cin + i) * 3u + ky) * 3u + kx];
       }
@@ -174,10 +180,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     let o = idx / (u.cin * 9u); let i = (idx / 9u) % u.cin; let ky = (idx / 3u) % 3u; let kx = idx % 3u;
     for (var b = 0u; b < u.b; b++) {
       for (var oy = 0u; oy < p; oy++) {
-        let iy = i32(oy) + i32(ky) - 1;
+        let iy = i32(oy) + (i32(ky) - 1) * i32(u.dil);
         if (iy < 0 || iy >= i32(p)) { continue; }
         for (var ox = 0u; ox < p; ox++) {
-          let ix = i32(ox) + i32(kx) - 1;
+          let ix = i32(ox) + (i32(kx) - 1) * i32(u.dil);
           if (ix < 0 || ix >= i32(p)) { continue; }
           s += dy[((b * u.cout + o) * p + oy) * p + ox] * x[((b * u.cin + i) * p + u32(iy)) * p + u32(ix)];
         }
@@ -433,6 +439,7 @@ impl GpuNet {
             b_off: offs[l].1 as u32,
             flag,
             n: n as u32,
+            dil: layers[l].dil as u32,
             ..Default::default()
         };
         let forward = (0..ln)
@@ -640,22 +647,26 @@ pub async fn self_test(
             cin: 6,
             cout: width,
             relu: true,
+            dil: 1,
         },
         Layer {
             cin: width,
             cout: width,
             relu: true,
+            dil: 2, // dilated taps are part of the self-test
         },
     ];
-    layers.extend((0..extra).map(|_| Layer {
+    layers.extend((0..extra).map(|k| Layer {
         cin: width,
         cout: width,
         relu: true,
+        dil: if k % 2 == 0 { 3 } else { 1 },
     }));
     layers.push(Layer {
         cin: width,
         cout: 3,
         relu: false,
+        dil: 1,
     });
     let (b, p) = (4, 16);
     let (start, x, t, m) = toy_problem(&layers, b, p, 11);

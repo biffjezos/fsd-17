@@ -98,11 +98,9 @@ pub static DEFS: &[Def] = &[
     flag("train-cam", false),
     flag("freeze", false),
     choice("trainsize", "tiny", &["tiny", "small", "medium"]),
-    choice(
-        "trainarch",
-        "regression",
-        &["regression", "diffusion"],
-    ),
+    // "20" has no button: the browser test uses it to see the automatic save without waiting for hundreds of steps
+    choice("cleansave", "500", &["20", "100", "500", "2000"]),
+    choice("trainarch", "regression", &["regression", "diffusion"]),
     choice("trainseg", "ground", &["ground"]),
     choice("trainwhere", "local", &["local"]),
 ];

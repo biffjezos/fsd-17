@@ -49,10 +49,14 @@ struct Pair {
     w: usize,
     h: usize,
     render: Vec<u8>,
+    /// 255 / (1 + z / 8) of the nearest patch, 0 where there is none
+    depth: Vec<u8>,
     truth: Vec<u8>,
 }
 
-const PAIR_W: usize = 192;
+const PAIR_W: usize = 128;
+/// A pair goes to the cleaning network's training data only when this many earlier pictures are in the memory.
+const PAIR_MIN_FRAMES: usize = 3;
 const PAIRS_SHOWN: usize = 3;
 
 struct Memory {
@@ -277,6 +281,9 @@ pub fn integrate(
                 make_pair(&mem.frames, hfov_deg, pic, &r, &ps, hires),
                 !mem.frames.is_empty(),
             ) {
+                if mem.frames.len() >= PAIR_MIN_FRAMES {
+                    crate::clean::add(pair.w, pair.h, &pair.render, &pair.depth, &pair.truth);
+                }
                 PAIRS.with(|q| {
                     let mut q = q.borrow_mut();
                     q.push_back(pair);
@@ -350,7 +357,8 @@ fn make_frame(
     // samples on a moving class, and a margin of two samples around them (the edge of a person carries the wall's colour)
     let is_dyn = |i: usize, j: usize| {
         let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
-        let c = label[(((vn * lh as f64) as usize).min(lh - 1)) * lw + ((un * lw as f64) as usize).min(lw - 1)];
+        let c = label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
+            + ((un * lw as f64) as usize).min(lw - 1)];
         matches!(c, 11 | 12 | 17 | 18)
     };
     let mut dynamic = vec![false; nx * ny];
@@ -390,7 +398,10 @@ fn make_frame(
                 continue;
             }
             let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
-            if label[(((vn * lh as f64) as usize).min(lh - 1)) * lw + ((un * lw as f64) as usize).min(lw - 1)] == SKY {
+            if label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
+                + ((un * lw as f64) as usize).min(lw - 1)]
+                == SKY
+            {
                 continue;
             }
             // an edge: a neighbour sample much nearer or farther than this one
@@ -406,7 +417,11 @@ fn make_frame(
                 continue;
             }
             let zd = z as f64;
-            let c = [(un - 0.5) * pic.0 / f * zd, -(vn - 0.5) * pic.1 / f * zd, zd];
+            let c = [
+                (un - 0.5) * pic.0 / f * zd,
+                -(vn - 0.5) * pic.1 / f * zd,
+                zd,
+            ];
             let w = [
                 r[0][0] * c[0] + r[0][1] * c[1] + r[0][2] * c[2] + p[0],
                 r[1][0] * c[0] + r[1][1] * c[1] + r[1][2] * c[2] + p[1],
@@ -456,10 +471,19 @@ fn make_pair(
             if c[2] < 0.3 {
                 continue;
             }
-            let (u, v) = (w as f64 / 2.0 + f * c[0] / c[2], h as f64 / 2.0 - f * c[1] / c[2]);
+            let (u, v) = (
+                w as f64 / 2.0 + f * c[0] / c[2],
+                h as f64 / 2.0 - f * c[1] / c[2],
+            );
             let s = (pt.side as f64 * f / c[2]).clamp(1.0, 12.0);
-            let (x0, x1) = ((u - s / 2.0).floor().max(0.0) as usize, ((u + s / 2.0).ceil().max(0.0) as usize).min(w));
-            let (y0, y1) = ((v - s / 2.0).floor().max(0.0) as usize, ((v + s / 2.0).ceil().max(0.0) as usize).min(h));
+            let (x0, x1) = (
+                (u - s / 2.0).floor().max(0.0) as usize,
+                ((u + s / 2.0).ceil().max(0.0) as usize).min(w),
+            );
+            let (y0, y1) = (
+                (v - s / 2.0).floor().max(0.0) as usize,
+                ((v + s / 2.0).ceil().max(0.0) as usize).min(h),
+            );
             let fz = c[2] as f32;
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -467,7 +491,8 @@ fn make_pair(
                     if fz < zb[o] || (who[o] != k as u8 && fz <= zb[o] + 0.5) {
                         zb[o] = fz;
                         who[o] = k as u8;
-                        render[o * 4..o * 4 + 4].copy_from_slice(&[pt.col[0], pt.col[1], pt.col[2], 255]);
+                        render[o * 4..o * 4 + 4]
+                            .copy_from_slice(&[pt.col[0], pt.col[1], pt.col[2], 255]);
                     }
                 }
             }
@@ -491,12 +516,31 @@ fn make_pair(
             }
         }
     }
-    Some(Pair { w, h, render, truth })
+    let depth = zb
+        .iter()
+        .map(|z| {
+            if z.is_finite() {
+                (255.0 / (1.0 + z / 8.0)) as u8
+            } else {
+                0
+            }
+        })
+        .collect();
+    Some(Pair {
+        w,
+        h,
+        render,
+        depth,
+        truth,
+    })
 }
 
 /// Draws the last pairs into the canvas of the Development pane: the patches on the left, the real picture on the right.
 fn show_pairs() {
-    let Some(cv) = doc().get_element_by_id("pairs-view").and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok()) else {
+    let Some(cv) = doc()
+        .get_element_by_id("pairs-view")
+        .and_then(|e| e.dyn_into::<HtmlCanvasElement>().ok())
+    else {
         return;
     };
     PAIRS.with(|q| {
@@ -824,7 +868,6 @@ impl Cam {
     }
 }
 
-
 /// The patches of the last pictures seen from the user's camera, drawn into a pixel buffer with a depth test (the nearest patch wins; a
 /// newer picture wins over an older one within half a metre). False when there is nothing to draw yet.
 fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
@@ -837,10 +880,21 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let drawn = MEM.with(|m| {
         let m = m.borrow();
         let mem = m.as_ref()?;
-        if mem.frames.iter().all(|f| f.patches.is_empty() && f.moving.is_empty()) {
+        if mem
+            .frames
+            .iter()
+            .all(|f| f.patches.is_empty() && f.moving.is_empty())
+        {
             return None;
         }
-        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, w, h);
+        let cam = Cam::new(
+            [mem.pos[0], mem.pos[2]],
+            mem.yaw_deg + yaw_off,
+            tilt,
+            dist,
+            w,
+            h,
+        );
         let gy = mem.grid.ground_y as f64;
         let mut px = vec![0u8; wi * hi * 4];
         let mut zb = vec![f32::INFINITY; wi * hi];
@@ -851,12 +905,20 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             let shade = (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
             let newest = k + 1 == n;
             for pt in fr.patches.iter().chain(fr.moving.iter().filter(|_| newest)) {
-                let Some((sx, sy, fwd)) = cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64) else {
+                let Some((sx, sy, fwd)) =
+                    cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64)
+                else {
                     continue;
                 };
                 let s = (pt.side as f64 * cam.f / fwd).clamp(1.5, 26.0);
-                let (x0, x1) = ((sx - s / 2.0).floor().max(0.0) as usize, ((sx + s / 2.0).ceil().max(0.0) as usize).min(wi));
-                let (y0, y1) = ((sy - s / 2.0).floor().max(0.0) as usize, ((sy + s / 2.0).ceil().max(0.0) as usize).min(hi));
+                let (x0, x1) = (
+                    (sx - s / 2.0).floor().max(0.0) as usize,
+                    ((sx + s / 2.0).ceil().max(0.0) as usize).min(wi),
+                );
+                let (y0, y1) = (
+                    (sy - s / 2.0).floor().max(0.0) as usize,
+                    ((sy + s / 2.0).ceil().max(0.0) as usize).min(hi),
+                );
                 let col = pt.col.map(|c| (c as f32 * shade) as u8);
                 let fz = fwd as f32;
                 for y in y0..y1 {

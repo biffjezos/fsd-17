@@ -13,28 +13,51 @@ Live: <https://biffjezos.github.io/fsd-17/>
 |---|---|
 | Recorder and replay (video, motion sensors and GPS on one clock) | done |
 | Perception in Rust: depth and segmentation, live camera | done |
-| Ego-motion (how the camera moved, without a gyroscope) | library and experimental setting; not accurate enough yet |
-| Rolling top-down memory of the scene | built: the Render view draws it as coloured cells and boxes you can rotate and zoom; accuracy not yet measured on real rides |
-| Learned overhead renderer | not started |
+| Ego-motion (how the camera moved, without a gyroscope) | experimental setting; not accurate enough on real footage yet |
+| Memory of the scene | done as **photo patches**: every picture becomes about 26,000 small coloured patches placed in the world; the Render view draws the last eight pictures from a camera you can orbit |
+| Cleaning network | built; on a first small test it fills the holes (see below); needs many more pairs |
+| Learned overhead renderer for what was never seen | not started |
 
-So today the app shows what the networks see and a rough 3D map built from them. The learned renderer that would redraw the scene realistically is the last stage.
+The Render view is recognisable today (street, tram, cars, plant pots, people) and still rough: holes where nothing was seen, streaks on walls where the depth jumps, ground that shows thin lines.
+The failed attempts that led here are on [the history page](docs/HISTORY.md).
 
 ## Examples
 
-A phone video of a walk on a pavement beside a two-lane street (Input, Depth, Segmentation, then the Render view, which builds a map of the street from the pictures):
+Renders only; the source videos are not part of this repository. The Render view builds the scene from a walking video while it plays and can be turned, tilted and zoomed:
 
-| Input | Depth | Segmentation | Render |
-|---|---|---|---|
-| ![camera picture](docs/img/walk-input.png) | ![depth, near to far](docs/img/walk-depth.png) | ![segmentation](docs/img/walk-segmentation.png) | ![render, seen from above](docs/img/walk-render.png) |
+| Seen from the camera's own place | Seen from above and behind |
+|---|---|
+| ![render of a street](docs/img/render-street-1.png) | ![render of a street, from further away](docs/img/render-street-2.png) |
 
-The map is rough: the street bends although the walk was straight (heading drift), the scale comes from the depth network and is only approximate,
-and a picture takes about 5 s on a budget phone, so the map is built from few pictures. The Render view can be turned, tilted and zoomed with one or two fingers.
+![the render while the video plays and the view orbits](docs/img/render-orbit.gif)
 
-![render of the same walk, tilted, while playing](docs/img/walk-render-landscape.png)
+### What the cleaning network does so far
 
-A generated (synthetic) video of a walk in the woods, rendered the same way:
+![left: the patch render with holes in grey; right: the same after the cleaning network](docs/img/cleaning-before-after.png)
 
-![render of a generated walk](docs/img/generated-walk-render.png)
+Measured on held-out pairs (the last 12 pairs of a walking clip, never trained on, with a gap to the trained ones; 77 training pairs, 1,500 CPU steps, one clip, so a first signal and not a result):
+
+| | raw render | after cleaning |
+|---|---|---|
+| colour error over the held-out crops (0 to 255, lower is better) | 23.8 | 19.1 |
+| pixels where the render had no patch (8 % of pixels) | 81.8 | 25.1 |
+| pixels where it had a patch | 18.4 | 18.5 (no change) |
+| cleaned against another picture's truth (should be worse) | | 29.1 |
+
+So it learned to fill holes with plausible colour (it paints the woman who walks ahead as a dark figure) and leaves the pixels that already have a patch alone. It does not yet straighten streaks or tilted walls. The numbers are small-data numbers: the plan is about 1,000 pairs from several videos.
+
+## The workflow, from picture to render
+
+1. **Picture.** A camera frame (or a frame of a video file) is read at full size for colours and at a small size for the networks.
+2. **Two networks.** Depth (metres per pixel) and segmentation (road, sidewalk, building, person, vegetation, sky, ...).
+3. **Pose.** The tracker follows image corners between pictures (a little more than 20 per second wanted) and the phone's gravity direction keeps pitch and roll steady; the camera height (a setting) gives the metric scale.
+4. **Patches.** Every pixel of the depth picture becomes a small coloured square at its place in the world, taking its colour from the full-size picture. Sky, samples beyond 60 m and samples at depth jumps are dropped. People, riders and bicycles are kept apart: only the newest picture draws them, so there are no trails.
+5. **Memory.** The last eight pictures' patches stay in the world. The newest picture wins where they overlap; older ones fill what the newest cannot see (what a passer-by hid, what was behind the camera).
+6. **Render.** A software depth buffer draws the patches from the orbit camera.
+7. **Training pairs.** When the camera has moved, the *earlier* pictures' patches are drawn from the camera's *new* place and compared with the picture the camera really took there. That is a free training pair (left: patches, right: the real picture), no labels needed.
+8. **Cleaning network** (Development, Cleaning network). A small network of dilated convolutions learns to turn the left picture into the right one: it fills the holes and straightens streaks. Training runs on the graphics card (WebGPU) or the CPU, over several videos, and saves itself to a file every N steps so a night of training survives a crash and can go on the next day.
+
+Pairs are 128 pixels wide. Training uses random 64 by 64 crops, mirrored at random. One pair in five (in blocks of 20, with a gap) is never trained on and is what the report scores, against the raw render and against another picture's truth.
 
 ## What the app does
 
@@ -47,16 +70,16 @@ The view selector at the bottom left shows the active view; a tap goes to the ne
 | Depth | metric depth from one picture, coloured near to far |
 | Segmentation | road, sidewalk, people, vehicles, vegetation and so on (19 street classes) |
 | Map | OpenStreetMap around the device; one finger pans, two fingers zoom |
-| Render | the overhead scene (placeholder grid for now) |
+| Render | the scene built from the last pictures as photo patches, seen from an orbit camera (one finger turns and tilts, two fingers zoom and turn, double tap resets) |
 | Quiet | a dark clock with controls for a YouTube playlist, for when the screen should rest |
 
 The menu holds the settings:
 
-- **Model**: run on CPU or WebGPU; CPU threads (all cores or half); depth size (Phone 196 px, Standard 266 px); depth scene (outdoors or indoors, downloads only that network); segmentation size (Phone or Standard); what runs while the camera is on.
+- **Model**: run on CPU or WebGPU; CPU threads (all cores or half); depth size (Phone 196 px, Standard 266 px); depth scene (outdoors or indoors, downloads only that network); segmentation size (Phone or Standard); which networks run follows the view on the screen.
 - **Input**: camera or a video file from the phone.
 - **Display**: speed on or off, km/h or mph; full screen.
 - **Motion** (experimental): estimates how the camera turns and moves from consecutive pictures.
-- **Development** (a switch, off by default): when on, the status line shows timings and counters, and the pane lists raw messages, statistics (timings, memory, GPS, device) with Copy buttons, the experimental Motion setting and the controls for training the small ground model (not built yet).
+- **Development** (a switch, off by default): when on, the status line shows timings and counters, and the pane lists raw messages, statistics (timings, memory, GPS, device) with Copy buttons, the experimental Motion setting, the training pairs and the cleaning network (choose a save file, start and stop training, load a model, how often it saves), and the small ground model's training controls.
 - **About**: build id, WebGPU and the project.
 
 There are no URL parameters; every setting is a button. Nothing is uploaded. The only outside requests are the map tiles

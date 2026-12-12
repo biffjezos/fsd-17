@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 
+mod clean;
 mod cpu_worker;
 #[cfg(feature = "gpu")]
 mod gpu_nn;
@@ -1073,6 +1074,7 @@ pub fn main() {
     render::init();
     quiet::init();
     learn::init();
+    clean::init();
     init_fullscreen();
     let pick = Closure::<dyn FnMut()>::new(|| {
         let is_video = el::<HtmlInputElement>("pc-file")

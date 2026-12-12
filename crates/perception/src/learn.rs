@@ -66,6 +66,7 @@ impl GroundNet {
                 cin: c[0],
                 cout: c[1],
                 relu: i + 2 < chans.len(),
+                dil: 1,
             })
             .collect();
         // the same start every time (a run can be repeated); the control run and the real run also start from the same weights.
@@ -229,7 +230,6 @@ thread_local! {
 pub(crate) fn training_now(from_file: bool) -> bool {
     enabled() && !PAUSED.with(|p| p.get()) && (from_file || on_camera())
 }
-
 
 /// The small label under the camera / video switch: hidden unless "Enable training" is on (in development mode), else "Training on" or
 /// "Training off"; a tap turns training on or off without touching the picture feed.
@@ -851,7 +851,6 @@ pub(crate) fn tick(from_file: bool, budget_ms: f64) {
     show_model();
 }
 
-
 /// A video clip ended: with training on (and not paused) the page trains a last phase on everything collected and writes the report.
 pub(crate) fn clip_requested() -> bool {
     enabled() && !PAUSED.with(|p| p.get())
@@ -870,7 +869,8 @@ fn use_gpu() -> bool {
 /// The graphics card belongs to the trainer: Compute is WebGPU and training is running (a burst of steps is on the card, or training is on
 /// and not paused). The networks (depth, segmentation) then run on the CPU and the background test waits, so every step has the whole card.
 pub(crate) fn gpu_reserved() -> bool {
-    use_gpu() && (GPU_BUSY.with(Cell::get) || training_now(crate::source_is_file()))
+    (use_gpu() && (GPU_BUSY.with(Cell::get) || training_now(crate::source_is_file())))
+        || crate::clean::gpu_reserved()
 }
 
 /// Makes sure the graphics card holds the net: made from the CPU net the first time and after the CPU net was replaced.

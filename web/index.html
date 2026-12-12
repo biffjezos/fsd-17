@@ -426,6 +426,25 @@
             <h2 class="sect">Training pairs</h2>
             <div class="setting"><div class="small mb-2">Left: the earlier pictures as patches, seen from where the camera is now (black = no patch there). Right: what the camera really sees now. Needs the Render view running on the camera or a video. A cleaning network will learn to turn the left into the right.</div>
             <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>
+            <h2 class="sect">Cleaning network</h2>
+            <div class="setting"><div class="small mb-2">Learns to turn the left picture above into the right one. Pairs collect while a video plays in the Render view (several videos in a row add up as long as this page stays open). Choose the save file once; the model is written to it every N steps and when you stop, so a night of training survives a crash and tomorrow you can load it and go on.</div>
+            <div class="d-flex flex-wrap gap-2 mb-2">
+              <button class="btn btn-outline-primary btn-sm" id="clean-file-choose">Choose save file</button>
+              <button class="btn btn-outline-primary btn-sm" id="clean-run">Start training</button>
+              <button class="btn btn-outline-primary btn-sm" id="clean-save-now">Save now</button>
+              <button class="btn btn-outline-primary btn-sm" id="clean-load">Load model file</button>
+              <button class="btn btn-outline-primary btn-sm" id="clean-clear">Forget the pairs</button>
+              <input type="file" id="clean-load-file" accept=".fsdclean" hidden>
+            </div>
+            <h2>Save every</h2>
+            <div class="seg mb-2" role="group">
+              <button class="btn btn-outline-primary" data-group="cleansave" data-value="100">100 steps</button>
+              <button class="btn btn-outline-primary" data-group="cleansave" data-value="500">500 steps</button>
+              <button class="btn btn-outline-primary" data-group="cleansave" data-value="2000">2000 steps</button>
+            </div>
+            <pre id="clean-out">No pairs yet.</pre>
+            <canvas id="clean-view" width="384" height="72" style="width:100%;background:#000;image-rendering:pixelated"></canvas>
+            <div class="small opacity-75">Rows: newest held-out pair, newest training pair. Columns: patch render, cleaned, what the camera saw.</div></div>
             <h2 class="sect">Diagnostics</h2>
 <h2>Latest message</h2>
             <pre id="pc-out">Loading…</pre>

@@ -10,6 +10,8 @@ pub struct Layer {
     pub cout: usize,
     /// ReLU after the convolution (every layer but the last)
     pub relu: bool,
+    /// Dilation: the taps of the 3x3 kernel are `dil` pixels apart (1 = an ordinary convolution), so a stack sees a wide area cheaply
+    pub dil: usize,
 }
 
 impl Layer {
@@ -56,12 +58,12 @@ pub fn forward(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) 
                         let mut s = params[b_off + o];
                         for i in 0..l.cin {
                             for ky in 0..3 {
-                                let iy = oy as i64 + ky as i64 - 1;
+                                let iy = oy as i64 + (ky as i64 - 1) * l.dil as i64;
                                 if iy < 0 || iy >= p as i64 {
                                     continue;
                                 }
                                 for kx in 0..3 {
-                                    let ix = ox as i64 + kx as i64 - 1;
+                                    let ix = ox as i64 + (kx as i64 - 1) * l.dil as i64;
                                     if ix < 0 || ix >= p as i64 {
                                         continue;
                                     }
@@ -146,12 +148,12 @@ pub fn backward(
                         grad[b_off + o] += g;
                         for i in 0..l.cin {
                             for ky in 0..3 {
-                                let iy = oy as i64 + ky as i64 - 1;
+                                let iy = oy as i64 + (ky as i64 - 1) * l.dil as i64;
                                 if iy < 0 || iy >= p as i64 {
                                     continue;
                                 }
                                 for kx in 0..3 {
-                                    let ix = ox as i64 + kx as i64 - 1;
+                                    let ix = ox as i64 + (kx as i64 - 1) * l.dil as i64;
                                     if ix < 0 || ix >= p as i64 {
                                         continue;
                                     }
@@ -180,12 +182,12 @@ pub fn backward(
                         let mut s = 0.0;
                         for o in 0..l.cout {
                             for ky in 0..3 {
-                                let oy = iy as i64 - ky as i64 + 1;
+                                let oy = iy as i64 - (ky as i64 - 1) * l.dil as i64;
                                 if oy < 0 || oy >= p as i64 {
                                     continue;
                                 }
                                 for kx in 0..3 {
-                                    let ox = ix as i64 - kx as i64 + 1;
+                                    let ox = ix as i64 - (kx as i64 - 1) * l.dil as i64;
                                     if ox < 0 || ox >= p as i64 {
                                         continue;
                                     }
@@ -321,21 +323,21 @@ pub mod fast {
     use fsd_nn::gemm::{pack_strided, sgemm};
 
     /// `col[k][px]` with `k = ci * 9 + ky * 3 + kx`: the input plane of channel `ci` shifted by the tap, zero outside the picture.
-    fn im2col(x: &[f32], cin: usize, p: usize, col: &mut [f32]) {
+    fn im2col(x: &[f32], cin: usize, p: usize, dil: usize, col: &mut [f32]) {
         for ci in 0..cin {
             for ky in 0..3 {
                 for kx in 0..3 {
                     let row = &mut col[(ci * 9 + ky * 3 + kx) * p * p..][..p * p];
                     for oy in 0..p {
                         let dst = &mut row[oy * p..(oy + 1) * p];
-                        let iy = oy as i64 + ky as i64 - 1;
+                        let iy = oy as i64 + (ky as i64 - 1) * dil as i64;
                         if iy < 0 || iy >= p as i64 {
                             dst.fill(0.0);
                             continue;
                         }
                         let src = &x[(ci * p + iy as usize) * p..][..p];
                         for (ox, d) in dst.iter_mut().enumerate() {
-                            let ix = ox as i64 + kx as i64 - 1;
+                            let ix = ox as i64 + (kx as i64 - 1) * dil as i64;
                             *d = if ix < 0 || ix >= p as i64 {
                                 0.0
                             } else {
@@ -349,19 +351,19 @@ pub mod fast {
     }
 
     /// The transpose of `im2col`: adds every column entry back to the input position it was read from.
-    fn col2im(dcol: &[f32], cin: usize, p: usize, dx: &mut [f32]) {
+    fn col2im(dcol: &[f32], cin: usize, p: usize, dil: usize, dx: &mut [f32]) {
         for ci in 0..cin {
             for ky in 0..3 {
                 for kx in 0..3 {
                     let row = &dcol[(ci * 9 + ky * 3 + kx) * p * p..][..p * p];
                     for oy in 0..p {
-                        let iy = oy as i64 + ky as i64 - 1;
+                        let iy = oy as i64 + (ky as i64 - 1) * dil as i64;
                         if iy < 0 || iy >= p as i64 {
                             continue;
                         }
                         let dst = &mut dx[(ci * p + iy as usize) * p..][..p];
                         for (ox, &g) in row[oy * p..(oy + 1) * p].iter().enumerate() {
-                            let ix = ox as i64 + kx as i64 - 1;
+                            let ix = ox as i64 + (kx as i64 - 1) * dil as i64;
                             if ix >= 0 && ix < p as i64 {
                                 dst[ix as usize] += g;
                             }
@@ -382,6 +384,7 @@ pub mod fast {
                 &x[bb * l.cin * px..(bb + 1) * l.cin * px],
                 l.cin,
                 p,
+                l.dil,
                 &mut col,
             );
             let packed = pack_strided(kk, px, &col, px, 1);
@@ -484,6 +487,7 @@ pub mod fast {
                     &acts[li][bb * l.cin * px..(bb + 1) * l.cin * px],
                     l.cin,
                     p,
+                    l.dil,
                     &mut col,
                 );
                 // weights: dy (cout x px) times col transposed (px x kk)
@@ -500,6 +504,7 @@ pub mod fast {
                         &dcol,
                         l.cin,
                         p,
+                        l.dil,
                         &mut dx[bb * l.cin * px..(bb + 1) * l.cin * px],
                     );
                 }
@@ -539,16 +544,19 @@ mod tests {
             cin: 3,
             cout: 4,
             relu: true,
+            dil: 1,
         },
         Layer {
             cin: 4,
             cout: 4,
             relu: true,
+            dil: 1,
         },
         Layer {
             cin: 4,
             cout: 3,
             relu: false,
+            dil: 1,
         },
     ];
 
@@ -702,5 +710,71 @@ mod tests {
             .map(|(s, t)| (s - t).abs())
             .fold(0.0, f32::max);
         assert!(worst < 1e-3, "weights differ by {worst}");
+    }
+
+    /// Dilated taps: the plain loops match finite differences and the fast path matches the plain loops.
+    #[test]
+    fn dilated_layers_are_consistent() {
+        let layers = [
+            Layer {
+                cin: 3,
+                cout: 4,
+                relu: true,
+                dil: 1,
+            },
+            Layer {
+                cin: 4,
+                cout: 4,
+                relu: true,
+                dil: 2,
+            },
+            Layer {
+                cin: 4,
+                cout: 4,
+                relu: true,
+                dil: 3,
+            },
+            Layer {
+                cin: 4,
+                cout: 3,
+                relu: false,
+                dil: 1,
+            },
+        ];
+        let (b, p) = (2, 11);
+        let (params, x, t, m) = toy_problem(&layers, b, p, 5);
+        let denom = mask_denom(&m);
+        let a = forward(&layers, &params, &x, b, p);
+        let f = fast::forward(&layers, &params, &x, b, p);
+        for (u, v) in a.iter().zip(&f) {
+            let w = u
+                .iter()
+                .zip(v)
+                .map(|(s, t)| (s - t).abs())
+                .fold(0.0, f32::max);
+            assert!(w < 1e-4, "activations differ by {w}");
+        }
+        let (_, dy) = loss_and_dy(Loss::L2, a.last().unwrap(), &t, &m, denom, p);
+        let g1 = backward(&layers, &params, &a, dy.clone(), b, p);
+        let g2 = fast::backward(&layers, &params, &f, dy, b, p);
+        let w = g1
+            .iter()
+            .zip(&g2)
+            .map(|(s, t)| (s - t).abs())
+            .fold(0.0, f32::max);
+        assert!(w < 1e-4, "gradients differ by {w}");
+        let loss = |q: &[f32]| {
+            let acts = forward(&layers, q, &x, b, p);
+            loss_and_dy(Loss::L2, acts.last().unwrap(), &t, &m, denom, p).0
+        };
+        let mut worst: f32 = 0.0;
+        for k in (0..params.len()).step_by(7) {
+            let h = 1e-3;
+            let (mut u, mut v) = (params.clone(), params.clone());
+            u[k] += h;
+            v[k] -= h;
+            worst = worst.max(((loss(&u) - loss(&v)) / (2.0 * h) - g1[k]).abs());
+        }
+        assert!(worst < 2e-3, "finite differences differ by {worst}");
     }
 }
