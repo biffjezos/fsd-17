@@ -37,8 +37,8 @@ await page.waitForFunction(() => /Networks loaded|failed/.test(document.getEleme
 const tap = (sel) => page.dispatchEvent(sel, 'click');
 const text = (id) => page.evaluate((i) => document.getElementById(i).textContent, id);
 await page.evaluate(() => {
-  window.__w = 0;
-  window.showSaveFilePicker = async () => ({ name: 'fake.fsdclean', createWritable: async () => ({ write: async () => {}, close: async () => { window.__w++; } }) });
+  window.__w = 0; window.__last = null;
+  window.showSaveFilePicker = async () => ({ name: 'fake.fsdclean', createWritable: async () => { let c = null; return { write: async (b) => { c = Array.from(new Uint8Array(b)); }, close: async () => { window.__last = c; window.__w++; } }; } });
 });
 await tap('[data-group=source][data-value=file]');
 for (const v of videos) {
@@ -68,6 +68,8 @@ while (Date.now() - t1 < 3 * 3600 * 1000) {
 }
 await tap('#clean-run');
 await page.waitForTimeout(8000);
+const lastBytes = await page.evaluate(() => window.__last);
+if (lastBytes) fs.writeFileSync(path.join(outDir, 'model.fsdclean'), Buffer.from(lastBytes));
 const final = await text('clean-out');
 console.log('=== final ===\n' + final);
 const shot = await page.evaluate(() => document.getElementById('clean-view').toDataURL('image/png'));

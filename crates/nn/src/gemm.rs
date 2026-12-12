@@ -82,8 +82,17 @@ fn kernel<const M: usize>(a: [&[f32]; M], panel: &[f32], k: usize) -> [[f32; NR]
         for r in 0..M {
             // SAFETY: as above
             let av = f32x4_splat(unsafe { *a[r].get_unchecked(p) });
-            lo[r] = f32x4_add(lo[r], f32x4_mul(av, b0));
-            hi[r] = f32x4_add(hi[r], f32x4_mul(av, b1));
+            // with relaxed SIMD one fused multiply-add replaces the multiply and the add (a hardware FMA where the CPU has one)
+            #[cfg(target_feature = "relaxed-simd")]
+            {
+                lo[r] = f32x4_relaxed_madd(av, b0, lo[r]);
+                hi[r] = f32x4_relaxed_madd(av, b1, hi[r]);
+            }
+            #[cfg(not(target_feature = "relaxed-simd"))]
+            {
+                lo[r] = f32x4_add(lo[r], f32x4_mul(av, b0));
+                hi[r] = f32x4_add(hi[r], f32x4_mul(av, b1));
+            }
         }
     }
     let mut out = [[0.0f32; NR]; M];

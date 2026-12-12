@@ -22,6 +22,7 @@ mod gravity;
 mod keep;
 mod learn;
 mod map;
+mod mesh;
 mod motion;
 mod net;
 mod quiet;
@@ -2042,7 +2043,7 @@ async fn live() -> Result<(), JsValue> {
                 }
                 compact.push(format!("{} pictures in the memory", render::integrations()));
                 line += &format!(
-                    "memory {} pictures · {} · {} · drawing {:.0} ms ({} patches from {} pictures) · pose {} · depth {} · classes {}\n",
+                    "memory {} pictures · {} · {} · drawing {:.0} ms ({} triangles from {} pictures) · pose {} · depth {} · classes {}\n",
                     render::integrations(),
                     render::scale_text(),
                     render::speed_text(

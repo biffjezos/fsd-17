@@ -18,7 +18,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-await ctx.addInitScript(() => { for (const [k, v] of Object.entries({ 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu' })) localStorage.setItem(k, v); });
+await ctx.addInitScript(() => { for (const [k, v] of Object.entries({ 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu', ...(process.env.DEV ? { 'fsd-dev': '1' } : {}) })) localStorage.setItem(k, v); });
 const page = await ctx.newPage();
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
@@ -31,7 +31,7 @@ await page.waitForTimeout(1500);
 await tap('#pc-live');
 const t0 = Date.now();
 await page.waitForTimeout(5000);
-while (!(await page.evaluate(() => /ended/.test(document.getElementById('fsd-status-t').textContent))) && Date.now() - t0 < 900000) await page.waitForTimeout(3000);
+while (!(await page.evaluate(() => /ended/.test(document.getElementById('pc-out').textContent))) && Date.now() - t0 < 900000) await page.waitForTimeout(3000);
 await page.waitForTimeout(3000);
 const box = await page.locator('#fsd-render').boundingBox();
 const snap = async (name) => {
@@ -52,5 +52,6 @@ for (let i = 0; i < 48; i++) {
   await snap('frame_' + String(n++).padStart(3, '0') + '.png');
   if (i === 24) await snap('still_2.png');
 }
+if (process.env.DEV) console.log((await page.evaluate(() => document.getElementById('pc-out').textContent)).split('\n').find((l) => /drawing/.test(l)));
 await browser.close(); server.close();
 console.log('frames: ' + n);

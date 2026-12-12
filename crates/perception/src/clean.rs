@@ -49,6 +49,8 @@ const MIN_TRAIN: usize = 16;
 /// One pair, `w` x `h` pixels.
 pub struct Sample {
     seq: u64,
+    /// made from the two oldest pictures only (a long way from where they stood), not from all of them
+    far: bool,
     w: usize,
     h: usize,
     /// RGBA, alpha 0 where no patch landed
@@ -236,7 +238,7 @@ fn near_test(seq: u64) -> bool {
 }
 
 /// Called by the Render view for every picture: keeps the pair for training. `w` x `h`, render RGBA, depth bytes, truth RGB.
-pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8]) {
+pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8], far: bool) {
     if h < P || w < P {
         return; // too small for a crop (a very wide picture); the Training pairs view still shows it
     }
@@ -246,6 +248,7 @@ pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8]) {
         c.bytes += w * h * 8;
         c.samples.push_back(Sample {
             seq,
+            far,
             w,
             h,
             render: render.to_vec(),
@@ -359,8 +362,12 @@ struct Score {
 
 #[allow(clippy::needless_range_loop)]
 /// Scores the weights `params` on up to `SCORE_CROPS` fixed crops of the held-out pairs (the same crops every time).
-fn score(c: &Clean, params: &[f32]) -> Option<Score> {
-    let test: Vec<&Sample> = c.samples.iter().filter(|s| is_test(s.seq)).collect();
+fn score(c: &Clean, params: &[f32], far: bool) -> Option<Score> {
+    let test: Vec<&Sample> = c
+        .samples
+        .iter()
+        .filter(|s| is_test(s.seq) && s.far == far)
+        .collect();
     if test.len() < 4 {
         return None;
     }
@@ -522,13 +529,18 @@ fn preview(c: &Clean, params: &[f32]) {
     else {
         return;
     };
-    // three held-out pairs spread over the held-out set (first, middle, last) and the newest training pair
-    let test: Vec<&Sample> = c.samples.iter().filter(|s| is_test(s.seq)).collect();
+    // the first and the last held-out pair of each kind (near and far), and the newest training pair
     let mut rows: Vec<&Sample> = Vec::new();
-    if !test.is_empty() {
-        for k in [0, test.len() / 2, test.len() - 1] {
-            if !rows.iter().any(|r| r.seq == test[k].seq) {
-                rows.push(test[k]);
+    for far in [false, true] {
+        let test: Vec<&Sample> = c
+            .samples
+            .iter()
+            .filter(|s| is_test(s.seq) && s.far == far)
+            .collect();
+        if let (Some(a), Some(b)) = (test.first(), test.last()) {
+            rows.push(a);
+            if b.seq != a.seq {
+                rows.push(b);
             }
         }
     }
@@ -703,16 +715,23 @@ async fn checkpoint(reason: &str) -> Result<(), String> {
     if let Some(g) = with(|c| c.gpu.clone()) {
         gpu_pull(&g).await?;
     }
-    let (sc, bytes, steps) = with(|c| {
-        let sc = score(c, &c.net.params);
+    let (near, far, bytes, steps) = with(|c| {
+        let near = score(c, &c.net.params, false);
+        let far = score(c, &c.net.params, true);
         preview(c, &c.net.params);
-        (sc, c.net.to_bytes(), c.net.steps)
+        (near, far, c.net.to_bytes(), c.net.steps)
     });
-    let text = sc.as_ref().map_or(
-        "no held-out score yet (needs at least 4 held-out pairs: about 85 pairs in all)"
-            .to_string(),
-        score_text,
-    );
+    let text = match (&near, &far) {
+        (None, None) => {
+            "no held-out score yet (needs at least 4 held-out pairs: about 85 pictures in all)"
+                .to_string()
+        }
+        _ => [("near pairs", &near), ("far pairs", &far)]
+            .iter()
+            .filter_map(|(n, s)| s.as_ref().map(|s| format!("{n}: {}", score_text(s))))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
     with(|c| c.report = text);
     match write_file(bytes).await {
         Ok(name) => {
@@ -997,6 +1016,7 @@ mod tests {
             c.seq += 1;
             c.samples.push_back(Sample {
                 seq,
+                far: false,
                 w,
                 h,
                 render,
@@ -1004,7 +1024,7 @@ mod tests {
                 truth,
             });
         }
-        let before = score(&c, &c.net.params).expect("held-out pairs exist");
+        let before = score(&c, &c.net.params, false).expect("held-out pairs exist");
         for _ in 0..120 {
             let (x, t, m) = next_batch(&mut c).expect("enough pairs");
             let n = &mut c.net;
@@ -1019,7 +1039,7 @@ mod tests {
                 P,
             );
         }
-        let after = score(&c, &c.net.params).expect("score");
+        let after = score(&c, &c.net.params, false).expect("score");
         assert!(
             after.cleaned < 0.6 * before.raw,
             "cleaned {} against raw {}",

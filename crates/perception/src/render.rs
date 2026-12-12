@@ -4,6 +4,7 @@
 //! drawn together, the newest on top. The view orbits the rider (fingers, wheel). Without data it shows the empty stage, a perspective
 //! ground grid with the rider's marker. The learned renderer (plan step 5) is meant to fill in what the camera never saw.
 
+use crate::mesh::{Mesh, Raster, Vtx};
 use crate::{doc, el, set_class, win};
 use birdseye_core::ego::{Depth, M3, V3};
 use birdseye_core::grid::{Grid, HeightScale, DYNAMIC, SKY};
@@ -36,8 +37,8 @@ struct Patch {
 }
 
 struct Frame {
-    /// what stands still: kept for several pictures, so what a person hides now is filled from pictures taken before
-    patches: Vec<Patch>,
+    /// what stands still, as surfaces: kept for several pictures, so what a person hides now is filled from pictures taken before
+    mesh: Mesh,
     /// people, riders, motorcycles and bicycles (and a margin around them): drawn only while this is the newest picture, so they leave
     /// no trail and do not cover what is behind them in the older pictures
     moving: Vec<Patch>,
@@ -55,6 +56,8 @@ struct Pair {
 }
 
 const PAIR_W: usize = 128;
+/// The far pair needs this many kept pictures (it uses the two oldest).
+const FAR_MIN_FRAMES: usize = 5;
 /// A pair goes to the cleaning network's training data only when this many earlier pictures are in the memory.
 const PAIR_MIN_FRAMES: usize = 3;
 const PAIRS_SHOWN: usize = 3;
@@ -277,12 +280,27 @@ pub fn integrate(
             hires,
         );
         if crate::settings::on("dev") {
+            let all: Vec<&Frame> = mem.frames.iter().collect();
+            // the same picture again from the two OLDEST kept pictures only: a long way from where they stood, so slanted surfaces,
+            // gaps and stretched edges show up much more than in the near pair (what the cleaning network is meant to repair)
+            if all.len() >= FAR_MIN_FRAMES {
+                if let Some(far) = make_pair(&all[..2], hfov_deg, pic, &r, &ps, hires) {
+                    crate::clean::add(far.w, far.h, &far.render, &far.depth, &far.truth, true);
+                }
+            }
             if let (Some(pair), true) = (
-                make_pair(&mem.frames, hfov_deg, pic, &r, &ps, hires),
+                make_pair(&all, hfov_deg, pic, &r, &ps, hires),
                 !mem.frames.is_empty(),
             ) {
                 if mem.frames.len() >= PAIR_MIN_FRAMES {
-                    crate::clean::add(pair.w, pair.h, &pair.render, &pair.depth, &pair.truth);
+                    crate::clean::add(
+                        pair.w,
+                        pair.h,
+                        &pair.render,
+                        &pair.depth,
+                        &pair.truth,
+                        false,
+                    );
                 }
                 PAIRS.with(|q| {
                     let mut q = q.borrow_mut();
@@ -321,7 +339,7 @@ fn make_frame(
     hires: Option<(&[u8], usize, usize)>,
 ) -> Frame {
     let mut frame = Frame {
-        patches: vec![],
+        mesh: Mesh::default(),
         moving: vec![],
     };
     if d.w < 2 || d.h < 2 || lw == 0 || lh == 0 || pic.0 < 1.0 || pic.1 < 1.0 {
@@ -391,9 +409,25 @@ fn make_frame(
         }
         s.map(|v| (v / 4) as u8)
     };
+    let mut mesh = Mesh {
+        nx,
+        ny,
+        v: vec![Vtx::default(); nx * ny],
+        cut_r: vec![false; nx * ny],
+        cut_d: vec![false; nx * ny],
+    };
+    let jumps = |za: f32, zb: f32| {
+        za.is_finite() && zb.is_finite() && (za - zb).abs() > 0.2 * za.min(zb) + 0.1
+    };
     for j in 0..ny {
         for i in 0..nx {
             let z = zs[j * nx + i];
+            if i + 1 < nx {
+                mesh.cut_r[j * nx + i] = jumps(z, zs[j * nx + i + 1]);
+            }
+            if j + 1 < ny {
+                mesh.cut_d[j * nx + i] = jumps(z, zs[(j + 1) * nx + i]);
+            }
             if !z.is_finite() || z > FAR_M {
                 continue;
             }
@@ -402,18 +436,6 @@ fn make_frame(
                 + ((un * lw as f64) as usize).min(lw - 1)]
                 == SKY
             {
-                continue;
-            }
-            // an edge: a neighbour sample much nearer or farther than this one
-            let jump = |ii: isize, jj: isize| {
-                if ii < 0 || jj < 0 || ii >= nx as isize || jj >= ny as isize {
-                    return false;
-                }
-                let n = zs[jj as usize * nx + ii as usize];
-                n.is_finite() && (z - n).abs() > 0.2 * z.min(n) + 0.1
-            };
-            let (ii, jj) = (i as isize, j as isize);
-            if jump(ii - 1, jj) || jump(ii + 1, jj) || jump(ii, jj - 1) || jump(ii, jj + 1) {
                 continue;
             }
             let zd = z as f64;
@@ -427,25 +449,43 @@ fn make_frame(
                 r[1][0] * c[0] + r[1][1] * c[1] + r[1][2] * c[2] + p[1],
                 r[2][0] * c[0] + r[2][1] * c[1] + r[2][2] * c[2] + p[2],
             ];
-            let patch = Patch {
-                p: [w[0] as f32, w[1] as f32, w[2] as f32],
-                side: (zd * step_px / f * 1.15) as f32,
-                col: colour(un, vn),
-            };
+            let pos = [w[0] as f32, w[1] as f32, w[2] as f32];
+            let col = colour(un, vn);
             if dynamic[j * nx + i] {
-                frame.moving.push(patch);
+                // a moving thing: a small patch, drawn only while this is the newest picture; no patch at the edge of a jump
+                let edge = |ii: isize, jj: isize| {
+                    ii >= 0
+                        && jj >= 0
+                        && (ii as usize) < nx
+                        && (jj as usize) < ny
+                        && jumps(z, zs[jj as usize * nx + ii as usize])
+                };
+                let (ii, jj) = (i as isize, j as isize);
+                if edge(ii - 1, jj) || edge(ii + 1, jj) || edge(ii, jj - 1) || edge(ii, jj + 1) {
+                    continue;
+                }
+                frame.moving.push(Patch {
+                    p: pos,
+                    side: (zd * step_px / f * 1.15) as f32,
+                    col,
+                });
             } else {
-                frame.patches.push(patch);
+                mesh.v[j * nx + i] = Vtx {
+                    p: pos,
+                    col,
+                    ok: true,
+                };
             }
         }
     }
+    frame.mesh = mesh;
     frame
 }
 
 /// The patches of the kept pictures drawn as the camera at pose (`r`, `p`) would see them, next to the picture it really took there.
 /// None without the full camera picture.
 fn make_pair(
-    frames: &std::collections::VecDeque<Frame>,
+    frames: &[&Frame],
     hfov_deg: f64,
     pic: (f64, f64),
     r: &M3,
@@ -456,48 +496,34 @@ fn make_pair(
     let w = PAIR_W;
     let h = ((w as f64 * pic.1 / pic.0).round() as usize).max(8);
     let f = (w as f64 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
-    let mut render = vec![0u8; w * h * 4];
-    let mut zb = vec![f32::INFINITY; w * h];
-    let mut who = vec![0u8; w * h];
+    let mut ras = Raster::new(w, h);
+    let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
+        let d = [q[0] as f64 - p[0], q[1] as f64 - p[1], q[2] as f64 - p[2]];
+        // camera coordinates: the transpose of the pose rotation
+        let c = [0, 1, 2].map(|i| r[0][i] * d[0] + r[1][i] * d[1] + r[2][i] * d[2]);
+        (c[2] >= 0.3).then(|| {
+            [
+                (w as f64 / 2.0 + f * c[0] / c[2]) as f32,
+                (h as f64 / 2.0 - f * c[1] / c[2]) as f32,
+                c[2] as f32,
+            ]
+        })
+    };
     for (k, fr) in frames.iter().enumerate() {
-        for pt in &fr.patches {
-            let d = [
-                pt.p[0] as f64 - p[0],
-                pt.p[1] as f64 - p[1],
-                pt.p[2] as f64 - p[2],
-            ];
-            // camera coordinates: the transpose of the pose rotation
-            let c = [0, 1, 2].map(|i| r[0][i] * d[0] + r[1][i] * d[1] + r[2][i] * d[2]);
-            if c[2] < 0.3 {
-                continue;
-            }
-            let (u, v) = (
-                w as f64 / 2.0 + f * c[0] / c[2],
-                h as f64 / 2.0 - f * c[1] / c[2],
-            );
-            let s = (pt.side as f64 * f / c[2]).clamp(1.0, 12.0);
-            let (x0, x1) = (
-                (u - s / 2.0).floor().max(0.0) as usize,
-                ((u + s / 2.0).ceil().max(0.0) as usize).min(w),
-            );
-            let (y0, y1) = (
-                (v - s / 2.0).floor().max(0.0) as usize,
-                ((v + s / 2.0).ceil().max(0.0) as usize).min(h),
-            );
-            let fz = c[2] as f32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let o = y * w + x;
-                    if fz < zb[o] || (who[o] != k as u8 && fz <= zb[o] + 0.5) {
-                        zb[o] = fz;
-                        who[o] = k as u8;
-                        render[o * 4..o * 4 + 4]
-                            .copy_from_slice(&[pt.col[0], pt.col[1], pt.col[2], 255]);
-                    }
-                }
-            }
-        }
+        ras.mesh(k as u8, 1.0, &fr.mesh, &proj);
     }
+    let render = ras.px;
+    let depth: Vec<u8> = ras
+        .zb
+        .iter()
+        .map(|z| {
+            if z.is_finite() {
+                (255.0 / (1.0 + z / 8.0)) as u8
+            } else {
+                0
+            }
+        })
+        .collect();
     // the real picture at the same size: the mean of 3 x 3 points inside every pixel
     let mut truth = vec![0u8; w * h * 3];
     for y in 0..h {
@@ -516,16 +542,6 @@ fn make_pair(
             }
         }
     }
-    let depth = zb
-        .iter()
-        .map(|z| {
-            if z.is_finite() {
-                (255.0 / (1.0 + z / 8.0)) as u8
-            } else {
-                0
-            }
-        })
-        .collect();
     Some(Pair {
         w,
         h,
@@ -883,7 +899,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         if mem
             .frames
             .iter()
-            .all(|f| f.patches.is_empty() && f.moving.is_empty())
+            .all(|f| f.mesh.is_empty() && f.moving.is_empty())
         {
             return None;
         }
@@ -896,44 +912,29 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             h,
         );
         let gy = mem.grid.ground_y as f64;
-        let mut px = vec![0u8; wi * hi * 4];
-        let mut zb = vec![f32::INFINITY; wi * hi];
-        let mut who = vec![0u8; wi * hi];
+        let mut ras = Raster::new(wi, hi);
         let n = mem.frames.len();
-        let mut count = 0usize;
+        let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
+            let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
+            Some([sx as f32, sy as f32, fwd as f32])
+        };
         for (k, fr) in mem.frames.iter().enumerate() {
             let shade = (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
-            let newest = k + 1 == n;
-            for pt in fr.patches.iter().chain(fr.moving.iter().filter(|_| newest)) {
-                let Some((sx, sy, fwd)) =
-                    cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64)
-                else {
-                    continue;
-                };
-                let s = (pt.side as f64 * cam.f / fwd).clamp(1.5, 26.0);
-                let (x0, x1) = (
-                    (sx - s / 2.0).floor().max(0.0) as usize,
-                    ((sx + s / 2.0).ceil().max(0.0) as usize).min(wi),
-                );
-                let (y0, y1) = (
-                    (sy - s / 2.0).floor().max(0.0) as usize,
-                    ((sy + s / 2.0).ceil().max(0.0) as usize).min(hi),
-                );
-                let col = pt.col.map(|c| (c as f32 * shade) as u8);
-                let fz = fwd as f32;
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let o = y * wi + x;
-                        if fz < zb[o] || (who[o] != k as u8 && fz <= zb[o] + 0.5) {
-                            zb[o] = fz;
-                            who[o] = k as u8;
-                            px[o * 4..o * 4 + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
-                        }
-                    }
+            ras.mesh(k as u8, shade, &fr.mesh, &proj);
+            if k + 1 == n {
+                for pt in &fr.moving {
+                    let Some((sx, sy, fwd)) =
+                        cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64)
+                    else {
+                        continue;
+                    };
+                    let col = pt.col.map(|c| (c as f32 * shade) as u8);
+                    ras.square(k as u8, (sx, sy, fwd), pt.side as f64 * cam.f / fwd, col);
+                    ras.tris += 1;
                 }
-                count += 1;
             }
         }
+        let (px, count) = (ras.px, ras.tris);
         Some((px, mem.pos, mem.yaw_deg, cam, count, n))
     });
     let Some((px, pos, rider_yaw, cam, count, frames)) = drawn else {
