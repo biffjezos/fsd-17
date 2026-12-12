@@ -55,6 +55,22 @@ pub fn rgba_to_planar_area(w: usize, h: usize, rgba: &[u8], ow: usize, oh: usize
     out
 }
 
+/// ImageNet mean and standard deviation of the depth and segmentation networks' input channels.
+pub const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+pub const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
+
+/// RGBA bytes -> the input of a network: `ow` x `oh`, area-averaged, planar RGB, ImageNet-normalised. The compute server uses this, so
+/// its input equals what the page builds for its own networks.
+pub fn imagenet_planar(w: usize, h: usize, rgba: &[u8], ow: usize, oh: usize) -> Vec<f32> {
+    let mut out = rgba_to_planar_area(w, h, rgba, ow, oh);
+    for c in 0..3 {
+        for v in &mut out[c * ow * oh..(c + 1) * ow * oh] {
+            *v = (*v - IMAGENET_MEAN[c]) / IMAGENET_STD[c];
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

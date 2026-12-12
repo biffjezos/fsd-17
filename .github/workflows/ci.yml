@@ -17,3 +17,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --target wasm32-unknown-unknown -p birdseye-recorder -- -D warnings
       - run: cargo test --workspace
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cd crates/server && cargo fmt --check
+      - run: cd crates/server && cargo clippy --all-targets -- -D warnings
+      - run: cd crates/server && cargo test

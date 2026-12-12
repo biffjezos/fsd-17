@@ -1,0 +1,30 @@
+[package]
+name = "fsd-server"
+description = "Compute server: depth and segmentation of one JPEG picture on a CPU or a graphics card, behind one token"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# standalone like the perception crate: the root workspace (and its CI) stays light
+[workspace]
+
+[dependencies]
+birdseye-core = { path = "../core" }
+fsd-nn = { path = "../nn", features = ["rayon"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util"] }
+zune-jpeg = "0.5"
+# ONNX Runtime, loaded from a shared library at run time (ORT_DYLIB_PATH): no build-time download, one binary for every card.
+# Each execution provider is a feature of the binding; which one runs is the FSD_BACKEND setting, never a quiet default.
+ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-22", "cuda", "tensorrt", "rocm", "migraphx", "openvino", "directml", "coreml"] }
+
+[dev-dependencies]
+
+[features]
+default = ["ort"]
+# the backends that need a native library on the machine (ONNX Runtime): `own` (the app's own CPU engine) is always there
+ort = ["dep:ort"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
