@@ -425,6 +425,12 @@
               <button class="btn btn-outline-primary btn-sm" id="clean-clear">Forget the pairs</button>
               <input type="file" id="clean-load-file" accept=".fsdclean" hidden>
             </div>
+            <h2>Train on</h2>
+            <div class="seg mb-2" role="group">
+              <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="phone">This device</button>
+              <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="server">Compute server</button>
+            </div>
+            <div class="small opacity-75 mb-2">The compute server trains on its own machine (address and token: Compute, above) and sends the new weights back; they replace the network here and the Render view uses them at once. The save file is then optional.</div>
             <h2>Save every</h2>
             <div class="seg mb-2" role="group">
               <button class="btn btn-outline-primary" data-group="cleansave" data-value="100">100 steps</button>

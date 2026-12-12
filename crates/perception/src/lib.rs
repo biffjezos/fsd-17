@@ -474,6 +474,18 @@ fn apply(key: &str) -> bool {
         "dev" => apply_dev(),
         "quiet-show" => quiet::apply_show(settings::on("quiet-show")),
         "show-cars" | "show-people" => render::refresh_vehicles(),
+        "cleanwhere" => {
+            let was = clean::where_changed();
+            let stopped = if was { " The running training was stopped: press Start training again." } else { "" };
+            if settings::is("cleanwhere", "server") {
+                status(
+                    &format!("Cleaning network: the training runs on the compute server (address and token under Compute). Start training sends the pairs there and takes the weights back.{stopped}"),
+                    false,
+                );
+            } else {
+                status(&format!("Cleaning network: the training runs on this device.{stopped}"), false);
+            }
+        }
         "cleanfill" => {
             if settings::on("cleanfill") {
                 clean::ensure_model();

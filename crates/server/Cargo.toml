@@ -30,3 +30,9 @@ ort = ["dep:ort"]
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# the cleaning-network trainer and the picture code are far too slow unoptimised for the tests
+[profile.dev.package.birdseye-core]
+opt-level = 3
+[profile.dev.package.fsd-nn]
+opt-level = 3

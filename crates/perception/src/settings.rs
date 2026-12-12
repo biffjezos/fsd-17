@@ -106,6 +106,8 @@ pub static DEFS: &[Def] = &[
     // development mode
     flag("dev", false),
     // "20" has no button: the browser test uses it to see the automatic save without waiting for hundreds of steps
+    // where the cleaning network trains: on this device, or on the compute server (address and token are the Compute settings')
+    choice("cleanwhere", "phone", &["phone", "server"]),
     choice("cleansave", "500", &["20", "100", "500", "2000"]),
 ];
 

@@ -1,6 +1,8 @@
 //! Browser-free code shared by the recorder, the replay and (later) the mapping pipeline.
 
 pub mod bars;
+pub mod cleantrain;
+pub mod cleanwire;
 pub mod convnet;
 pub mod ego;
 pub mod fsdp;

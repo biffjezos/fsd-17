@@ -27,6 +27,14 @@ impl Reply {
 }
 
 pub async fn serve(backend: &str, models: &str) -> String {
+    serve_with(backend, models, None).await
+}
+
+pub async fn serve_with(
+    backend: &str,
+    models: &str,
+    trainer: Option<Arc<fsd_server::trainer::Trainer>>,
+) -> String {
     let b = fsd_server::backend::open(backend).expect("backend");
     let service = Service::new(b, models.into(), 1);
     let app = Arc::new(App {
@@ -34,6 +42,7 @@ pub async fn serve(backend: &str, models: &str) -> String {
         token: TOKEN.into(),
         origins: vec![ORIGIN.into()],
         max_body: 8 << 20,
+        trainer,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

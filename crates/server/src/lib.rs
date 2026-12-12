@@ -8,3 +8,4 @@ pub mod onnx_export;
 pub mod ort_backend;
 pub mod own;
 pub mod service;
+pub mod trainer;

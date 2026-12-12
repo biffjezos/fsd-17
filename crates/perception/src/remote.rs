@@ -130,6 +130,17 @@ async fn send(
     }
 }
 
+/// One request to the compute server with the token from the settings (the training routes use this): the answer when the status is 2xx,
+/// the server's own words otherwise.
+pub(crate) async fn request(
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<web_sys::Response, JsValue> {
+    let (base, token) = conf()?;
+    send(&base, &token, method, path, body).await
+}
+
 /// Asks the server what it is (needs the token): returns a line for the user. Called when the networks are "loaded" and by the test
 /// button, so a wrong address or token shows at once and not at the first picture.
 pub(crate) async fn check() -> Result<String, JsValue> {

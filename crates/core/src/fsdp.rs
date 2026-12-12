@@ -168,7 +168,7 @@ fn predict(a: i32, b: i32, c: i32) -> i32 {
     }
 }
 
-fn residuals(w: usize, h: usize, p: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn residuals(w: usize, h: usize, p: &[u8], out: &mut Vec<u8>) {
     for y in 0..h {
         for x in 0..w {
             let a = if x > 0 {
@@ -189,7 +189,7 @@ fn residuals(w: usize, h: usize, p: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn restore(w: usize, h: usize, r: &[u8]) -> Vec<u8> {
+pub(crate) fn restore(w: usize, h: usize, r: &[u8]) -> Vec<u8> {
     let mut p = vec![0u8; w * h];
     for y in 0..h {
         for x in 0..w {

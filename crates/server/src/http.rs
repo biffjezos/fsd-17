@@ -4,15 +4,22 @@
 //!   GET  /v1/info     (token) what runs: backend, networks built, limits
 //!   POST /v1/infer    (token) body = ONE camera picture of any size (JPEG, PNG or WebP, found by its first bytes; the server resizes it for every network asked for), query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
 //!   POST /v1/frame    (token) body = `birdseye_core::fsdp` picture(s) at the networks' input size (what the page sends), same query, same answer
+//!   cleaning-network training (only with FSD_TRAIN_DIR; otherwise 404 that says so):
+//!   GET  /v1/train/status    (token) JSON: running, steps, pairs, held-out score, loss, ms per step ...
+//!   POST /v1/train/pairs     (token) body = one or more `birdseye_core::cleanwire` pairs
+//!   POST /v1/train/control   (token) `?run=1` starts, `?run=0` stops (the weights are saved on stop); answers the status
+//!   GET  /v1/train/weights   (token) the network file; `?have=<steps>` answers 204 when the server has nothing newer
+//!   PUT  /v1/train/weights   (token) body = a network file, replaces the server's network (refused while training runs)
 use crate::auth;
 use crate::models::{Depth, Seg};
 use crate::service::{Fault, Service};
+use crate::trainer::Trainer;
 use axum::body::Bytes;
 use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,6 +30,8 @@ pub struct App {
     /// the origins (scheme, host, port) whose pages may call this server
     pub origins: Vec<String>,
     pub max_body: usize,
+    /// the cleaning-network trainer (FSD_TRAIN_DIR); None = the training routes answer that training is off
+    pub trainer: Option<Arc<Trainer>>,
 }
 
 type Shared = Arc<App>;
@@ -42,6 +51,11 @@ pub fn router(app: Shared) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/infer", post(infer))
         .route("/v1/frame", post(frame))
+        .route("/v1/train/status", get(train_status))
+        .route("/v1/train/pairs", post(train_pairs))
+        .route("/v1/train/control", post(train_control))
+        .route("/v1/train/weights", get(train_weights))
+        .route("/v1/train/weights", put(train_put))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(axum::extract::DefaultBodyLimit::max(app.max_body))
         .with_state(app)
@@ -90,7 +104,7 @@ async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Response 
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, OPTIONS"),
+            HeaderValue::from_static("GET, POST, PUT, OPTIONS"),
         );
         h.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -204,5 +218,146 @@ async fn answer(
             .into_response(),
         Err(f @ Fault::Request(_)) => text(StatusCode::BAD_REQUEST, f.text()),
         Err(f @ Fault::Server(_)) => text(StatusCode::INTERNAL_SERVER_ERROR, f.text()),
+    }
+}
+
+fn train_off() -> Response {
+    text(
+        StatusCode::NOT_FOUND,
+        "training is not enabled on this server (FSD_TRAIN_DIR is not set)",
+    )
+}
+
+fn json(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+fn status_json(t: &Trainer) -> String {
+    let s = t.status();
+    format!(
+        "{{\"enabled\":true,\"running\":{},\"steps\":{},\"pairs\":{},\"held_out\":{},\"trainable\":{},\"ring_mb\":{:.1},\"received\":{},\"loss\":{:.5},\"ms_step\":{:.1},\"report\":{},\"note\":{},\"saved\":{},\"dir\":{}}}",
+        s.stats.running,
+        s.steps,
+        s.pairs,
+        s.held_out,
+        s.trainable,
+        s.ring_mb,
+        s.stats.received,
+        s.stats.loss,
+        s.stats.ms_step,
+        json_str(&s.stats.report),
+        json_str(&s.stats.note),
+        json_str(&s.stats.saved),
+        json_str(&s.dir)
+    )
+}
+
+async fn train_status(State(app): State<Shared>) -> Response {
+    let Some(t) = app.trainer.clone() else {
+        return train_off();
+    };
+    match tokio::task::spawn_blocking(move || status_json(&t)).await {
+        Ok(b) => json(b),
+        Err(e) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the status failed: {e}"),
+        ),
+    }
+}
+
+async fn train_pairs(State(app): State<Shared>, body: Bytes) -> Response {
+    let Some(t) = app.trainer.clone() else {
+        return train_off();
+    };
+    let r =
+        tokio::task::spawn_blocking(move || t.add_pairs(&body).map(|n| (n, status_json(&t)))).await;
+    match r {
+        Ok(Ok((_, b))) => json(b),
+        Ok(Err(e)) => text(StatusCode::BAD_REQUEST, e),
+        Err(e) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the pairs failed: {e}"),
+        ),
+    }
+}
+
+async fn train_control(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(t) = app.trainer.clone() else {
+        return train_off();
+    };
+    let on = match q.get("run").map(String::as_str) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            return text(
+                StatusCode::BAD_REQUEST,
+                "say ?run=1 (start) or ?run=0 (stop)",
+            )
+        }
+    };
+    match tokio::task::spawn_blocking(move || {
+        t.set_running(on);
+        status_json(&t)
+    })
+    .await
+    {
+        Ok(b) => json(b),
+        Err(e) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the control failed: {e}"),
+        ),
+    }
+}
+
+async fn train_weights(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(t) = app.trainer.clone() else {
+        return train_off();
+    };
+    let have = match q.get("have").map(|v| v.parse::<u64>()).transpose() {
+        Ok(h) => h,
+        Err(_) => return text(StatusCode::BAD_REQUEST, "?have must be a number of steps"),
+    };
+    match tokio::task::spawn_blocking(move || t.weights()).await {
+        Ok((bytes, steps)) => {
+            if have.is_some_and(|h| steps <= h) {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/octet-stream")],
+                    bytes,
+                )
+                    .into_response()
+            }
+        }
+        Err(e) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the weights failed: {e}"),
+        ),
+    }
+}
+
+async fn train_put(State(app): State<Shared>, body: Bytes) -> Response {
+    let Some(t) = app.trainer.clone() else {
+        return train_off();
+    };
+    match tokio::task::spawn_blocking(move || t.put_weights(&body).map(|_| status_json(&t))).await {
+        Ok(Ok(b)) => json(b),
+        Ok(Err(e)) => text(StatusCode::BAD_REQUEST, e),
+        Err(e) => text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the model failed: {e}"),
+        ),
     }
 }

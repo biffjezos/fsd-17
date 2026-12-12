@@ -4,7 +4,9 @@
 //!   FSD_BACKEND   `own`, or `ort:cuda` / `ort:tensorrt,cuda` / `ort:rocm` ... (needs ORT_DYLIB_PATH)
 //!   FSD_MODELS    the folder with the network files
 //! Optional: FSD_ADDR (default 0.0.0.0:8080), FSD_PRELOAD (networks to build at start, comma separated: `outdoor-small-266,192x384`),
-//! FSD_CONCURRENCY (pictures at once, default 1), FSD_MAX_BODY (bytes, default 8 MB).
+//! FSD_CONCURRENCY (pictures at once, default 1), FSD_MAX_BODY (bytes, default 8 MB), FSD_TRAIN_DIR (turns on training of the cleaning
+//! network on this machine: where its weights are kept; without it the training routes say training is off), FSD_TRAIN_RING_MB (memory for
+//! the training pairs, default 512).
 use fsd_server::http::{self, App};
 use fsd_server::models::{Depth, Seg};
 use fsd_server::{auth, backend, service::Service};
@@ -63,6 +65,28 @@ async fn start() -> Result<(), String> {
         .transpose()?
         .unwrap_or(8 << 20);
 
+    let trainer = match std::env::var("FSD_TRAIN_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        Some(dir) => {
+            let ring = std::env::var("FSD_TRAIN_RING_MB")
+                .ok()
+                .map(|v| {
+                    v.parse::<usize>()
+                        .map_err(|_| format!("FSD_TRAIN_RING_MB '{v}' is not a number"))
+                })
+                .transpose()?
+                .unwrap_or(512);
+            let t = fsd_server::trainer::Trainer::open(dir.into(), ring)?;
+            eprintln!(
+                "cleaning-network training is on (CPU): {}",
+                t.status().stats.saved
+            );
+            Some(t)
+        }
+        None => None,
+    };
     let b = backend::open(&setting)?;
     eprintln!("backend {}: {}", b.id(), b.describe());
     let service = Service::new(b, models.into(), concurrency);
@@ -87,6 +111,7 @@ async fn start() -> Result<(), String> {
         token,
         origins,
         max_body,
+        trainer,
     });
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
