@@ -29,6 +29,7 @@ mod motion;
 mod net;
 mod offer;
 mod quiet;
+mod remote;
 mod render;
 mod seg;
 mod settings;
@@ -122,7 +123,7 @@ fn out(text: &str) {
 pub(crate) fn webgpu() -> bool {
     cfg!(feature = "gpu")
         && match settings::get("compute").as_str() {
-            "cpu" => false,
+            "cpu" | "remote" => false,
             "gpu" => true,
             _ => !get(&win().navigator().into(), "gpu").is_undefined(),
         }
@@ -131,7 +132,7 @@ pub(crate) fn webgpu() -> bool {
 /// The CPU worker is one of the places for the networks: Compute is CPU only, or Auto. (Without cross-origin isolation it cannot start,
 /// which is an error for CPU only and for Auto.)
 pub(crate) fn cpu_place() -> bool {
-    !settings::is("compute", "gpu")
+    !(settings::is("compute", "gpu") || settings::is("compute", "remote"))
 }
 
 /// For the statistics: where each network's passes go and what each place measured.
@@ -141,6 +142,7 @@ pub(crate) fn placement_text() -> String {
     format!(
         "places: {}\ndepth: {}\nsegmentation: {}\nthe rest (tracker, memory, drawing, painting) runs on the page's own thread",
         match (webgpu(), cpu_place()) {
+            _ if remote::wanted() => format!("remote compute server {}", remote::host()),
             (true, true) => format!("card and CPU worker ({} threads)", cpu_worker::threads()),
             (true, false) => "card only".to_string(),
             _ => format!("CPU worker only ({} threads)", cpu_worker::threads()),
@@ -151,6 +153,9 @@ pub(crate) fn placement_text() -> String {
 }
 
 fn backend_name() -> &'static str {
+    if remote::wanted() {
+        return "remote server";
+    }
     match (webgpu(), cpu_place()) {
         (true, true) => "WebGPU + CPU",
         (true, false) => "WebGPU",
@@ -441,6 +446,14 @@ fn apply(key: &str) -> bool {
             preload();
         }
         "segsize" => preload(),
+        "remote-url" | "remote-token" => {
+            // a different server: the networks are asked for again (only when Remote is chosen: otherwise the fields are just stored)
+            if remote::wanted() {
+                LOADED.with(|l| *l.borrow_mut() = None);
+                seg::reset();
+                preload();
+            }
+        }
         "motion" => status(
             if settings::is("motion", "on") {
                 "Motion on: it starts with the next Live (it needs the depth network)"
@@ -734,6 +747,7 @@ pub(crate) fn update_sbar() {
     let (glyph, label) = match settings::get("compute").as_str() {
         "cpu" => ("cpu", "Compute: CPU only"),
         "gpu" => ("gpu-card", "Compute: WebGPU only"),
+        "remote" => ("hdd-network", "Compute: remote server"),
         _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
     };
     match net::card_lost() {
@@ -965,6 +979,27 @@ fn bind_switches() {
                 let _ = settings::set(&key, if input.checked() { "1" } else { "0" });
                 apply(&key);
                 show_speed();
+            }
+        });
+        input.set_onchange(Some(c.as_ref().unchecked_ref()));
+        c.forget();
+    });
+}
+
+/// Text fields bound to a setting by `data-text="<key>"` (the compute server's address and token): the field shows the stored value
+/// and a change is stored and applied.
+fn bind_texts() {
+    each("input[data-text]", |e| {
+        let Ok(input) = e.dyn_into::<HtmlInputElement>() else {
+            return;
+        };
+        let key = input.get_attribute("data-text").unwrap_or_default();
+        input.set_value(&settings::get(&key));
+        let c = Closure::<dyn FnMut()>::new({
+            let (key, input) = (key.clone(), input.clone());
+            move || {
+                let _ = settings::set(&key, input.value().trim());
+                apply(&key);
             }
         });
         input.set_onchange(Some(c.as_ref().unchecked_ref()));
@@ -1355,6 +1390,7 @@ pub fn main() {
         c.forget();
     });
     bind_switches();
+    bind_texts();
     for p in PARTS.iter().filter(|p| !p.key.is_empty()) {
         apply_ui(p.key);
     }
@@ -1362,6 +1398,7 @@ pub fn main() {
     on("pc-run", Box::new(|| spawn(run())));
     on("pc-seg", Box::new(|| spawn(seg::run())));
     on("gpu-probe", Box::new(|| spawn(gpu_probe())));
+    on("remote-test", Box::new(remote::test_button));
     on(
         "pc-live",
         Box::new(|| {
@@ -1730,10 +1767,46 @@ async fn load() -> Result<(), JsValue> {
     r
 }
 
+/// The name the compute server knows the chosen depth network by: `outdoor-small-518`.
+fn depth_remote_name(tier: usize) -> String {
+    format!(
+        "{}-{}-{}",
+        if tier >= 4 { "indoor" } else { "outdoor" },
+        if tier % 4 == 3 { "base" } else { "small" },
+        DEPTH_TIERS[tier].1
+    )
+}
+
 async fn load_now() -> Result<(), JsValue> {
     let (want_gpu, want_cpu) = (webgpu(), cpu_place());
     let tier = depth_tier();
     let t0 = now();
+    if remote::wanted() {
+        out("Contacting the compute server…");
+        let line = remote::check().await?;
+        let size = DEPTH_TIERS[tier].1;
+        let net = net::Net::remote(
+            remote::Spec {
+                kind: birdseye_core::fsdp::Kind::Depth,
+                name: depth_remote_name(tier),
+                w: size,
+                h: size,
+            },
+            vec![1, 3, size, size],
+        );
+        LOADED.with(|l| {
+            *l.borrow_mut() = Some(Loaded {
+                net,
+                tier,
+                backend: backend_name(),
+            })
+        });
+        stats::with(|s| s.depth_load = format!("{:.0} ms (compute server)", now() - t0));
+        out(&format!(
+            "Depth runs on the compute server: {line}\nNow pick an image or a video and press Run."
+        ));
+        return Ok(());
+    }
     out(&format!(
         "Getting the depth network (from this browser, or you choose how) for {}…",
         backend_name()

@@ -59,7 +59,8 @@ const COLOURS: [[u8; 3]; 19] = [
 struct SegState {
     /// the places the networks were made for (`backend_name`)
     backend: &'static str,
-    weights: std::rc::Rc<crate::net::Weights>,
+    /// None when the networks run on the compute server (nothing is downloaded)
+    weights: Option<std::rc::Rc<crate::net::Weights>>,
     nets: HashMap<(usize, bool), std::sync::Arc<crate::net::Net>>,
 }
 
@@ -127,6 +128,20 @@ async fn load_weights() -> Result<(), JsValue> {
 
 async fn load_weights_now() -> Result<(), JsValue> {
     let t0 = now();
+    if crate::remote::wanted() {
+        segout("Contacting the compute server…");
+        let line = crate::remote::check().await?;
+        stats::with(|s| s.seg_load = format!("{:.0} ms (compute server)", now() - t0));
+        segout(&format!("Segmentation runs on the compute server: {line}"));
+        SEG.with(|s| {
+            *s.borrow_mut() = Some(SegState {
+                backend: crate::backend_name(),
+                weights: None,
+                nets: HashMap::new(),
+            })
+        });
+        return Ok(());
+    }
     segout("Downloading the segmentation network (about 15 MB)…");
     let model = crate::net::fetch_model(WEIGHTS).await?;
     segout(&format!(
@@ -137,7 +152,7 @@ async fn load_weights_now() -> Result<(), JsValue> {
     SEG.with(|s| {
         *s.borrow_mut() = Some(SegState {
             backend: crate::backend_name(),
-            weights: std::rc::Rc::new(model),
+            weights: Some(std::rc::Rc::new(model)),
             nets: HashMap::new(),
         })
     });
@@ -173,22 +188,34 @@ pub struct Seg {
 async fn ensure_net(tier: usize, portrait: bool) -> Result<bool, JsValue> {
     let (lh, lw) = (TIERS[tier].1, TIERS[tier].2);
     let (ih, iw) = if portrait { (lw, lh) } else { (lh, lw) };
-    let weights = SEG.with(|s| {
+    let (needed, weights) = SEG.with(|s| {
         let s = s.borrow();
         let st = s.as_ref().ok_or("segmentation weights are not loaded")?;
-        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait))).then(|| st.weights.clone()))
+        Ok::<_, JsValue>((!st.nets.contains_key(&(tier, portrait)), st.weights.clone()))
     })?;
-    let Some(weights) = weights else {
+    if !needed {
         return Ok(false);
+    }
+    let net = match weights {
+        Some(weights) => crate::net::Net::new(
+            &weights,
+            vec![1, 3, ih, iw],
+            crate::webgpu(),
+            crate::cpu_place(),
+        )
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?,
+        // the compute server runs it: only the name and the size of the picture it takes are needed here
+        None => crate::net::Net::remote(
+            crate::remote::Spec {
+                kind: birdseye_core::fsdp::Kind::Seg,
+                name: format!("{ih}x{iw}"),
+                w: iw,
+                h: ih,
+            },
+            vec![1, 3, ih, iw],
+        ),
     };
-    let net = crate::net::Net::new(
-        &weights,
-        vec![1, 3, ih, iw],
-        crate::webgpu(),
-        crate::cpu_place(),
-    )
-    .await
-    .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?;
     SEG.with(|s| {
         if let Some(st) = s.borrow_mut().as_mut() {
             st.nets.insert((tier, portrait), net);
@@ -241,7 +268,12 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
                 .and_then(|st| st.nets.get(&(tier, portrait)).cloned())
         })
         .ok_or("the segmentation network was reset while it ran")?;
-    let logits = net.run(input_chw).await?;
+    // on the compute server the answer is the class map itself; here it is the logits and the argmax is taken below
+    let (logits, remote_label) = if net.is_remote() {
+        (Vec::new(), Some(net.remote_labels(&input_chw).await?))
+    } else {
+        (net.run(input_chw).await?, None)
+    };
     let ms = now() - t0;
     stats::with(|s| {
         s.seg.add(ms);
@@ -252,17 +284,23 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     // argmax per pixel at 1/4 of the input
     let (oh, ow) = (ih / 4, iw / 4);
     let n = oh * ow;
-    let mut label = vec![0u8; n];
-    for (i, l) in label.iter_mut().enumerate() {
-        let mut best = (f32::MIN, 0usize);
-        for c in 0..19 {
-            let v = logits[c * n + i];
-            if v > best.0 {
-                best = (v, c);
+    let label = match remote_label {
+        Some(l) => l,
+        None => {
+            let mut label = vec![0u8; n];
+            for (i, l) in label.iter_mut().enumerate() {
+                let mut best = (f32::MIN, 0usize);
+                for c in 0..19 {
+                    let v = logits[c * n + i];
+                    if v > best.0 {
+                        best = (v, c);
+                    }
+                }
+                *l = best.1 as u8;
             }
+            label
         }
-        *l = best.1 as u8;
-    }
+    };
     Ok(Seg {
         label,
         ow,

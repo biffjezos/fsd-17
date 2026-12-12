@@ -3,6 +3,7 @@
 //!   GET  /health      "ok" (no token: it says nothing but that the process answers)
 //!   GET  /v1/info     (token) what runs: backend, networks built, limits
 //!   POST /v1/infer    (token) body = a JPEG, query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
+//!   POST /v1/frame    (token) body = `birdseye_core::fsdp` picture(s) at the networks' input size (what the page sends), same query, same answer
 use crate::auth;
 use crate::models::{Depth, Seg};
 use crate::service::{Fault, Service};
@@ -40,6 +41,7 @@ pub fn router(app: Shared) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/v1/info", get(info))
         .route("/v1/infer", post(infer))
+        .route("/v1/frame", post(frame))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(axum::extract::DefaultBodyLimit::max(app.max_body))
         .with_state(app)
@@ -159,10 +161,19 @@ async fn info(State(app): State<Shared>) -> Response {
         .into_response()
 }
 
-async fn infer(
+async fn infer(state: State<Shared>, q: Query<HashMap<String, String>>, body: Bytes) -> Response {
+    answer(state, q, body, false).await
+}
+
+async fn frame(state: State<Shared>, q: Query<HashMap<String, String>>, body: Bytes) -> Response {
+    answer(state, q, body, true).await
+}
+
+async fn answer(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
     body: Bytes,
+    fsdp: bool,
 ) -> Response {
     let depth = match q.get("depth").map(|s| Depth::parse(s)).transpose() {
         Ok(d) => d,
@@ -173,7 +184,12 @@ async fn infer(
         Err(e) => return text(StatusCode::BAD_REQUEST, e),
     };
     let t = std::time::Instant::now();
-    match app.service.infer(body.to_vec(), depth, seg).await {
+    let result = if fsdp {
+        app.service.infer_frame(body.to_vec(), depth, seg).await
+    } else {
+        app.service.infer(body.to_vec(), depth, seg).await
+    };
+    match result {
         Ok(bytes) => (
             StatusCode::OK,
             [

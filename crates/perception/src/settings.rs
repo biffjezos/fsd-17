@@ -55,7 +55,10 @@ pub const VIEWS: &[&str] = &["camera", "seg", "depth", "map", "render", "quiet"]
 /// Every setting. The page's `data-group="<key>"` buttons and `data-setting="<key>"` switches are bound to these keys.
 pub static DEFS: &[Def] = &[
     // compute
-    choice("compute", "auto", &["auto", "cpu", "gpu"]),
+    choice("compute", "auto", &["auto", "cpu", "gpu", "remote"]),
+    // the compute server (Compute = Remote): its address and token. The token is kept here in plain text, like every setting.
+    text("remote-url", ""),
+    text("remote-token", ""),
     choice("threads", "all", &["all", "half"]),
     // where the picture comes from: the camera or a video file
     choice("source", "cam", &["cam", "file"]),

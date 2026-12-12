@@ -398,8 +398,15 @@
               <button class="btn btn-outline-primary" data-group="compute" data-value="auto">Auto</button>
               <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>CPU only</button>
               <button class="btn btn-outline-primary" data-group="compute" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>WebGPU only</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="remote" id="btn-remote"><i class="bi bi-hdd-network me-1"></i>Remote server</button>
             </div>
             <button id="gpu-probe" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-speedometer2 me-1"></i>Test WebGPU (adapter and speed)</button></div>
+<div class="setting"><h2>Remote server</h2>
+            <div class="small mb-2">Used only when Backend is Remote server (Auto never picks it). The depth and segmentation passes then run on that server and nothing runs here instead: a wrong address, a wrong token or a server that is down is an error.</div>
+            <input class="form-control mb-2" type="text" data-text="remote-url" id="remote-url" placeholder="Server address, https://…" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <input class="form-control mb-2" type="password" data-text="remote-token" id="remote-token" placeholder="Token" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <div class="small mb-2">The token is stored in this browser in plain text, like every setting. The server must list this page's address in its FSD_ORIGIN.</div>
+            <button id="remote-test" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-hdd-network me-1"></i>Test the server</button></div>
 <div class="setting"><h2>CPU threads</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>

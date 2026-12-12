@@ -103,6 +103,10 @@ fn set_text(id: &str, t: &str) {
 /// Starts the check after the networks are loaded: once per page, with the pop-up. In development mode (the sizes are chosen by hand) it
 /// only times the passes and writes the predictions into the latest message, every time a network has loaded.
 pub(crate) fn schedule() {
+    // the speed test would send made-up pictures to the server, and what it measures is the server's speed: no offer there
+    if crate::remote::wanted() {
+        return;
+    }
     let dev = settings::on("dev");
     if !dev && ASKED.with(|a| a.replace(true)) {
         return;

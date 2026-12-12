@@ -157,6 +157,8 @@ pub(crate) struct Net {
     /// the network's number in the CPU worker
     cpu: Option<u32>,
     /// mean time of a pass on each place in ms (CPU, GPU) and passes timed there; when each place last ran this network (page clock ms)
+    /// the compute server, when the user chose Compute = Remote: this network then has no other place
+    remote: Option<(crate::remote::Spec, crate::remote::Counters)>,
     ms: [AtomicU64; 2],
     runs: [AtomicU32; 2],
     last_ms: [AtomicU64; 2],
@@ -275,6 +277,7 @@ impl Net {
             #[cfg(feature = "gpu")]
             gpu: g,
             cpu: c,
+            remote: None,
             ms: Default::default(),
             runs: Default::default(),
             last_ms: Default::default(),
@@ -286,6 +289,67 @@ impl Net {
             Arc::downgrade(&net).test_in_background();
         }
         Ok(net)
+    }
+
+    /// A network that runs on the compute server (Compute = Remote): nothing is downloaded, built or scheduled here.
+    pub(crate) fn remote(spec: crate::remote::Spec, shape: Vec<usize>) -> Arc<Net> {
+        Arc::new(Net {
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            cpu: None,
+            remote: Some((spec, Default::default())),
+            ms: Default::default(),
+            runs: Default::default(),
+            last_ms: Default::default(),
+            passes: Default::default(),
+            overflow: Default::default(),
+            input_len: shape.iter().product(),
+        })
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// A depth pass on the server: metres per pixel, `size` x `size`.
+    async fn remote_depth(&self, input: &[f32]) -> Result<Vec<f32>, JsValue> {
+        let (spec, counters) = self.remote.as_ref().ok_or("this network is not remote")?;
+        let reply = crate::remote::run(spec, counters, input).await?;
+        let (side, map) = reply
+            .depth
+            .ok_or("the compute server answered without a depth map")?;
+        if side != spec.w || map.len() != spec.w * spec.h {
+            return Err(format!(
+                "the compute server answered a depth map of side {side}, {} was expected",
+                spec.w
+            )
+            .into());
+        }
+        Ok(map
+            .iter()
+            .map(|&v| f32::from(v) / birdseye_core::wire::DEPTH_UNIT)
+            .collect())
+    }
+
+    /// A segmentation pass on the server: the class of every pixel at a quarter of the input size.
+    pub(crate) async fn remote_labels(&self, input: &[f32]) -> Result<Vec<u8>, JsValue> {
+        let (spec, counters) = self.remote.as_ref().ok_or("this network is not remote")?;
+        let reply = crate::remote::run(spec, counters, input).await?;
+        let (ow, oh, labels) = reply
+            .seg
+            .ok_or("the compute server answered without a class map")?;
+        if (ow, oh) != (spec.w / 4, spec.h / 4) || labels.len() != ow * oh {
+            return Err(format!(
+                "the compute server answered a class map of {ow} x {oh}, {} x {} was expected",
+                spec.w / 4,
+                spec.h / 4
+            )
+            .into());
+        }
+        if let Some(c) = labels.iter().find(|&&c| c >= 19) {
+            return Err(format!("the compute server answered class {c}, the classes are 0 to 18").into());
+        }
+        Ok(labels)
     }
 
     fn has(&self, p: Place) -> bool {
@@ -338,6 +402,9 @@ impl Net {
 
     /// Statistics: what each place measured, where passes go now and how often the default was left.
     pub(crate) fn describe(&self) -> String {
+        if let Some((spec, counters)) = &self.remote {
+            return crate::remote::describe(spec, counters);
+        }
         let t = |p: Place| {
             self.known(p)
                 .map_or("not measured".to_string(), |ms| format!("{ms:.0} ms"))
@@ -393,6 +460,12 @@ impl Net {
     /// One forward pass on a flat NCHW input, on the place the scheduler picks when the pass starts. Passes of different networks that
     /// pick different places run at the same time.
     pub(crate) async fn run(self: &Arc<Self>, input: Vec<f32>) -> Result<Vec<f32>, JsValue> {
+        if let Some((spec, _)) = &self.remote {
+            return match spec.kind {
+                birdseye_core::fsdp::Kind::Depth => self.remote_depth(&input).await,
+                birdseye_core::fsdp::Kind::Seg => Err("a remote segmentation pass answers classes: use remote_labels".into()),
+            };
+        }
         let p = self.acquire().await;
         let def = self.default_place();
         self.passes[p.ix()].fetch_add(1, Relaxed);

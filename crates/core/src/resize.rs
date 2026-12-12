@@ -71,6 +71,32 @@ pub fn imagenet_planar(w: usize, h: usize, rgba: &[u8], ow: usize, oh: usize) ->
     out
 }
 
+/// Interleaved RGB bytes that are already the network's input size -> its input (planar, ImageNet-normalised, no resizing). The server
+/// uses this for a decoded `fsdp` picture.
+pub fn imagenet_from_rgb8(w: usize, h: usize, rgb: &[u8]) -> Vec<f32> {
+    let n = w * h;
+    let mut out = vec![0f32; 3 * n];
+    for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
+        for c in 0..3 {
+            out[c * n + i] = (f32::from(p[c]) / 255.0 - IMAGENET_MEAN[c]) / IMAGENET_STD[c];
+        }
+    }
+    out
+}
+
+/// The inverse for the page: a normalised planar input -> interleaved RGB bytes (rounded, clamped).
+pub fn rgb8_from_imagenet(w: usize, h: usize, input: &[f32]) -> Vec<u8> {
+    let n = w * h;
+    let mut out = vec![0u8; 3 * n];
+    for i in 0..n {
+        for c in 0..3 {
+            let v = (input[c * n + i] * IMAGENET_STD[c] + IMAGENET_MEAN[c]) * 255.0;
+            out[i * 3 + c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +147,20 @@ mod tests {
             .map(|(x, y)| (x - y).abs())
             .fold(0.0, f32::max);
         assert!(worst < 0.01, "{worst}");
+    }
+
+    #[test]
+    fn bytes_to_input_and_back() {
+        let rgb: Vec<u8> = (0..12 * 3).map(|i| (i * 7 % 256) as u8).collect();
+        let input = imagenet_from_rgb8(4, 3, &rgb);
+        assert_eq!(rgb8_from_imagenet(4, 3, &input), rgb);
+        // the same numbers as the resize path gives for a picture that needs no resizing
+        let rgba: Vec<u8> = rgb
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        let a = imagenet_planar(4, 3, &rgba, 4, 3);
+        assert!(a.iter().zip(&input).all(|(x, y)| (x - y).abs() < 1e-5));
     }
 
     #[test]

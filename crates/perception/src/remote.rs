@@ -1,0 +1,245 @@
+//! Compute = Remote: the depth and segmentation passes run on the compute server (`crates/server`, docs/SERVER.md) instead of this device.
+//!
+//! One pass = one request. The picture is the network's own input (the page has already averaged the camera picture down to the network
+//! size), sent as an `FSDP` picture (`birdseye_core::fsdp`, lossless mode: the server gets exactly the bytes the page has), and the answer
+//! is the `FSDR` format of `birdseye_core::wire` (depth in 1/256 m, the class map at a quarter of the segmentation input; deflated, lossless).
+//!
+//! Rules (Biff's NO FALLBACKS): Remote is only used when the user chose it, never by Auto; a wrong address, a refused token, a server that
+//! is down or answers with an error is shown with the server's own words and the pass fails; nothing runs on this device instead. The
+//! address must be https:// (the page is served over https; a browser blocks plain http from it) except for a server on this machine.
+use crate::*;
+use birdseye_core::{fsdp, wire};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Whether the user chose the remote server for the networks.
+pub(crate) fn wanted() -> bool {
+    settings::is("compute", "remote")
+}
+
+/// Address (no trailing slash) and token, checked.
+fn conf() -> Result<(String, String), JsValue> {
+    let url = settings::get("remote-url").trim().to_string();
+    let token = settings::get("remote-token").trim().to_string();
+    if url.is_empty() {
+        return Err("Compute is Remote but no server address is set (Settings, Development, Compute, Server address).".into());
+    }
+    if token.is_empty() {
+        return Err("Compute is Remote but no token is set (Settings, Development, Compute, Token).".into());
+    }
+    let local = url.strip_prefix("http://").is_some_and(|r| {
+        ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| {
+            r.strip_prefix(h)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        })
+    });
+    let rest = match url.strip_prefix("https://") {
+        Some(r) => r,
+        None if local => url.trim_start_matches("http://"),
+        None => {
+            return Err(JsValue::from_str(&format!(
+                "The server address {url} is not allowed: it must start with https:// (this page is served over https and the browser blocks plain http from it); http:// works only for localhost."
+            )))
+        }
+    };
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return Err(format!("The server address {url} has no host.").into());
+    }
+    Ok((url.trim_end_matches('/').to_string(), token))
+}
+
+/// The host part of the address, for messages.
+pub(crate) fn host() -> String {
+    let u = settings::get("remote-url");
+    u.trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn page_origin() -> String {
+    win().location().origin().unwrap_or_default()
+}
+
+/// A failed fetch (no answer at all). A browser gives the same error for an unreachable server and for a server that refuses this page's
+/// origin, so both reasons are named.
+fn unreachable(base: &str, e: &JsValue) -> JsValue {
+    JsValue::from_str(&format!(
+        "The compute server {base} did not answer ({}). Is it running, is the address right, and does its FSD_ORIGIN list this page's origin ({})?",
+        err_text(e),
+        page_origin()
+    ))
+}
+
+/// What the server said when it refused: its own text.
+async fn refusal(base: &str, r: &web_sys::Response) -> JsValue {
+    let body = match r.text() {
+        Ok(p) => JsFuture::from(p)
+            .await
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let hint = match r.status() {
+        401 => " (check the token in Settings)",
+        403 => " (the server's FSD_ORIGIN must contain this page's origin)",
+        _ => "",
+    };
+    JsValue::from_str(&format!(
+        "The compute server {base} answered {}: {}{hint}",
+        r.status(),
+        body.trim()
+    ))
+}
+
+async fn send(
+    base: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<web_sys::Response, JsValue> {
+    let init = js_sys::Object::new();
+    let set = |o: &js_sys::Object, k: &str, v: JsValue| js_sys::Reflect::set(o, &k.into(), &v);
+    set(&init, "method", method.into())?;
+    set(&init, "mode", "cors".into())?;
+    set(&init, "cache", "no-store".into())?;
+    set(&init, "credentials", "omit".into())?;
+    let headers = js_sys::Object::new();
+    set(&headers, "Authorization", format!("Bearer {token}").into())?;
+    if let Some(b) = body {
+        set(&headers, "Content-Type", "application/octet-stream".into())?;
+        let a = js_sys::Uint8Array::new_with_length(b.len() as u32);
+        a.copy_from(b);
+        set(&init, "body", a.into())?;
+    }
+    set(&init, "headers", headers.into())?;
+    let url = format!("{base}{path}");
+    let p: js_sys::Promise = call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(p)
+        .await
+        .map_err(|e| unreachable(base, &e))?
+        .dyn_into()?;
+    if r.ok() {
+        Ok(r)
+    } else {
+        Err(refusal(base, &r).await)
+    }
+}
+
+/// Asks the server what it is (needs the token): returns a line for the user. Called when the networks are "loaded" and by the test
+/// button, so a wrong address or token shows at once and not at the first picture.
+pub(crate) async fn check() -> Result<String, JsValue> {
+    let (base, token) = conf()?;
+    let t = now();
+    let r = send(&base, &token, "GET", "/v1/info", None).await?;
+    let text = JsFuture::from(r.text()?)
+        .await?
+        .as_string()
+        .unwrap_or_default();
+    let info = js_sys::JSON::parse(&text).map_err(|_| {
+        JsValue::from_str(&format!("{base} is not a compute server: /v1/info did not answer JSON"))
+    })?;
+    let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
+    Ok(format!(
+        "{} · {} · {} · answered in {:.0} ms",
+        field("server"),
+        field("backend"),
+        field("describe"),
+        now() - t
+    ))
+}
+
+/// What a remote network is: which picture it takes and the name the server knows it by.
+#[derive(Clone)]
+pub(crate) struct Spec {
+    pub kind: fsdp::Kind,
+    /// `outdoor-small-518` (depth) or `384x768` (segmentation, height x width as the picture is: turned for a portrait picture)
+    pub name: String,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Numbers of the last passes, for the statistics.
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub passes: AtomicU64,
+    pub sent: AtomicU64,
+    pub received: AtomicU64,
+    /// whole request in ms, the server's own network time in ms (both as f32 bits of the last pass)
+    pub last_ms: AtomicU64,
+    pub server_ms: AtomicU64,
+    pub encode_ms: AtomicU64,
+}
+
+/// Runs one network pass on the server. `input` is the network's normalised input (as for a local pass).
+pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire::Reply, JsValue> {
+    let (base, token) = conf()?;
+    let t0 = now();
+    let rgb = birdseye_core::resize::rgb8_from_imagenet(spec.w, spec.h, input);
+    let body = fsdp::encode(spec.kind, fsdp::Mode::Lossless, spec.w, spec.h, &rgb)
+        .map_err(|e| JsValue::from_str(&e))?;
+    let t1 = now();
+    let q = match spec.kind {
+        fsdp::Kind::Depth => "depth",
+        fsdp::Kind::Seg => "seg",
+    };
+    let r = send(&base, &token, "POST", &format!("/v1/frame?{q}={}", spec.name), Some(&body)).await?;
+    let buf = JsFuture::from(r.array_buffer()?).await.map_err(|e| unreachable(&base, &e))?;
+    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+    let reply = wire::decode(&bytes).map_err(|e| {
+        JsValue::from_str(&format!("The compute server's answer cannot be read: {e}"))
+    })?;
+    c.passes.fetch_add(1, Relaxed);
+    c.sent.fetch_add(body.len() as u64, Relaxed);
+    c.received.fetch_add(bytes.len() as u64, Relaxed);
+    c.last_ms.store((now() - t0).to_bits(), Relaxed);
+    c.encode_ms.store((t1 - t0).to_bits(), Relaxed);
+    let server = match spec.kind {
+        fsdp::Kind::Depth => reply.ms_depth,
+        fsdp::Kind::Seg => reply.ms_seg,
+    };
+    c.server_ms.store(f64::from(server).to_bits(), Relaxed);
+    Ok(reply)
+}
+
+/// One line for the statistics.
+pub(crate) fn describe(spec: &Spec, c: &Counters) -> String {
+    let n = c.passes.load(Relaxed);
+    if n == 0 {
+        return format!("remote server {} · {} · no pass yet", host(), spec.name);
+    }
+    let f = |a: &AtomicU64| f64::from_bits(a.load(Relaxed));
+    format!(
+        "remote server {} · {} · {n} passes · last {:.0} ms (picture {:.0} ms to pack, server network {:.0} ms) · {:.0} KB sent and {:.0} KB received per pass",
+        host(),
+        spec.name,
+        f(&c.last_ms),
+        f(&c.encode_ms),
+        f(&c.server_ms),
+        c.sent.load(Relaxed) as f64 / n as f64 / 1000.0,
+        c.received.load(Relaxed) as f64 / n as f64 / 1000.0
+    )
+}
+
+/// The Test button: what the server says, or why it does not.
+pub(crate) fn test_button() {
+    wasm_bindgen_futures::spawn_local(async {
+        status("Contacting the compute server…", false);
+        match check().await {
+            Ok(line) => {
+                let m = format!("Compute server reachable: {line}");
+                out(&m);
+                status(&m, false);
+            }
+            Err(e) => {
+                let m = err_text(&e);
+                out(&m);
+                status(&m, true);
+            }
+        }
+    });
+}

@@ -19,6 +19,7 @@
 .bi-geo-alt::before{content:"\f3e8"}
 .bi-geo-alt-fill::before{content:"\f3e7"}
 .bi-gpu-card::before{content:"\f6e2"}
+.bi-hdd-network::before{content:"\f40d"}
 .bi-info-circle::before{content:"\f431"}
 .bi-layers::before{content:"\f45b"}
 .bi-lightning-charge-fill::before{content:"\f46c"}

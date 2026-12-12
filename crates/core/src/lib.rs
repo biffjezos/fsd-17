@@ -3,6 +3,7 @@
 pub mod bars;
 pub mod convnet;
 pub mod ego;
+pub mod fsdp;
 pub mod grid;
 pub mod log;
 pub mod orient;

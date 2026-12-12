@@ -1,6 +1,7 @@
 //! One picture in, depth and classes out: decoding, the network input, the networks on the chosen backend, the answer.
 use crate::backend::{Backend, Runner};
 use crate::models::{self, Depth, Seg};
+use birdseye_core::fsdp;
 use birdseye_core::wire::{self, Reply};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -125,6 +126,52 @@ impl Service {
     }
 }
 
+impl Service {
+    /// The answer for a request body of `fsdp` pictures (one per network asked for, each exactly the network's input size).
+    pub async fn infer_frame(
+        &self,
+        body: Vec<u8>,
+        depth: Option<Depth>,
+        seg: Option<Seg>,
+    ) -> Result<Vec<u8>, Fault> {
+        if depth.is_none() && seg.is_none() {
+            return Err(Fault::Request(
+                "ask for something: ?depth=outdoor-small-266 and/or ?seg=192x384".into(),
+            ));
+        }
+        // the cheap checks first: a wrong picture is a 400 before any network is built
+        let (d2, s2) = (depth.clone(), seg);
+        let frame = tokio::task::spawn_blocking(move || decode_frame(&body, &d2, &s2))
+            .await
+            .map_err(|e| Fault::Server(format!("decoding the picture panicked: {e}")))??;
+        let dr = match &depth {
+            Some(d) => {
+                let d2 = d.clone();
+                Some(
+                    self.runner(&d.key(), move |dir| models::depth_spec(dir, &d2))
+                        .await?,
+                )
+            }
+            None => None,
+        };
+        let sr = match seg {
+            Some(s) => Some(
+                self.runner(&s.key(), move |dir| models::seg_spec(dir, s))
+                    .await?,
+            ),
+            None => None,
+        };
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| Fault::Server("the server is shutting down".into()))?;
+        tokio::task::spawn_blocking(move || run_frame(frame, depth, dr, sr))
+            .await
+            .map_err(|e| Fault::Server(format!("the picture's run panicked: {e}")))?
+    }
+}
+
 fn decode_jpeg(jpeg: &[u8]) -> Result<(usize, usize, Vec<u8>), Fault> {
     let mut d = zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(jpeg));
     let rgb = d
@@ -150,6 +197,47 @@ fn ms(t: Instant) -> f32 {
     t.elapsed().as_secs_f32() * 1000.0
 }
 
+fn run_depth(d: &Depth, r: &dyn Runner, input: &[f32]) -> Result<(Vec<u16>, f32), Fault> {
+    let t = Instant::now();
+    let out = r.run(input).map_err(Fault::Server)?;
+    if out.data.len() != d.size * d.size {
+        return Err(Fault::Server(format!(
+            "the depth network answered {:?} ({} values), {} were expected",
+            out.shape,
+            out.data.len(),
+            d.size * d.size
+        )));
+    }
+    Ok((out.data.iter().map(|&m| wire::quantise(m)).collect(), ms(t)))
+}
+
+/// width, height and the class of each pixel
+type ClassMap = (usize, usize, Vec<u8>);
+
+fn run_seg(r: &dyn Runner, input: &[f32]) -> Result<(ClassMap, f32), Fault> {
+    let t = Instant::now();
+    let out = r.run(input).map_err(Fault::Server)?;
+    let [_, classes, oh, ow] = out.shape[..] else {
+        return Err(Fault::Server(format!(
+            "the segmentation network answered {:?}, [1, classes, h, w] was expected",
+            out.shape
+        )));
+    };
+    let n = oh * ow;
+    let mut label = vec![0u8; n];
+    for (i, l) in label.iter_mut().enumerate() {
+        let mut best = (f32::MIN, 0usize);
+        for c in 0..classes {
+            let v = out.data[c * n + i];
+            if v > best.0 {
+                best = (v, c);
+            }
+        }
+        *l = best.1 as u8;
+    }
+    Ok(((ow, oh, label), ms(t)))
+}
+
 fn run(
     jpeg: &[u8],
     depth: Option<Depth>,
@@ -164,47 +252,105 @@ fn run(
         ..Reply::default()
     };
     if let (Some(d), Some(r)) = (depth, dr) {
-        let t = Instant::now();
         let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, d.size, d.size);
-        let out = r.run(&input).map_err(Fault::Server)?;
-        if out.data.len() != d.size * d.size {
-            return Err(Fault::Server(format!(
-                "the depth network answered {:?} ({} values), {} were expected",
-                out.shape,
-                out.data.len(),
-                d.size * d.size
-            )));
-        }
-        reply.depth = Some((
-            d.size,
-            out.data.iter().map(|&m| wire::quantise(m)).collect(),
-        ));
-        reply.ms_depth = ms(t);
+        let (map, t) = run_depth(&d, r.as_ref(), &input)?;
+        reply.depth = Some((d.size, map));
+        reply.ms_depth = t;
     }
     if let (Some(s), Some(r)) = (seg, sr) {
-        let t = Instant::now();
         let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, s.w, s.h);
-        let out = r.run(&input).map_err(Fault::Server)?;
-        let [_, classes, oh, ow] = out.shape[..] else {
-            return Err(Fault::Server(format!(
-                "the segmentation network answered {:?}, [1, classes, h, w] was expected",
-                out.shape
-            )));
+        let (map, t) = run_seg(r.as_ref(), &input)?;
+        reply.seg = Some(map);
+        reply.ms_seg = t;
+    }
+    wire::encode(&reply).map_err(Fault::Server)
+}
+
+/// What the request's pictures are, checked against what it asks for: one picture per network, of exactly the network's input size.
+struct Frame {
+    depth: Option<Vec<f32>>,
+    seg: Option<Vec<f32>>,
+    ms_decode: f32,
+}
+
+fn decode_frame(body: &[u8], depth: &Option<Depth>, seg: &Option<Seg>) -> Result<Frame, Fault> {
+    let t = Instant::now();
+    let pictures = fsdp::decode_all(body).map_err(Fault::Request)?;
+    let (mut dp, mut sp) = (None, None);
+    for p in pictures {
+        let slot = match p.kind {
+            fsdp::Kind::Depth => &mut dp,
+            fsdp::Kind::Seg => &mut sp,
         };
-        let n = oh * ow;
-        let mut label = vec![0u8; n];
-        for (i, l) in label.iter_mut().enumerate() {
-            let mut best = (f32::MIN, 0usize);
-            for c in 0..classes {
-                let v = out.data[c * n + i];
-                if v > best.0 {
-                    best = (v, c);
-                }
-            }
-            *l = best.1 as u8;
+        if slot.replace(p).is_some() {
+            return Err(Fault::Request(
+                "the body holds two pictures of the same kind".into(),
+            ));
         }
-        reply.seg = Some((ow, oh, label));
-        reply.ms_seg = ms(t);
+    }
+    let take = |p: Option<fsdp::Picture>,
+                kind: fsdp::Kind,
+                want: Option<(usize, usize)>|
+     -> Result<Option<Vec<f32>>, Fault> {
+        match (p, want) {
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(Fault::Request(format!(
+                "the body holds a {} picture but the request asks for no {} network",
+                kind.name(),
+                kind.name()
+            ))),
+            (None, Some(_)) => Err(Fault::Request(format!(
+                "the request asks for the {} network but the body holds no {} picture",
+                kind.name(),
+                kind.name()
+            ))),
+            (Some(p), Some((w, h))) => {
+                if (p.w, p.h) != (w, h) {
+                    return Err(Fault::Request(format!(
+                        "the {} network takes {w} x {h} pixels (width x height), the picture is {} x {}",
+                        kind.name(),
+                        p.w,
+                        p.h
+                    )));
+                }
+                Ok(Some(birdseye_core::resize::imagenet_from_rgb8(
+                    p.w, p.h, &p.rgb,
+                )))
+            }
+        }
+    };
+    let depth_in = take(
+        dp,
+        fsdp::Kind::Depth,
+        depth.as_ref().map(|d| (d.size, d.size)),
+    )?;
+    let seg_in = take(sp, fsdp::Kind::Seg, seg.as_ref().map(|s| (s.w, s.h)))?;
+    Ok(Frame {
+        depth: depth_in,
+        seg: seg_in,
+        ms_decode: ms(t),
+    })
+}
+
+fn run_frame(
+    frame: Frame,
+    depth: Option<Depth>,
+    dr: Option<Arc<dyn Runner>>,
+    sr: Option<Arc<dyn Runner>>,
+) -> Result<Vec<u8>, Fault> {
+    let mut reply = Reply {
+        ms_decode: frame.ms_decode,
+        ..Reply::default()
+    };
+    if let (Some(d), Some(r), Some(input)) = (depth, dr, frame.depth) {
+        let (map, t) = run_depth(&d, r.as_ref(), &input)?;
+        reply.depth = Some((d.size, map));
+        reply.ms_depth = t;
+    }
+    if let (Some(r), Some(input)) = (sr, frame.seg) {
+        let (map, t) = run_seg(r.as_ref(), &input)?;
+        reply.seg = Some(map);
+        reply.ms_seg = t;
     }
     wire::encode(&reply).map_err(Fault::Server)
 }
