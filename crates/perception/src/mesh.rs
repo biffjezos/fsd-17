@@ -29,7 +29,7 @@ impl Mesh {
     }
 
     /// The cells (grid squares) that become two triangles: all four corners exist and none of the four edges is cut.
-    fn cell_ok(&self, i: usize, j: usize) -> bool {
+    pub(crate) fn cell_ok(&self, i: usize, j: usize) -> bool {
         let at = |a: usize, b: usize| b * self.nx + a;
         let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
         self.v[a].ok

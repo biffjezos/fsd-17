@@ -38,6 +38,9 @@
   #stage.map-on #fsd-view, #stage.map-on #hint { display: none !important; }
   #fsd-render { position: absolute; inset: 0; width: 100%; height: 100%; display: none; touch-action: none; cursor: grab; }
   #stage.render-on #fsd-render { display: block; }
+  /* the Render view's triangles when the card draws them: under the 2D canvas (rider arrow), which stays transparent over it */
+  #fsd-render-gpu { position: absolute; inset: 0; width: 100%; height: 100%; display: none; pointer-events: none; }
+  #stage.render-on #fsd-render-gpu.used { display: block; }
   #stage.render-on #fsd-view, #stage.render-on #hint, #stage.quiet-on #fsd-view, #stage.quiet-on #hint { display: none !important; }
 
   /* quiet view: a dark clock with a small media player */
@@ -183,6 +186,7 @@
   <div id="bg"></div>
   <canvas id="fsd-view"></canvas>
   <canvas id="fsd-map"></canvas>
+  <canvas id="fsd-render-gpu"></canvas>
   <canvas id="fsd-render"></canvas>
   <div id="quiet">
     <div id="q-time">--:--</div>

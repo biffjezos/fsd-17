@@ -12,6 +12,8 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlInputElement};
 mod clean;
 mod cpu_worker;
 #[cfg(feature = "gpu")]
+mod gpu_mesh;
+#[cfg(feature = "gpu")]
 mod gpu_nn;
 #[cfg(feature = "gpu")]
 mod gpu_train;

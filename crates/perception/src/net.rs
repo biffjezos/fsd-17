@@ -105,6 +105,12 @@ thread_local! {
     static CARD: RefCell<Option<Arc<gpu_nn::Gpu>>> = const { RefCell::new(None) };
 }
 
+/// The card when something has started it already (the Render view draws on it without waiting).
+#[cfg(feature = "gpu")]
+pub(crate) fn card_now() -> Option<Arc<gpu_nn::Gpu>> {
+    CARD.with(|c| c.borrow().clone())
+}
+
 /// The started graphics card (the first caller starts it).
 #[cfg(feature = "gpu")]
 pub(crate) async fn card() -> Result<Arc<gpu_nn::Gpu>, JsValue> {

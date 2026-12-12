@@ -761,6 +761,9 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: String,
+    /// kept so a canvas can become a surface of the same device (the Render view draws its triangles on it)
+    pub instance: wgpu::Instance,
+    pub adapter_handle: wgpu::Adapter,
     lost: Arc<Mutex<Option<String>>>,
 }
 
@@ -792,6 +795,8 @@ impl Gpu {
             device,
             queue,
             adapter: name,
+            instance,
+            adapter_handle: adapter,
             lost,
         })
     }

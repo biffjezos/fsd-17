@@ -14,11 +14,11 @@ Live: <https://biffjezos.github.io/fsd-17/>
 | Recorder and replay (video, motion sensors and GPS on one clock) | done |
 | Perception in Rust: depth and segmentation, live camera | done |
 | Ego-motion (how the camera moved, without a gyroscope) | experimental setting; not accurate enough on real footage yet |
-| Memory of the scene | done as **photo patches**: every picture becomes about 26,000 small coloured patches placed in the world; the Render view draws the last eight pictures from a camera you can orbit |
-| Cleaning network | built; on a first small test it fills the holes (see below); needs many more pairs |
+| Memory of the scene | done as **photo surfaces**: every picture becomes a grid of about 26,000 samples joined into triangles (cut where the depth jumps); the Render view draws the last eight pictures from a camera you can orbit, on the graphics card (WebGPU) or the CPU, whichever is measured to be faster |
+| Cleaning network | built and trained for 3,500 steps (the model is in `web/trained/`); it fills the holes (see below); it does not yet straighten or sharpen anything |
 | Learned overhead renderer for what was never seen | not started |
 
-The Render view is recognisable today (street, tram, cars, plant pots, people) and still rough: holes where nothing was seen, streaks on walls where the depth jumps, ground that shows thin lines.
+The Render view is recognisable today (street, tram, cars, plant pots, people) and still rough: holes where nothing was seen, walls that smear along the viewing direction where the depth network is unsure, a ground that is only as sharp as the depth picture.
 The failed attempts that led here are on [the history page](docs/HISTORY.md).
 
 ## Examples
@@ -28,6 +28,18 @@ Renders only (stills); the source videos are not part of this repository. The Re
 | Seen from the camera's own place | Turned and tilted |
 |---|---|
 | ![render of a street](docs/img/render-street-1.png) | ![render of the same street, turned](docs/img/render-street-2.png) |
+
+### Surfaces instead of squares, drawn on the graphics card
+
+The first Render view drew every sample as a small square sized for the *original* camera position. Turned to the side, the ground and the walls broke into the picture's rows and columns (thin lines, gaps along the viewing direction). Now neighbouring samples are joined into two triangles each (colours and depth interpolated), except across a depth jump, so a surface stays a surface from any angle.
+
+![left: the old loose squares, middle and right: the triangle surfaces from other angles](docs/img/render-squares-vs-mesh.png)
+
+The triangles are drawn by the **graphics card** through WebGPU (no WebGL): each picture's grid is uploaded once (a vertex buffer and an index buffer), and a drawing is only the camera numbers and one draw call per kept picture, so turning and zooming no longer touch every pixel on the CPU. The same code exists as a software rasteriser on the CPU. With Compute on Auto the page times both on real drawings and uses the faster one (it tries the other again every 60 drawings; Settings, Development, Statistics shows both times); CPU only and WebGPU only are obeyed, and a failure of the chosen place is an error on the screen, never a switch.
+
+![the same memory drawn by the card from an orbited view](docs/img/render-mesh-gpu.png)
+
+What was measured (headless Chromium, the "card" is the software adapter SwiftShader, so no speed claim): the card's picture against the CPU rasteriser's on the same memory, three views, a 30 s walking video: 0.6-1.0 % of the lit pixels differ in whether they are lit, and the mean colour difference is 3.1-3.4 of 255 (limits set before: 4 % and 14). The CPU rasteriser took 22-28 ms for 257,000-353,000 triangles in the sandbox; the card's time on a real GPU is not measured yet (TESTS.md T29).
 
 ### What the cleaning network does so far
 
@@ -43,6 +55,17 @@ The picture shows four held-out pairs (never trained on) after only 600 training
 | cleaned against another picture's truth (should be worse) | | 29.2 | 29.1 |
 
 The limit set before the run (at most 0.90 of the raw error, i.e. 21.4) is missed narrowly at 600 steps (21.5) and met at 1,500 (19.1).
+
+**Longer training with the triangle surfaces and far pairs (12 Dec 2026, 3,500 CPU steps, 212 pairs from three synthetic clips and one real street video; 160 for training, 40 held out; the model file is `web/trained/fsd-cleaning-network.fsdclean`, 132 KB, load it with "Load model file"):**
+
+| held-out colour error (0..255) | raw render | cleaned (300 steps) | cleaned (3,500 steps) |
+|---|---|---|---|
+| near pairs (the camera has moved a little) | 24.3 | 16.2 | **13.7** |
+| far pairs (two old pictures, a larger move) | 31.0 | 22.6 | **18.7** |
+| pixels with no patch (28-30 % of pixels), near / far | 45.6 / 52.2 | 15.5 / 23.5 | 6.1 / 12.8 |
+| pixels with a patch, near / far | 16.1 / 21.9 | 16.1 / 21.9 | 16.7 / 21.2 (no gain) |
+
+Limits set before (cleaned <= 0.90 x raw, and clearly worse against another picture's truth): both met. The gain is all in the holes; the curve is flat from about 2,500 steps (13.2-13.7 for the last 1,000), so with this much data more steps do not help, more pairs from more places would. **It does not straighten lines or sharpen walls**: where a patch exists the net leaves it alone (16.1 to 16.7).
 
 So it learned to fill holes with plausible colour and leaves the pixels that already have a patch alone. It does not yet straighten streaks or tilted walls. The numbers are small-data numbers: the plan is about 1,000 pairs from several videos.
 

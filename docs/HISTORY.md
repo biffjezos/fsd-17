@@ -88,3 +88,15 @@ That is a training pair for free, with no labels. See the README for how it work
 | Short run for the README stills: 600 steps on the same data | cleaned 21.5 against raw 23.8: the limit (21.4) is missed by 0.1; holes 81.1 to 47.9. So 600 steps is not enough, 1,500 is |
 
 What it has not shown: any improvement on pixels that already have a patch (the streaks, the tilted walls), and anything on a different place. One clip, 77 pairs.
+
+## Surfaces, the card and the speed ideas (12 Dec)
+
+| Attempt | Result |
+|---|---|
+| Loose squares sized for the original viewpoint | from another angle the ground and walls broke into the picture's rows and columns (gaps along the viewing direction, steeper the more grazing the surface: about 7x too small a footprint on the ground at 10 m). **Replaced by triangle surfaces** |
+| Triangle surfaces on the CPU rasteriser | continuous surfaces, 22-28 ms for 257-353k triangles in the sandbox; walls smear along the viewing direction where the depth is poor (a rubber-sheet look) |
+| The same triangles on the card (WebGPU) | the same picture (0.6-1.0 % of pixels lit differently, colour difference 3.1-3.4 of 255); speed on a real card not measured. A headless browser cannot show a WebGPU canvas at all (even a plain clear colour in a plain page), so the test reads an offscreen texture back |
+| A second kind of training pair: far baseline (two old pictures) | gives the cleaning network bigger gaps and stretches to learn; far held-out error 31.0 to 18.7 |
+| Cleaning network, 3,500 steps | near 24.3 to 13.7, holes 45.6 to 6.1, but pixels that already have a patch do not improve (16.1 to 16.7): it fills, it does not straighten |
+| Relaxed-SIMD fused multiply-add in the matrix kernel | the instruction is in the build; segmentation Phone 263 to 236 ms (-10 %), depth and the Standard sizes within noise. **Not shipped**: a browser without relaxed SIMD would fail to load the page for a gain that could not be separated from noise |
+| Feeding one colour channel, every second row | one channel saves under 1 % (only the first layer reads colour); every second row halves the cost but squashes objects the networks were not trained on |

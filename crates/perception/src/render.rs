@@ -42,6 +42,11 @@ struct Frame {
     /// people, riders, motorcycles and bicycles (and a margin around them): drawn only while this is the newest picture, so they leave
     /// no trail and do not cover what is behind them in the older pictures
     moving: Vec<Patch>,
+    /// the same surfaces on the card (made at the first drawing there; None inside = nothing to draw)
+    #[cfg(feature = "gpu")]
+    gpu: RefCell<Option<Option<crate::gpu_mesh::MeshGpu>>>,
+    #[cfg(feature = "gpu")]
+    moving_gpu: RefCell<Option<Option<crate::gpu_mesh::MovingGpu>>>,
 }
 
 /// A training pair (development mode): the earlier pictures' patches seen from where the camera is now (`render`, RGBA, alpha 0 where no
@@ -341,6 +346,10 @@ fn make_frame(
     let mut frame = Frame {
         mesh: Mesh::default(),
         moving: vec![],
+        #[cfg(feature = "gpu")]
+        gpu: RefCell::new(None),
+        #[cfg(feature = "gpu")]
+        moving_gpu: RefCell::new(None),
     };
     if d.w < 2 || d.h < 2 || lw == 0 || lh == 0 || pic.0 < 1.0 || pic.1 < 1.0 {
         return frame;
@@ -884,8 +893,150 @@ impl Cam {
     }
 }
 
-/// The patches of the last pictures seen from the user's camera, drawn into a pixel buffer with a depth test (the nearest patch wins; a
-/// newer picture wins over an older one within half a metre). False when there is nothing to draw yet.
+/// Where the Render view's triangles are drawn: the graphics card (WebGPU) or the CPU's software rasteriser. With Compute on Auto both
+/// are timed on real drawings and the faster one is used (the other is tried again every 60 drawings); CPU only and WebGPU only are
+/// obeyed. A failure of the chosen place is an error on the screen, never a switch to the other place.
+#[derive(Default, Clone, Copy)]
+struct Timed {
+    n: u32,
+    ms: f64,
+}
+
+impl Timed {
+    /// The first drawing of a place is dropped (the card compiles on it); then a running mean with weight 0.3.
+    fn add(&mut self, ms: f64) {
+        self.n += 1;
+        if self.n == 2 {
+            self.ms = ms;
+        } else if self.n > 2 {
+            self.ms = 0.7 * self.ms + 0.3 * ms;
+        }
+    }
+    fn known(&self) -> bool {
+        self.n >= 3
+    }
+}
+
+#[derive(Default)]
+struct Places {
+    gpu: Timed,
+    cpu: Timed,
+    draws: u32,
+    last_gpu: bool,
+}
+
+thread_local! {
+    static PLACES: RefCell<Places> = RefCell::new(Places::default());
+    /// test hook (`render_force`): Some(true) = card, Some(false) = CPU, whatever the setting says
+    static FORCE: Cell<Option<bool>> = const { Cell::new(None) };
+    #[cfg(feature = "gpu")]
+    static GPUVIEW: RefCell<Option<crate::gpu_mesh::View>> = const { RefCell::new(None) };
+}
+
+/// Test hook: draw with the card (true), the CPU (false) or as the setting says (None).
+#[wasm_bindgen]
+pub async fn render_force(place: String) -> Result<(), JsValue> {
+    #[cfg(feature = "gpu")]
+    if place == "gpu" {
+        crate::net::card().await?;
+    }
+    FORCE.with(|f| {
+        f.set(match place.as_str() {
+            "gpu" => Some(true),
+            "cpu" => Some(false),
+            _ => None,
+        })
+    });
+    redraw();
+    Ok(())
+}
+
+/// "card 3.1 ms / CPU 24.0 ms, now: card" for the statistics.
+pub fn places_text() -> String {
+    PLACES.with(|p| {
+        let p = p.borrow();
+        let t = |x: &Timed| {
+            if x.known() {
+                format!("{:.1} ms", x.ms)
+            } else if x.n > 0 {
+                "measuring".to_string()
+            } else {
+                "not used yet".to_string()
+            }
+        };
+        format!(
+            "Render triangles: card {} / CPU {}; now on the {}",
+            t(&p.gpu),
+            t(&p.cpu),
+            if p.last_gpu { "card" } else { "CPU" }
+        )
+    })
+}
+
+/// Whether this drawing goes to the card. None = no card is wanted (CPU).
+fn wants_card() -> bool {
+    if let Some(f) = FORCE.with(Cell::get) {
+        return f;
+    }
+    if !cfg!(feature = "gpu") {
+        return false;
+    }
+    match crate::settings::get("compute").as_str() {
+        "cpu" => false,
+        "gpu" => true,
+        _ => {
+            if !crate::webgpu() {
+                return false;
+            }
+            PLACES.with(|p| {
+                let mut p = p.borrow_mut();
+                p.draws += 1;
+                if p.gpu.n < 3 {
+                    true
+                } else if p.cpu.n < 3 {
+                    false
+                } else {
+                    let gpu_better = p.gpu.ms <= p.cpu.ms;
+                    // every 60th drawing tries the other place, so a change of load is noticed
+                    if p.draws.is_multiple_of(60) {
+                        !gpu_better
+                    } else {
+                        gpu_better
+                    }
+                }
+            })
+        }
+    }
+}
+
+
+/// The software rasteriser's picture of the memory from the user's camera.
+fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: &dyn Fn(usize) -> f32) -> Raster {
+    let n = mem.frames.len();
+    let mut ras = Raster::new(wi, hi);
+    let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
+        let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
+        Some([sx as f32, sy as f32, fwd as f32])
+    };
+    for (k, fr) in mem.frames.iter().enumerate() {
+        let shade = shade_of(k);
+        ras.mesh(k as u8, shade, &fr.mesh, &proj);
+        if k + 1 == n {
+            for pt in &fr.moving {
+                let Some((sx, sy, fwd)) = cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64) else {
+                    continue;
+                };
+                let col = pt.col.map(|c| (c as f32 * shade) as u8);
+                ras.square(k as u8, (sx, sy, fwd), pt.side as f64 * cam.f / fwd, col);
+                ras.tris += 1;
+            }
+        }
+    }
+    ras
+}
+
+/// The patches of the last pictures seen from the user's camera, drawn with a depth test (the nearest surface wins; a newer picture wins
+/// over an older one within half a metre). False when there is nothing to draw yet.
 fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let t0 = crate::now();
     let (wi, hi) = (w as usize, h as usize);
@@ -893,6 +1044,8 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         let v = v.borrow();
         (v.yaw_off, v.tilt, v.dist)
     });
+    let use_card = wants_card();
+    let gpu_canvas: HtmlCanvasElement = el("fsd-render-gpu");
     let drawn = MEM.with(|m| {
         let m = m.borrow();
         let mem = m.as_ref()?;
@@ -912,37 +1065,60 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
             h,
         );
         let gy = mem.grid.ground_y as f64;
-        let mut ras = Raster::new(wi, hi);
         let n = mem.frames.len();
-        let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
-            let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
-            Some([sx as f32, sy as f32, fwd as f32])
-        };
-        for (k, fr) in mem.frames.iter().enumerate() {
-            let shade = (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
-            ras.mesh(k as u8, shade, &fr.mesh, &proj);
-            if k + 1 == n {
-                for pt in &fr.moving {
-                    let Some((sx, sy, fwd)) =
-                        cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64)
-                    else {
-                        continue;
-                    };
-                    let col = pt.col.map(|c| (c as f32 * shade) as u8);
-                    ras.square(k as u8, (sx, sy, fwd), pt.side as f64 * cam.f / fwd, col);
-                    ras.tris += 1;
-                }
+        let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
+        if use_card {
+            #[cfg(feature = "gpu")]
+            {
+                let count = match draw_on_card(&gpu_canvas, mem, &cam, gy, (w, h), &shade_of) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        crate::status(&e, true);
+                        0
+                    }
+                };
+                return Some((None, mem.pos, mem.yaw_deg, cam, count, n));
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                crate::status("This build has no WebGPU for the Render view.", true);
+                return Some((None, mem.pos, mem.yaw_deg, cam, 0, n));
             }
         }
+        let ras = cpu_raster(mem, &cam, gy, wi, hi, &shade_of);
         let (px, count) = (ras.px, ras.tris);
-        Some((px, mem.pos, mem.yaw_deg, cam, count, n))
+        Some((Some(px), mem.pos, mem.yaw_deg, cam, count, n))
     });
     let Some((px, pos, rider_yaw, cam, count, frames)) = drawn else {
+        let _ = gpu_canvas.class_list().remove_1("used");
         return false;
     };
-    if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
-        let _ = ctx.put_image_data(&img, 0.0, 0.0);
+    match px {
+        Some(px) => {
+            let _ = gpu_canvas.class_list().remove_1("used");
+            if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
+                let _ = ctx.put_image_data(&img, 0.0, 0.0);
+            }
+        }
+        None => {
+            let _ = gpu_canvas.class_list().add_1("used");
+        }
     }
+    let ms = crate::now() - t0;
+    PLACES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.last_gpu = use_card;
+        if use_card {
+            // the page's own cost plus the card's finishing time of the drawing before: whichever is longer limits the frame rate
+            #[cfg(feature = "gpu")]
+            let card_ms = GPUVIEW.with(|v| v.borrow().as_ref().map_or(0.0, |v| v.last_gpu_ms()));
+            #[cfg(not(feature = "gpu"))]
+            let card_ms = 0.0;
+            p.gpu.add(ms.max(card_ms));
+        } else {
+            p.cpu.add(ms);
+        }
+    });
     // the rider: an arrowhead on the ground pointing the way it travels
     let (s, c) = rider_yaw.to_radians().sin_cos();
     let at = |right: f64, fwd: f64| {
@@ -967,7 +1143,139 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         ctx.fill();
         ctx.set_shadow_blur(0.0);
     }
-    DRAW_MS.with(|m| m.set(crate::now() - t0));
+    DRAW_MS.with(|m| m.set(ms));
     DRAW_CELLS.with(|m| m.set((count, frames)));
     true
+}
+
+/// Uploads what is new and hands the scene (camera numbers, pictures oldest first, moving patches) to `f` with the card's view.
+#[cfg(feature = "gpu")]
+fn with_card_scene<R>(
+    canvas: &HtmlCanvasElement,
+    mem: &Memory,
+    cam: &Cam,
+    gy: f64,
+    (w, h): (f64, f64),
+    shade_of: &dyn Fn(usize) -> f32,
+    f: impl FnOnce(
+        &mut crate::gpu_mesh::View,
+        &crate::gpu_mesh::CamUniform,
+        &[(&crate::gpu_mesh::MeshGpu, f32, f32)],
+        Option<(&crate::gpu_mesh::MovingGpu, f32)>,
+    ) -> Result<R, String>,
+) -> Result<R, String> {
+    use crate::gpu_mesh::{CamUniform, View};
+    let Some(card) = crate::net::card_now() else {
+        return Err("The graphics card is not started yet (WebGPU for the Render view).".into());
+    };
+    GPUVIEW.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.is_none() {
+            *v = Some(View::new(card, canvas.clone())?);
+        }
+        let view = v.as_mut().expect("view");
+        let n = mem.frames.len();
+        for fr in &mem.frames {
+            if fr.gpu.borrow().is_none() {
+                *fr.gpu.borrow_mut() = Some(view.upload(&fr.mesh));
+            }
+        }
+        if let Some(last) = mem.frames.back() {
+            if last.moving_gpu.borrow().is_none() {
+                let ps: Vec<([f32; 3], f32, [u8; 3])> =
+                    last.moving.iter().map(|p| (p.p, p.side, p.col)).collect();
+                *last.moving_gpu.borrow_mut() = Some(view.upload_moving(&ps));
+            }
+        }
+        let guards: Vec<_> = mem.frames.iter().map(|f| f.gpu.borrow()).collect();
+        let pics: Vec<(&crate::gpu_mesh::MeshGpu, f32, f32)> = guards
+            .iter()
+            .enumerate()
+            .filter_map(|(k, g)| {
+                g.as_ref()
+                    .and_then(|x| x.as_ref())
+                    .map(|m| (m, shade_of(k), 0.5 * (n - 1 - k) as f32))
+            })
+            .collect();
+        let mv_guard = mem.frames.back().map(|f| f.moving_gpu.borrow());
+        let moving = mv_guard
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .and_then(|x| x.as_ref())
+            .map(|m| (m, shade_of(n - 1)));
+        let cu = CamUniform {
+            c: [cam.c[0] as f32, cam.c[1] as f32, cam.c[2] as f32],
+            f: cam.f as f32,
+            fh: [cam.fh[0] as f32, cam.fh[1] as f32],
+            rh: [cam.rh[0] as f32, cam.rh[1] as f32],
+            sin_t: cam.sin_t as f32,
+            cos_t: cam.cos_t as f32,
+            cx: cam.cx as f32,
+            cy: cam.cy as f32,
+            w: w as f32,
+            h: h as f32,
+            ground_y: gy as f32,
+        };
+        f(view, &cu, &pics, moving)
+    })
+}
+
+/// One drawing on the card, to the canvas.
+#[cfg(feature = "gpu")]
+fn draw_on_card(
+    canvas: &HtmlCanvasElement,
+    mem: &Memory,
+    cam: &Cam,
+    gy: f64,
+    (w, h): (f64, f64),
+    shade_of: &dyn Fn(usize) -> f32,
+) -> Result<usize, String> {
+    if canvas.width() != w as u32 || canvas.height() != h as u32 {
+        canvas.set_width(w as u32);
+        canvas.set_height(h as u32);
+    }
+    with_card_scene(canvas, mem, cam, gy, (w, h), shade_of, |v, cu, pics, mv| v.draw(cu, pics, mv))
+}
+
+/// Test hook: the memory seen from the user's camera as RGBA bytes (w x h x 4, alpha 0 where nothing is drawn), from the card
+/// (`"gpu"`, an offscreen texture read back: a headless browser does not show WebGPU canvases) or from the CPU rasteriser (`"cpu"`).
+#[wasm_bindgen]
+pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsValue> {
+    let (wf, hf) = (w as f64, h as f64);
+    let (yaw_off, tilt, dist) = VIEW.with(|v| {
+        let v = v.borrow();
+        (v.yaw_off, v.tilt, v.dist)
+    });
+    let scene = |mem: &Memory| {
+        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, wf, hf);
+        (cam, mem.grid.ground_y as f64, mem.frames.len())
+    };
+    if place != "gpu" {
+        return MEM.with(|m| {
+            let m = m.borrow();
+            let mem = m.as_ref().ok_or_else(|| JsValue::from_str("no memory yet"))?;
+            let (cam, gy, n) = scene(mem);
+            let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
+            Ok(cpu_raster(mem, &cam, gy, w as usize, h as usize, &shade_of).px)
+        });
+    }
+    #[cfg(feature = "gpu")]
+    {
+        crate::net::card().await?;
+        let rb = MEM
+            .with(|m| {
+                let m = m.borrow();
+                let mem = m.as_ref().ok_or_else(|| "no memory yet".to_string())?;
+                let (cam, gy, n) = scene(mem);
+                let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
+                let canvas: HtmlCanvasElement = el("fsd-render-gpu");
+                with_card_scene(&canvas, mem, &cam, gy, (wf, hf), &shade_of, |v, cu, pics, mv| {
+                    v.draw_offscreen(cu, pics, mv)
+                })
+            })
+            .map_err(|e| JsValue::from_str(&e))?;
+        rb.read().await.map_err(|e| JsValue::from_str(&e))
+    }
+    #[cfg(not(feature = "gpu"))]
+    Err(JsValue::from_str("this build has no WebGPU"))
 }
