@@ -31,6 +31,7 @@
 .bi-play-fill::before{content:"\f4f4"}
 .bi-rulers::before{content:"\f523"}
 .bi-save::before{content:"\f525"}
+.bi-shuffle::before{content:"\f544"}
 .bi-skip-end-fill::before{content:"\f557"}
 .bi-skip-start-fill::before{content:"\f563"}
 .bi-sliders2::before{content:"\f789"}

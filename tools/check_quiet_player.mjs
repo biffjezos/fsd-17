@@ -1,7 +1,8 @@
 // The play button of the Quiet view sits in the middle of its pill (Biff's screenshot: it was about 26 px left of the middle).
 //   node tools/check_quiet_player.mjs [outdir]
 // Limit set before: at 390x844, 360x680, 820x360 and 820x280 the centre of #q-play is within 1 CSS px of the centre of #q-player, and
-// every button and the pill are inside the screen.
+// every button and the pill are inside the screen, and the space left of the first button equals the space right of the last (5 buttons:
+// stop, previous, PLAY, next, shuffle: Biff's second screenshot showed an empty slot on the right).
 import { createRequire } from 'node:module';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -29,13 +30,15 @@ for (const [w, h] of [[390, 844], [360, 680], [820, 360], [820, 280]]) {
   await page.waitForTimeout(500);
   const m = await page.evaluate(() => {
     const b = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, c: (r.left + r.right) / 2 }; };
-    return { pill: b('q-player'), play: b('q-play'), btns: ['q-stop', 'q-prev', 'q-play', 'q-next'].map(b), w: innerWidth, h: innerHeight };
+    return { pill: b('q-player'), play: b('q-play'), btns: ['q-stop', 'q-prev', 'q-play', 'q-next', 'q-shuffle'].map(b), w: innerWidth, h: innerHeight };
   });
   const off = m.play.c - m.pill.c;
   const inside = [m.pill, ...m.btns].every((x) => x.l >= 0 && x.r <= m.w && x.t >= 0 && x.b <= m.h);
-  const ok = Math.abs(off) <= 1 && inside;
+  const gapL = m.btns[0].l - m.pill.l, gapR = m.pill.r - m.btns[m.btns.length - 1].r;
+  const symmetric = Math.abs(gapL - gapR) <= 1;
+  const ok = Math.abs(off) <= 1 && inside && symmetric;
   if (!ok) fails++;
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${w}x${h}: play centre ${m.play.c.toFixed(1)}, pill centre ${m.pill.c.toFixed(1)}, offset ${off.toFixed(2)} px, inside the screen: ${inside}`);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${w}x${h}: play centre ${m.play.c.toFixed(1)}, pill centre ${m.pill.c.toFixed(1)}, offset ${off.toFixed(2)} px, inside the screen: ${inside}, gap left ${gapL.toFixed(1)} / right ${gapR.toFixed(1)} (symmetric: ${symmetric})`);
   await page.screenshot({ path: path.join(out, `quiet-${w}x${h}.png`) });
   await ctx.close();
 }

@@ -56,7 +56,7 @@
   #q-player { position: relative; display: flex; align-items: center; gap: clamp(.5rem, 2vmin, 1rem); padding: .55rem .9rem; border-radius: 99px; margin-top: clamp(.4rem, 3vmin, 1.6rem); }
   #q-player button { border: 0; background: transparent; color: #c3ccdb; width: clamp(2.8rem, 9vmin, 3.6rem); height: clamp(2.8rem, 9vmin, 3.6rem); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: clamp(1.3rem, 4.6vmin, 1.8rem); padding: 0; transition: background .15s, transform .12s; }
   /* two slots each side of the play button (stop + previous, next + an empty slot), so the play button sits in the middle of the pill */
-  #q-player .q-pad { flex: none; width: clamp(2.8rem, 9vmin, 3.6rem); height: 1px; }
+  #q-player button.on { color: var(--fsd-accent); }
   #q-player button:active { transform: scale(.92); background: rgba(255, 255, 255, .14); }
   #q-player button#q-play { background: var(--fsd-accent); color: #fff; width: clamp(3.4rem, 11vmin, 4.4rem); height: clamp(3.4rem, 11vmin, 4.4rem); font-size: clamp(1.7rem, 6vmin, 2.2rem); box-shadow: 0 6px 26px rgba(62, 106, 225, .45); }
   #q-title { position: relative; max-width: min(80vw, 34rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(.78rem, 2.6vmin, 1rem); color: #aab6ca; min-height: 1.3em; }
@@ -215,7 +215,7 @@
       <button id="q-prev" aria-label="Previous"><i class="bi bi-skip-start-fill"></i></button>
       <button id="q-play" aria-label="Play or pause"><i class="bi bi-play-fill"></i></button>
       <button id="q-next" aria-label="Next"><i class="bi bi-skip-end-fill"></i></button>
-      <span class="q-pad" aria-hidden="true"></span>
+      <button id="q-shuffle" aria-label="Shuffle" aria-pressed="false" title="Shuffle: off"><i class="bi bi-shuffle"></i></button>
     </div>
     <div id="q-title"></div>
   </div>

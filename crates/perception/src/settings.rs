@@ -99,6 +99,8 @@ pub static DEFS: &[Def] = &[
     // sizes of a bigger network the user said "not now" to (tags such as "d2 s1", see offer.rs)
     text("offers-no", ""),
     flag("quiet-show", false),
+    // the Quiet player plays the playlist in random order
+    flag("quiet-shuffle", false),
     // development mode and training
     flag("dev", false),
     flag("train", false),

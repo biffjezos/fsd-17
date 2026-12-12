@@ -121,13 +121,27 @@ fn post(f: &HtmlIFrameElement, msg: &str) {
 }
 
 fn command(func: &str) {
+    command_with(func, "[]");
+}
+
+fn command_with(func: &str, args: &str) {
     let f = FRAME.with(|f| f.borrow().clone());
     if let Some(f) = f {
         post(
             &f,
-            &format!("{{\"event\":\"command\",\"func\":\"{func}\",\"args\":[]}}"),
+            &format!("{{\"event\":\"command\",\"func\":\"{func}\",\"args\":{args}}}"),
         );
     }
+}
+
+/// Shows the shuffle button as on or off and tells the player (the player only listens once it exists; it is told again when it starts).
+fn apply_shuffle() {
+    let on = settings::on("quiet-shuffle");
+    set_class("q-shuffle", "on", on);
+    let b = el::<web_sys::HtmlElement>("q-shuffle");
+    let _ = b.set_attribute("aria-pressed", if on { "true" } else { "false" });
+    let _ = b.set_attribute("title", if on { "Shuffle: on" } else { "Shuffle: off" });
+    command_with("setShuffle", if on { "[true]" } else { "[false]" });
 }
 
 /// Makes the player when it does not exist yet (a tap on a player button counts as the gesture that lets it start by itself).
@@ -239,6 +253,9 @@ fn on_message(e: &web_sys::MessageEvent) {
     ) {
         return;
     }
+    if get(&v, "event").as_string().as_deref() == Some("initialDelivery") {
+        apply_shuffle();
+    }
     let info = get(&v, "info");
     if let Some(s) = get(&info, "playerState").as_f64() {
         STATE.with(|x| x.set(s as i32));
@@ -263,6 +280,15 @@ pub fn init() {
     on("q-stop", Box::new(stop));
     on("q-prev", Box::new(|| step("previousVideo")));
     on("q-next", Box::new(|| step("nextVideo")));
+    on(
+        "q-shuffle",
+        Box::new(|| {
+            let now = !settings::on("quiet-shuffle");
+            settings::set("quiet-shuffle", if now { "1" } else { "0" });
+            apply_shuffle();
+        }),
+    );
+    apply_shuffle();
     let msg =
         Closure::<dyn FnMut(web_sys::MessageEvent)>::new(|e: web_sys::MessageEvent| on_message(&e));
     let _ = win().add_event_listener_with_callback("message", msg.as_ref().unchecked_ref());

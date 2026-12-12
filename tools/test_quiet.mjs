@@ -34,7 +34,7 @@ addEventListener('message', (e) => {
   let m; try { m = JSON.parse(e.data); } catch { return; }
   if (m.event === 'listening') { log('listening'); state = 1; send(); return; }
   if (m.event !== 'command') return;
-  log(m.func);
+  log(m.func + (m.args && m.args.length ? ':' + JSON.stringify(m.args) : ''));
   if (m.func === 'playVideo') state = 1;
   if (m.func === 'pauseVideo') state = 2;
   if (m.func === 'stopVideo') state = 5;
@@ -158,6 +158,13 @@ await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads
   await page.waitForFunction(() => window.__log.some((l) => l.cmd === 'stopVideo'), null, { timeout: 3000 }).catch(() => {});
   check((await cmds()).includes('stopVideo'), 'stop sends stopVideo and clears the title');
   check(await page.evaluate(() => document.getElementById('q-play').innerHTML.includes('bi-play-fill')), 'the play button shows play after stop');
+  // shuffle (the button on the right): tells the player, shows its state, tells it again when switched off
+  await click('#q-shuffle');
+  await page.waitForFunction(() => window.__log.some((l) => l.cmd === 'setShuffle:[true]'), null, { timeout: 3000 }).catch(() => {});
+  check((await cmds()).includes('setShuffle:[true]') && (await cls('q-shuffle', 'on')) && (await page.evaluate(() => document.getElementById('q-shuffle').getAttribute('aria-pressed'))) === 'true', 'shuffle on: setShuffle [true] sent, the button shows it');
+  await click('#q-shuffle');
+  await page.waitForFunction(() => window.__log.some((l) => l.cmd === 'setShuffle:[false]'), null, { timeout: 3000 }).catch(() => {});
+  check((await cmds()).includes('setShuffle:[false]') && !(await cls('q-shuffle', 'on')), 'shuffle off: setShuffle [false] sent, the button shows it');
   // the music goes on when another view is chosen
   await click('[data-group=view][data-value=render]');
   check(await page.evaluate(() => !!document.querySelector('#yt-box iframe')), 'the player survives a change of view');
