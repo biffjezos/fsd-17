@@ -1568,7 +1568,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     } else {
         models::ask(name, url, &want).await?
     };
-    if let Err(e) = keep::put_bytes("fsd-weights", name, &bytes, &want).await {
+    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| status(&t, true)).await {
         status(
             &format!(
                 "{name} could not be kept in this browser, it downloads again next time: {}",

@@ -115,3 +115,108 @@ pub(crate) fn fill(input: &web_sys::HtmlInputElement, file: &web_sys::File) -> R
     Reflect::set(input, &"files".into(), &get(&transfer, "files"))?;
     Ok(())
 }
+
+fn is_quota(e: &JsValue) -> bool {
+    let name = get(e, "name").as_string().unwrap_or_default();
+    name == "QuotaExceededError" || crate::err_text(e).contains("uota")
+}
+
+/// The names (urls) kept in the cache `name`, oldest first.
+async fn kept_names(name: &str) -> Result<Vec<String>, JsValue> {
+    let c = cache_named(name).await?;
+    let p: js_sys::Promise = call(&c, "keys", &[])?.dyn_into()?;
+    let keys: Array = JsFuture::from(p).await?.dyn_into()?;
+    Ok(keys.iter().filter_map(|r| get(&r, "url").as_string()).collect())
+}
+
+/// What the browser says about its storage for this site: "<used> MB of <allowed> MB".
+pub(crate) async fn quota_text() -> String {
+    let storage = get(&win().navigator().into(), "storage");
+    if storage.is_undefined() {
+        return "the browser does not say how much room there is".into();
+    }
+    let est = async {
+        let p: js_sys::Promise = call(&storage, "estimate", &[])?.dyn_into()?;
+        JsFuture::from(p).await
+    };
+    match est.await {
+        Ok(v) => {
+            let (u, q) = (get(&v, "usage").as_f64(), get(&v, "quota").as_f64());
+            match (u, q) {
+                (Some(u), Some(q)) => format!("{:.0} MB used of {:.0} MB allowed", u / 1e6, q / 1e6),
+                _ => "the browser does not say how much room there is".into(),
+            }
+        }
+        Err(_) => "the browser does not say how much room there is".into(),
+    }
+}
+
+/// Like `put_bytes`, but a full storage makes room: the other files kept in the SAME cache (downloaded networks, which can be
+/// fetched again) are removed one at a time, oldest first, until the new one fits. Each removal is reported through `said`.
+/// Nothing else is touched (no settings, no trained models, no picked file, no app files). When even an empty cache is not enough
+/// the error says how much room the browser gives.
+pub(crate) async fn put_making_room(
+    name: &str,
+    key: &str,
+    bytes: &[u8],
+    meta: &str,
+    said: &dyn Fn(String),
+) -> Result<(), JsValue> {
+    let mut first = match put_bytes(name, key, bytes, meta).await {
+        Ok(()) => return Ok(()),
+        Err(e) if is_quota(&e) => e,
+        Err(e) => return Err(e),
+    };
+    let mut removed = Vec::new();
+    loop {
+        // the smallest kept file that is at least as big as the new one (it frees enough alone); else the biggest
+        let c = cache_named(name).await?;
+        let mut kept: Vec<(String, f64)> = Vec::new();
+        for url in kept_names(name).await? {
+            if url.rsplit('/').next() == Some(key) {
+                continue;
+            }
+            let p: js_sys::Promise = call(&c, "match", &[url.clone().into()])?.dyn_into()?;
+            let r = JsFuture::from(p).await?;
+            if r.is_undefined() || r.is_null() {
+                continue;
+            }
+            let b: js_sys::Promise = call(&r, "blob", &[])?.dyn_into()?;
+            let blob = JsFuture::from(b).await?;
+            kept.push((url, get(&blob, "size").as_f64().unwrap_or(0.0)));
+        }
+        let need = bytes.len() as f64;
+        let pick = kept
+            .iter()
+            .filter(|(_, n)| *n >= need)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .or_else(|| kept.iter().max_by(|a, b| a.1.total_cmp(&b.1)));
+        let Some((url, _)) = pick.cloned() else { break };
+        let p: js_sys::Promise = call(&c, "delete", &[url.clone().into()])?.dyn_into()?;
+        JsFuture::from(p).await?;
+        removed.push(url.rsplit('/').next().unwrap_or(&url).to_string());
+        match put_bytes(name, key, bytes, meta).await {
+            Ok(()) => {
+                said(format!(
+                    "The browser's storage was full: {} removed from this browser to keep {key} ({:.0} MB). It downloads again when it is needed.",
+                    removed.join(", "),
+                    need / 1e6,
+                ));
+                return Ok(());
+            }
+            Err(e) if is_quota(&e) => first = e,
+            Err(e) => return Err(e),
+        }
+    }
+    let gone = if removed.is_empty() {
+        String::new()
+    } else {
+        format!(" Removed to make room, without success: {}.", removed.join(", "))
+    };
+    Err(JsValue::from_str(&format!(
+        "{}. The browser allows this site {}, the file is {:.0} MB.{gone}",
+        crate::err_text(&first),
+        quota_text().await,
+        bytes.len() as f64 / 1e6
+    )))
+}
