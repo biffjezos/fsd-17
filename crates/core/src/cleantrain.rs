@@ -145,8 +145,10 @@ impl Net {
             ));
         }
         let params: Vec<f32> = b[o..]
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         if params.iter().any(|v| !v.is_finite()) {
             return Err("the file holds weights that are not numbers".into());
