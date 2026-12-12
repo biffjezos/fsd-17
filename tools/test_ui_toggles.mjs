@@ -25,6 +25,7 @@ await new Promise((ok) => server.listen(0, ok));
 // the Map view asks for tiles from the OpenStreetMap host: a test must not, the name is made unresolvable inside the browser
 const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.openstreetmap.org ~NOTFOUND'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
 // the phone-sized networks keep these runs fast (the defaults are the Standard sizes)
 await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 const page = await ctx.newPage();

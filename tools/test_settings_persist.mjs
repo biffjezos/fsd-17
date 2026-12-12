@@ -53,6 +53,7 @@ const groupOf = (k) => k;
 
 {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
   let page = await open(ctx);
   await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = true; e.dispatchEvent(new Event('change')); }); // some tabs only exist in development mode
   for (const [k, v] of Object.entries(CHOICES)) {
@@ -104,6 +105,7 @@ const groupOf = (k) => k;
 {
   // 4 migration + 5 invalid values
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
   await ctx.addInitScript(() => {
     if (sessionStorage.getItem('seeded')) return;
     sessionStorage.setItem('seeded', '1');

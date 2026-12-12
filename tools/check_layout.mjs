@@ -58,6 +58,7 @@ const overlap = (a, b) => a.x < b.r - 1 && b.x < a.r - 1 && a.y < b.b - 1 && b.y
 for (const [W, H] of sizes) {
   const land = W > H;
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, hasTouch: true });
+  await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
   await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the full selector of six views is a development-mode layout
   const page = await ctx.newPage();
 await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network

@@ -22,6 +22,7 @@ const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.o
 const cdp = await browser.newBrowserCDPSession();
 const cpu = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInfo.reduce((a, p) => a + p.cpuTime, 0);
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
 if (process.env.POWER) await ctx.addInitScript((v) => localStorage.setItem('fsd-power', v), process.env.POWER);
 if (process.env.PHONE) await ctx.addInitScript(() => { if (!localStorage.getItem('fsd-depthsize')) localStorage.setItem('fsd-depthsize', '0'); if (!localStorage.getItem('fsd-segsize')) localStorage.setItem('fsd-segsize', '0'); });
 await ctx.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Depth and Segmentation views exist only in development mode

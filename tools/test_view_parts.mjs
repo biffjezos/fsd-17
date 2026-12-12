@@ -27,6 +27,7 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
 await ctx.addInitScript(() => { localStorage.setItem('fsd-dev', '1'); });
 const page = await ctx.newPage();
 await page.route(/tile\.openstreetmap\.org|youtube/, (r) => r.abort());

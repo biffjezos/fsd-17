@@ -52,6 +52,7 @@ const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL
 for (const [W, H] of [[390, 844], [820, 360]]) {
   console.log('== ' + W + 'x' + H);
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block' });
+  await ctx.route('**://tile.openstreetmap.org/**', (r) => r.abort()); // the proxy resolves host names itself: the resolver rule alone does not keep a test off this host
   const page = await ctx.newPage();
 await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
   const errs = [];
