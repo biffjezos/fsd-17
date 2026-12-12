@@ -1046,6 +1046,7 @@ fn preload() {
             match r {
                 Ok(()) => {
                     NET_STATE.with(|n| n.set(2));
+                    CONN_LOST.with(|c| c.set(false));
                     status("Networks loaded", false);
                     offer::schedule();
                 }
@@ -1266,6 +1267,7 @@ pub fn main() {
     });
     models::wire();
     offer::wire();
+    wire_online();
     on("settings-close", Box::new(close_settings));
     on("backdrop", Box::new(close_settings));
     each("[data-group]", |e| {
@@ -1345,13 +1347,47 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
     });
 }
 
+thread_local! {
+    /// The last failed request never reached the server (no connection): `online` tries the load again.
+    static CONN_LOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A request that failed before any answer came: says so (a refused or unreachable connection is not an HTTP error) and remembers it,
+/// so that the page loads again when the browser reports the connection back (`wire_online`).
+fn no_connection(url: &str, e: &JsValue) -> JsValue {
+    CONN_LOST.with(|c| c.set(true));
+    let host = url.split('/').nth(2).unwrap_or("the server");
+    let file = url.rsplit('/').next().unwrap_or(url);
+    JsValue::from_str(&format!(
+        "No connection to {host}: {file} could not be fetched ({}). It is tried again when the connection is back.",
+        err_text(e)
+    ))
+}
+
+/// When the browser says the connection is back: a network load that failed for want of it starts again, and map tiles that did not
+/// arrive are asked for again. Nothing else is touched.
+fn wire_online() {
+    let cb = Closure::<dyn FnMut()>::new(|| {
+        if NET_STATE.with(Cell::get) == 3 && CONN_LOST.with(|c| c.replace(false)) {
+            status("The connection is back: loading the networks again…", false);
+            preload();
+        }
+        map::connection_back();
+    });
+    let _ = win().add_event_listener_with_callback("online", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
 /// A text file that is always asked from the server (never from the browser's own cache).
 async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
     let init = js_sys::Object::new();
     js_sys::Reflect::set(&init, &"cache".into(), &"no-store".into())?;
     let p: js_sys::Promise =
         call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
-    let r: web_sys::Response = JsFuture::from(p).await?.dyn_into()?;
+    let r: web_sys::Response = JsFuture::from(p)
+        .await
+        .map_err(|e| no_connection(url, &e))?
+        .dyn_into()?;
     if !r.ok() {
         return Err(format!("{url}: HTTP {}", r.status()).into());
     }
@@ -1428,12 +1464,15 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
 
 pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, JsValue> {
     let r: web_sys::Response = JsFuture::from(win().fetch_with_str(url))
-        .await?
+        .await
+        .map_err(|e| no_connection(url, &e))?
         .dyn_into()?;
     if !r.ok() {
         return Err(format!("{url}: HTTP {}", r.status()).into());
     }
-    let b = JsFuture::from(r.array_buffer()?).await?;
+    let b = JsFuture::from(r.array_buffer()?)
+        .await
+        .map_err(|e| no_connection(url, &e))?;
     Ok(js_sys::Uint8Array::new(&b).to_vec())
 }
 

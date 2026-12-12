@@ -210,6 +210,13 @@ fn zoom_about(x: f64, y: f64, new_zoom: f64) {
     redraw();
 }
 
+/// The browser reports the connection back: tiles that never arrived are forgotten (a failed tile stays in the table, so it is not
+/// asked for again at every drawing) and the next drawing asks for them again.
+pub fn connection_back() {
+    MAP.with(|m| m.borrow_mut().tiles.retain(|_, t| t.loaded.get()));
+    redraw();
+}
+
 /// Draws on the next animation frame (many events in a frame cost one draw).
 pub fn redraw() {
     if !ON.with(Cell::get) {
