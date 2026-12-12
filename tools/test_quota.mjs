@@ -8,6 +8,12 @@
 //     file removed; the cache holds at most LIMIT bytes and still holds one network; no page errors.
 //  B. With room for nothing (limit 5 MB): the message says the file could NOT be kept and quotes the browser's allowance in MB, and the
 //     networks still load (the bytes are in memory).
+//  C. (added 12 Dec 2026 after Biff's phone: "4 MB used of 10741 MB allowed", a 390 MB write refused, four networks removed in vain.) The browser's
+//     own numbers say there is plenty of room, but Cache.put still throws QuotaExceededError for any file over 50 MB: NOTHING may be removed (the
+//     cache holds the same files afterwards as the first successful write left, here the small graph file only), the message says the browser
+//     reports free room, that a lack of room is not the cause and that nothing was removed; no page errors.
+//  In A and B the browser's estimate is made consistent with the simulated limit (quota = LIMIT, usage = what the cache holds), as a real full
+//  browser would report; before this change they used the real, huge quota and only worked because the page removed files without looking.
 import { createRequire } from 'node:module';
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
 import { ACCEPT_DOWNLOADS } from './accept_download.mjs';
@@ -21,15 +27,25 @@ const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP tile.o
 let fails = 0;
 const check = (n, ok, info) => { console.log((ok ? 'PASS ' : 'FAIL ') + n + (info ? ' (' + info + ')' : '')); if (!ok) fails++; };
 
-async function run(limit) {
+async function run(limit, mode = "full") {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  await ctx.addInitScript((lim) => {
+  await ctx.addInitScript(([lim, mode]) => {
     for (const [k, v] of Object.entries({ 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu' })) localStorage.setItem(k, v);
     const open = CacheStorage.prototype.open;
     CacheStorage.prototype.open = async function (n) { const c = await open.call(this, n); c.__n = n; return c; };
     const put = Cache.prototype.put;
+    if (mode === 'full') {
+      navigator.storage.estimate = async () => {
+        const c = await caches.open('fsd-weights'); let used = 0;
+        for (const k of await c.keys()) used += (await (await c.match(k)).clone().arrayBuffer()).byteLength;
+        return { quota: lim, usage: used };
+      };
+    }
     Cache.prototype.put = async function (req, res) {
-      if (this.__n === 'fsd-weights') {
+      if (this.__n === 'fsd-weights' && mode === 'big') {
+        const size = (await res.clone().arrayBuffer()).byteLength;
+        if (size > 50e6) throw new DOMException('Quota exceeded.', 'QuotaExceededError');
+      } else if (this.__n === 'fsd-weights') {
         const size = (await res.clone().arrayBuffer()).byteLength;
         let used = 0;
         for (const k of await this.keys()) used += (await (await this.match(k)).clone().arrayBuffer()).byteLength;
@@ -40,7 +56,7 @@ async function run(limit) {
     window.__said = [];
     new MutationObserver(() => { for (const id of ['fsd-status-t', 'set-msg']) { const t = document.getElementById(id)?.textContent; if (t && window.__said[window.__said.length - 1] !== t) window.__said.push(t); } })
       .observe(document, { subtree: true, childList: true, characterData: true });
-  }, limit);
+  }, [limit, mode]);
   const page = await ctx.newPage(); await page.addInitScript(ACCEPT_DOWNLOADS);
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
   await page.goto('http://localhost:' + server.address().port + '/');
@@ -69,5 +85,11 @@ const allb = b.said.join(' | ');
 check('B the message says the file could NOT be kept and quotes the browser allowance', /could not be kept in this browser[^|]*allows this site \d+ MB used of \d+ MB allowed/.test(allb), (allb.match(/[^|]*could not be kept[^|]*/) || ['none'])[0].slice(0, 300));
 check('B the networks still load', b.loaded);
 check('B no page errors', b.errs.length === 0, b.errs.join(' | '));
+const c = await run(1e12, 'big');
+const allc = c.said.join(' | ');
+check('C the message says the browser reports free room, that room is not the cause, and that nothing was removed', /allowed \(\d+ MB free\)[^|]*lack of room is not the cause[^|]*Nothing was removed/.test(allc), (allc.match(/[^|]*not the cause[^|]*/) || ['none'])[0].slice(0, 320));
+check('C nothing was removed (no "removed from this browser", no "Removed to make room")', !/removed from this browser|Removed to make room/.test(allc));
+check('C the cache still holds the files that were small enough to be written', c.kept.length >= 1 && c.kept.every((k) => k[1] <= 50e6), JSON.stringify(c.kept));
+check('C no page errors', c.errs.length === 0, c.errs.join(' | '));
 console.log(fails ? fails + ' CHECKS FAILED' : 'ALL PASSED');
 await browser.close(); server.close();

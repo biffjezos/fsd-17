@@ -129,25 +129,22 @@ async fn kept_names(name: &str) -> Result<Vec<String>, JsValue> {
     Ok(keys.iter().filter_map(|r| get(&r, "url").as_string()).collect())
 }
 
-/// What the browser says about its storage for this site: "<used> MB of <allowed> MB".
-pub(crate) async fn quota_text() -> String {
+/// What the browser says about its storage for this site: (used, allowed) in bytes.
+async fn storage_numbers() -> Option<(f64, f64)> {
     let storage = get(&win().navigator().into(), "storage");
     if storage.is_undefined() {
-        return "the browser does not say how much room there is".into();
+        return None;
     }
-    let est = async {
-        let p: js_sys::Promise = call(&storage, "estimate", &[])?.dyn_into()?;
-        JsFuture::from(p).await
-    };
-    match est.await {
-        Ok(v) => {
-            let (u, q) = (get(&v, "usage").as_f64(), get(&v, "quota").as_f64());
-            match (u, q) {
-                (Some(u), Some(q)) => format!("{:.0} MB used of {:.0} MB allowed", u / 1e6, q / 1e6),
-                _ => "the browser does not say how much room there is".into(),
-            }
-        }
-        Err(_) => "the browser does not say how much room there is".into(),
+    let p: js_sys::Promise = call(&storage, "estimate", &[]).ok()?.dyn_into().ok()?;
+    let v = JsFuture::from(p).await.ok()?;
+    Some((get(&v, "usage").as_f64()?, get(&v, "quota").as_f64()?))
+}
+
+/// What the browser says about its storage for this site: "<used> MB of <allowed> MB".
+pub(crate) async fn quota_text() -> String {
+    match storage_numbers().await {
+        Some((u, q)) => format!("{:.0} MB used of {:.0} MB allowed", u / 1e6, q / 1e6),
+        None => "the browser does not say how much room there is".into(),
     }
 }
 
@@ -167,6 +164,22 @@ pub(crate) async fn put_making_room(
         Err(e) if is_quota(&e) => e,
         Err(e) => return Err(e),
     };
+    // A "quota" error is only a lack of room when the browser's own numbers say so. With plenty of room left, removing other files
+    // cannot help (Biff's phone: 4 MB used of 10,741 MB allowed, a 390 MB write refused after four networks had been thrown out in vain),
+    // so nothing is removed and the error says what the browser reported.
+    if let Some((used, allowed)) = storage_numbers().await {
+        let (free, need) = (allowed - used, bytes.len() as f64);
+        if free >= need {
+            return Err(JsValue::from_str(&format!(
+                "{}. The browser reports {:.0} MB used of {:.0} MB allowed ({:.0} MB free) and the file is {:.0} MB, so a lack of room is not the cause: the browser refused this one write. Nothing was removed.",
+                crate::err_text(&first),
+                used / 1e6,
+                allowed / 1e6,
+                free / 1e6,
+                need / 1e6
+            )));
+        }
+    }
     let mut removed = Vec::new();
     loop {
         // the smallest kept file that is at least as big as the new one (it frees enough alone); else the biggest
