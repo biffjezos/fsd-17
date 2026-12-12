@@ -353,6 +353,25 @@ impl Planner {
                     vec![],
                 )
             }
+            "ConstantOfShape" => {
+                let shape: Vec<usize> = self
+                    .const_ints(&n.inputs[0], "the shape of ConstantOfShape")?
+                    .iter()
+                    .map(|&d| d as usize)
+                    .collect();
+                let len: usize = shape.iter().product();
+                match n.attrs.get("value") {
+                    Some(Attr::Tensor(t)) if !t.is_float() => {
+                        let v = t.i()?.first().copied().unwrap_or(0);
+                        (Op::Const(Tensor::int(shape, vec![v; len])), vec![])
+                    }
+                    Some(Attr::Tensor(t)) => {
+                        let v = t.f()?.first().copied().unwrap_or(0.0);
+                        (Op::Const(Tensor::float(shape, vec![v; len])), vec![])
+                    }
+                    _ => (Op::Const(Tensor::float(shape, vec![0.0; len])), vec![]),
+                }
+            }
             "Constant" => match n.attrs.get("value") {
                 Some(Attr::Tensor(t)) => (Op::Const(t.clone()), vec![]),
                 _ => return Err("a Constant that is not a tensor is not supported".into()),
