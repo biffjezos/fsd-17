@@ -1,6 +1,6 @@
 //! The Render view's triangles on the graphics card (WebGPU, no WebGL). The software rasteriser of `mesh.rs` walks every pixel of every
 //! triangle on the CPU; here each picture's grid is uploaded once (vertex buffer: place and colour, index buffer: the cells that join),
-//! and a drawing is only the camera numbers, one draw call per kept picture and one for the moving things. Rotating and zooming then cost
+//! and a drawing is only the camera numbers, one draw call per kept picture. Rotating and zooming then cost
 //! the card's work, not the page's.
 //!
 //! Same rules as the CPU drawing: perspective-correct colours, the nearest surface wins, a newer picture wins over an older one within
@@ -71,34 +71,6 @@ struct FOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 };
   return o;
 }
 
-struct SIn {
-  @builtin(vertex_index) vi: u32,
-  @location(0) p: vec3<f32>,
-  @location(1) side: f32,
-  @location(2) col: u32,
-};
-
-// a moving patch: a screen-aligned square, 1.5 to 26 pixels wide
-@vertex fn vs_square(i: SIn) -> MOut {
-  let q = project(i.p);
-  var corner = vec2<f32>(-0.5, -0.5);
-  switch (i.vi) {
-    case 1u, 4u: { corner = vec2<f32>(0.5, -0.5); }
-    case 2u, 3u: { corner = vec2<f32>(-0.5, 0.5); }
-    case 5u: { corner = vec2<f32>(0.5, 0.5); }
-    default: {}
-  }
-  let px = clamp(i.side * u.a.w / max(q.fwd, 0.5), 1.5, 26.0);
-  var o: MOut;
-  o.pos = vec4<f32>(
-    q.clip.x + corner.x * px * 2.0 / u.d.x * q.fwd,
-    q.clip.y + corner.y * px * 2.0 / u.d.y * q.fwd,
-    q.clip.z,
-    q.clip.w);
-  o.col = unpack(i.col) * u.d.w;
-  o.fwd = q.fwd;
-  return o;
-}
 "#;
 
 /// The camera numbers of one drawing (the same as `render::Cam`).
@@ -158,21 +130,12 @@ pub struct MeshGpu {
     bind: wgpu::BindGroup,
 }
 
-/// The moving patches of the newest picture on the card.
-pub struct MovingGpu {
-    vb: wgpu::Buffer,
-    n: u32,
-    uni: wgpu::Buffer,
-    bind: wgpu::BindGroup,
-}
-
 /// The canvas as a surface, the pipelines and the depth buffer.
 pub struct View {
     gpu: Arc<Gpu>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     mesh_pipe: wgpu::RenderPipeline,
-    square_pipe: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     depth: Option<(wgpu::TextureView, u32, u32)>,
     /// time of the last submission and where its result goes (milliseconds until the card finished)
@@ -230,7 +193,6 @@ impl View {
             immediate_size: 0,
         });
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32];
-        let square_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Uint32];
         let make = |label: &str,
                     vs: &str,
                     fs: &str,
@@ -282,22 +244,11 @@ impl View {
                 attributes: &mesh_attrs,
             },
         );
-        let square_pipe = make(
-            "moving patches",
-            "vs_square",
-            "fs_mesh",
-            wgpu::VertexBufferLayout {
-                array_stride: 20,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &square_attrs,
-            },
-        );
         Ok(Self {
             gpu,
             surface,
             config,
             mesh_pipe,
-            square_pipe,
             layout,
             depth: None,
             last_gpu_bits: Default::default(),
@@ -381,37 +332,6 @@ impl View {
         })
     }
 
-    /// The moving patches (place, side, colour) of the newest picture.
-    pub fn upload_moving(&self, patches: &[([f32; 3], f32, [u8; 3])]) -> Option<MovingGpu> {
-        if patches.is_empty() {
-            return None;
-        }
-        let mut b = Vec::with_capacity(patches.len() * 20);
-        for (p, side, col) in patches {
-            for x in p {
-                b.extend_from_slice(&x.to_le_bytes());
-            }
-            b.extend_from_slice(&side.to_le_bytes());
-            let c = col[0] as u32 | (col[1] as u32) << 8 | (col[2] as u32) << 16;
-            b.extend_from_slice(&c.to_le_bytes());
-        }
-        let vb = wgpu::util::DeviceExt::create_buffer_init(
-            &self.gpu.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("moving patches"),
-                contents: &b,
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        );
-        let (uni, bind) = self.uniform("moving camera");
-        Some(MovingGpu {
-            vb,
-            n: patches.len() as u32,
-            uni,
-            bind,
-        })
-    }
-
     fn ensure_depth(&mut self, w: u32, h: u32) {
         if self.depth.as_ref().is_none_or(|d| d.1 != w || d.2 != h) {
             let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -439,17 +359,12 @@ impl View {
         target: &wgpu::TextureView,
         cam: &CamUniform,
         pics: &[(&MeshGpu, f32, f32)],
-        moving: Option<(&MovingGpu, f32)>,
     ) -> usize {
         let q = &self.gpu.queue;
         let mut tris = 0usize;
         for (m, shade, bias) in pics {
             q.write_buffer(&m.uni, 0, &cam.bytes(*shade, *bias));
             tris += m.n_idx as usize / 3;
-        }
-        if let Some((mv, shade)) = &moving {
-            q.write_buffer(&mv.uni, 0, &cam.bytes(*shade, 0.0));
-            tris += mv.n as usize * 2;
         }
         let depth_view = &self.depth.as_ref().expect("depth").0;
         let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -482,23 +397,16 @@ impl View {
             rp.set_index_buffer(m.ib.slice(..), wgpu::IndexFormat::Uint32);
             rp.draw_indexed(0..m.n_idx, 0, 0..1);
         }
-        if let Some((mv, _)) = &moving {
-            rp.set_pipeline(&self.square_pipe);
-            rp.set_bind_group(0, &mv.bind, &[]);
-            rp.set_vertex_buffer(0, mv.vb.slice(..));
-            rp.draw(0..6, 0..mv.n);
-        }
         drop(rp);
         tris
     }
 
-    /// Draws the pictures, oldest first (`pics`: surfaces, shade, age bias in metres), then the moving patches, to the canvas. Returns
+    /// Draws the pictures, oldest first (`pics`: surfaces, shade, age bias in metres), to the canvas. Returns
     /// the number of triangles. The card's finishing time is written to `last_gpu_ms` when the work is done.
     pub fn draw(
         &mut self,
         cam: &CamUniform,
         pics: &[(&MeshGpu, f32, f32)],
-        moving: Option<(&MovingGpu, f32)>,
     ) -> Result<usize, String> {
         let (w, h) = (cam.w as u32, cam.h as u32);
         if w == 0 || h == 0 {
@@ -530,7 +438,7 @@ impl View {
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("render view") });
-        let tris = self.encode(&mut enc, &view, cam, pics, moving);
+        let tris = self.encode(&mut enc, &view, cam, pics);
         let t0 = crate::now();
         let q = &self.gpu.queue;
         q.submit([enc.finish()]);
@@ -548,7 +456,6 @@ impl View {
         &mut self,
         cam: &CamUniform,
         pics: &[(&MeshGpu, f32, f32)],
-        moving: Option<(&MovingGpu, f32)>,
     ) -> Result<Readback, String> {
         let (w, h) = (cam.w as u32, cam.h as u32);
         self.ensure_depth(w, h);
@@ -576,7 +483,7 @@ impl View {
             mapped_at_creation: false,
         });
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offscreen") });
-        self.encode(&mut enc, &view, cam, pics, moving);
+        self.encode(&mut enc, &view, cam, pics);
         enc.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {

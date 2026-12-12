@@ -156,7 +156,6 @@ clock; replay measures image motion from a video and compares it with the logged
 
 ```sh
 rustup target add wasm32-unknown-unknown
-./tools/prepare_models.sh        # downloads the segmentation model (not committed)
 ./tools/build_perception.sh      # builds the wasm packages and puts the network files into web/pkg-perception (not committed)
 ./tools/build_web.sh             # recorder and replay
 cargo test --workspace

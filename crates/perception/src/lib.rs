@@ -453,8 +453,7 @@ fn apply(key: &str) -> bool {
         "speed" => update_gps(),
         "dev" => apply_dev(),
         "quiet-show" => quiet::apply_show(settings::on("quiet-show")),
-        "show-cars" => render::refresh_vehicles(),
-        "show-people" => render::redraw(),
+        "show-cars" | "show-people" => render::refresh_vehicles(),
         "cleanfill" => {
             if settings::on("cleanfill") {
                 clean::ensure_model();
@@ -1353,9 +1352,20 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
 pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     let (dir, name) = url.rsplit_once('/').unwrap_or(("", url));
     let manifest = js_sys::JSON::parse(&fetch_text_fresh(&format!("{dir}/weights.json")).await?)?;
-    let want = get(&manifest, name)
-        .as_string()
-        .ok_or_else(|| JsValue::from_str(&format!("{dir}/weights.json has no entry for {name}")))?;
+    // an entry is the sha256 of a file stored next to the page, or {sha256, url} of a file that lives at its original source
+    let entry = get(&manifest, name);
+    let (want, url) = match entry.as_string() {
+        Some(sha) => (sha, url.to_string()),
+        None => match (get(&entry, "sha256").as_string(), get(&entry, "url").as_string()) {
+            (Some(sha), Some(u)) => (sha, u),
+            _ => {
+                return Err(JsValue::from_str(&format!(
+                    "{dir}/weights.json has no entry for {name}"
+                )))
+            }
+        },
+    };
+    let url = url.as_str();
     match keep::get_bytes("fsd-weights", name).await {
         Ok(Some((bytes, sha))) if sha == want => {
             out(&format!(

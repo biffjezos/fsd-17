@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the perception page's wasm to web/pkg-perception and puts the network files (ONNX) and their manifest next to it.
-# Needs tools/prepare_models.sh to have run (the segmentation model), the wasm32 target, and a wasm-bindgen CLI matching crates/perception/Cargo.lock.
+# Needs the wasm32 target, and a wasm-bindgen CLI matching crates/perception/Cargo.lock.
 set -euo pipefail
 cd "$(dirname "$0")/../crates/perception"
 FSD_COMMIT="$(git rev-parse --short=7 HEAD)"
@@ -68,6 +68,11 @@ for p in "${pids[@]}"; do wait "$p" || fail=1; done
 # are loaded, so no conversion step exists), and a manifest with their sha256 so the page keeps them in the browser and downloads again
 # only when the file changed ---
 cp ../../web/models/metric_outdoor_196.onnx ../../web/models/metric_outdoor_266.onnx ../../web/models/metric_indoor_196.onnx ../../web/models/metric_indoor_266.onnx ../../web/models/metric_outdoor_518.onnx ../../web/models/metric_indoor_518.onnx "$OUT/"
-cp model/segformer_cityscapes_b0.onnx "$OUT/"
-( cd "$OUT" && { echo "{"; sha256sum *.onnx | awk '{printf "%s  \"%s\": \"%s\"", (NR>1?",\n":""), $2, $1}'; echo; echo "}"; } > weights.json )
+# The segmentation network is NOT served from here: the page downloads it from its original source (Hugging Face, pinned revision), and the
+# manifest only says where and which sha256 to expect. Only networks we made ourselves are stored with the page.
+SEG_REV=64e537ca2bf6bf2afc13727ee6bb61cfca9e1048
+SEG_SHA=142427caa45a47d57d5bd23b62c3bfc852fa7df0c6c2291c5ef34f581fa406bf
+SEG_URL="https://huggingface.co/Xenova/segformer-b0-finetuned-cityscapes-1024-1024/resolve/$SEG_REV/onnx/model.onnx"
+( cd "$OUT" && { echo "{"; for f in metric_*.onnx; do printf '  "%s": "%s",\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done
+    printf '  "segformer_cityscapes_b0.onnx": {"sha256": "%s", "url": "%s"}\n' "$SEG_SHA" "$SEG_URL"; echo "}"; } > weights.json )
 ls -la "$OUT"

@@ -136,21 +136,30 @@ async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
         .collect())
 }
 
-/// The size of the file on the server in MB, when the server says (a HEAD request).
+/// The size of the file at the server in MB, when the server says: a request for the first byte only, whose answer carries the total in
+/// `content-range` (a plain HEAD does not survive the redirects of a file host).
 async fn size_mb(url: &str) -> Option<f64> {
     let o = Object::new();
-    Reflect::set(&o, &"method".into(), &"HEAD".into()).ok()?;
+    let h = Object::new();
+    Reflect::set(&h, &"range".into(), &"bytes=0-0".into()).ok()?;
+    Reflect::set(&o, &"headers".into(), &h).ok()?;
     let p: js_sys::Promise = call(&win().into(), "fetch", &[url.into(), o.into()])
         .ok()?
         .dyn_into()
         .ok()?;
     let r: web_sys::Response = JsFuture::from(p).await.ok()?.dyn_into().ok()?;
-    call(&get(r.as_ref(), "headers"), "get", &["content-length".into()])
+    let total = call(&get(r.as_ref(), "headers"), "get", &["content-range".into()])
         .ok()?
-        .as_string()?
-        .parse::<f64>()
-        .ok()
-        .map(|b| b / 1e6)
+        .as_string()?;
+    total.rsplit('/').next()?.parse::<f64>().ok().map(|b| b / 1e6)
+}
+
+/// "huggingface.co" for a file at its original source, "this server" for one stored next to the page.
+fn host_of(url: &str) -> String {
+    match url.strip_prefix("https://").and_then(|r| r.split('/').next()) {
+        Some(h) => h.to_string(),
+        None => "this server".to_string(),
+    }
 }
 
 /// Writes the bytes to a file the user chose (`handle`, from the save picker) or, where the browser has no picker (Android), as a download.
@@ -193,8 +202,9 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
     text(
         "md-text",
         &format!(
-            "This network is not in this browser yet{}. Download it from the server and save a copy to a file, or load a copy you saved before.",
-            size.map(|s| format!(" ({s:.0} MB)")).unwrap_or_default()
+            "This network is not in this browser yet{}. Download it from {} and save a copy to a file, or load a copy you saved before.",
+            size.map(|s| format!(" ({s:.0} MB)")).unwrap_or_default(),
+            host_of(url)
         ),
     );
     message("", false);

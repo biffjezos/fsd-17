@@ -18,7 +18,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - name: Restore build caches (cargo downloads, compiled crates, the segmentation model download)
+      - name: Restore build caches (cargo downloads, compiled crates)
         uses: actions/cache@v4
         with:
           path: |
@@ -28,10 +28,9 @@ jobs:
             crates/perception/target
             crates/perception/target-mt
             crates/perception/target-sw
-            crates/perception/model/segformer_cityscapes_b0_dynamic.onnx
-          key: build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock', 'tools/prepare_models.sh') }}-${{ github.sha }}
+          key: build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock', 'tools/prepare_models.sh') }}-
+            build-${{ hashFiles('Cargo.lock', 'crates/perception/Cargo.lock', 'crates/sw/Cargo.lock') }}-
             build-
       - name: Install the nightly Rust for the multi-threaded build
         run: |
@@ -54,7 +53,6 @@ jobs:
           [ "$V1" = "$V2" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V2 (perception)"; exit 1; }
           V3=$(grep -A1 'name = "wasm-bindgen"' crates/sw/Cargo.lock | grep version | cut -d'"' -f2)
           [ "$V1" = "$V3" ] || { echo "wasm-bindgen differs: $V1 (workspace) vs $V3 (service worker)"; exit 1; }
-          ./tools/prepare_models.sh
           ./tools/build_perception.sh
       - name: Assemble static site
         run: |

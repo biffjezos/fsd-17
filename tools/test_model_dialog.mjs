@@ -2,7 +2,7 @@
 //   node tools/test_model_dialog.mjs         (needs web/pkg-perception built, headless Chromium, the page's own server)
 // Limits, written BEFORE the first run:
 //  A (fresh browser, Depth size 518 stored, CPU):
-//    1 the dialog opens for metric_outdoor_518.onnx and no .onnx file was fetched before a button was pressed (only a HEAD for the size)
+//    1 the dialog opens for metric_outdoor_518.onnx and no .onnx file was fetched before a button was pressed (only a one-byte range request for the size)
 //    2 the dialog and its X are inside the screen at 390x844 and at 820x280
 //    3 a wrong file is refused with a message about the sha256 and the dialog stays
 //    4 the X returns Depth size and Depth scene to their defaults (stored too), says so, and the dialog asks for the DEFAULT network
@@ -24,15 +24,19 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(process.env.NODE_PATH || '/opt/node22/lib/node_modules', 'playwright'));
 const web = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css', '.woff2': 'font/woff2', '.json': 'application/json' };
-let onnxGets = 0, onnxHeads = 0;
+let onnxGets = 0, onnxRanges = 0;
 const server = http.createServer((q, r) => {
   const f = path.join(web, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   fs.readFile(f, (e, d) => {
     if (e) { r.statusCode = 404; r.end(); return; }
-    if (f.endsWith('.onnx')) { if (q.method === 'HEAD') onnxHeads++; else onnxGets++; }
     r.setHeader('content-type', types[path.extname(f)] || 'application/octet-stream');
+    if (f.endsWith('.onnx') && q.headers.range) {  // the dialog asks for the first byte only, to learn the size
+      onnxRanges++;
+      r.statusCode = 206; r.setHeader('content-range', `bytes 0-0/${d.length}`); r.setHeader('content-length', 1); r.end(d.subarray(0, 1)); return;
+    }
+    if (f.endsWith('.onnx')) onnxGets++;
     r.setHeader('content-length', d.length);
-    r.end(q.method === 'HEAD' ? undefined : d);
+    r.end(d);
   });
 });
 await new Promise((ok) => server.listen(0, ok));
@@ -64,7 +68,7 @@ const status = (page) => page.textContent('#fsd-status-t');
   await waitDlg(page, 'metric_outdoor_518.onnx').catch(() => {});
   check((await dlgName(page)) === 'metric_outdoor_518.onnx', '1 the dialog asks for metric_outdoor_518.onnx', await dlgName(page));
   await page.waitForTimeout(1500);
-  check(onnxGets === 0, '1 no .onnx fetched before a button is pressed', 'GET ' + onnxGets + ', HEAD ' + onnxHeads);
+  check(onnxGets === 0, '1 no .onnx fetched before a button is pressed', 'full GET ' + onnxGets + ', size probes ' + onnxRanges);
   const geom = () => page.evaluate(() => {
     const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.x, b.y, b.right, b.bottom]; };
     return { vw: innerWidth, vh: innerHeight, dlg: r('model-dlg'), close: r('md-close'), save: r('md-save'), file: r('md-file') };
@@ -101,11 +105,13 @@ const status = (page) => page.textContent('#fsd-status-t');
   await page.setInputFiles('#md-input', model('metric_outdoor_196.onnx'));
   await waitDlg(page, 'segformer_cityscapes_b0.onnx', 120000).catch(() => {});
   check((await dlgName(page)) === 'segformer_cityscapes_b0.onnx', '6 the depth network chosen from its file loads; the segmentation network is asked for next', await dlgName(page));
+  const segHost = await page.textContent('#md-text');
+  check(/huggingface\.co/.test(segHost), '6b the segmentation dialog says the file comes from huggingface.co (its original source)', segHost.slice(0, 140));
   const getsBefore = onnxGets;
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.evaluate(() => { delete window.showSaveFilePicker; document.getElementById('md-save').click(); })]);
   const saved = await dl.path();
   const sha = crypto.createHash('sha256').update(fs.readFileSync(saved)).digest('hex');
-  check(sha === manifest['segformer_cityscapes_b0.onnx'], '7 "Download and save to file" delivers the server\'s file', 'sha ' + sha.slice(0, 12) + ' name ' + dl.suggestedFilename() + ', GET ' + (onnxGets - getsBefore));
+  check(sha === manifest['segformer_cityscapes_b0.onnx'].sha256 && onnxGets === getsBefore, '7 "Download and save to file" delivers the original source\'s file (sha256 of the manifest), not fetched from this server', 'sha ' + sha.slice(0, 12) + ' name ' + dl.suggestedFilename() + ', GETs here ' + (onnxGets - getsBefore));
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
   check(/Networks loaded/.test(await status(page)), '7 networks loaded', await status(page));
   const net = await page.evaluate(() => ({ cls: document.getElementById('sb-net').className, title: document.getElementById('sb-net').title }));

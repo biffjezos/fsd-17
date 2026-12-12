@@ -171,23 +171,6 @@ impl Raster {
         }
     }
 
-    /// A square of `size` pixels (the moving things, drawn as small patches from the newest picture only).
-    pub fn square(&mut self, k: u8, (sx, sy, fz): (f64, f64, f64), size: f64, col: [u8; 3]) {
-        let s = size.clamp(1.5, 26.0);
-        let (x0, x1) = (
-            (sx - s / 2.0).floor().max(0.0) as usize,
-            ((sx + s / 2.0).ceil().max(0.0) as usize).min(self.w),
-        );
-        let (y0, y1) = (
-            (sy - s / 2.0).floor().max(0.0) as usize,
-            ((sy + s / 2.0).ceil().max(0.0) as usize).min(self.h),
-        );
-        for y in y0..y1 {
-            for x in x0..x1 {
-                self.put(y * self.w + x, k, fz as f32, col);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
