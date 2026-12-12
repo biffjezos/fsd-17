@@ -88,7 +88,9 @@ async fn real_networks() {
         let rgb = dec.decode().unwrap();
         let (w, h) = dec.dimensions().unwrap();
         let rgba: Vec<u8> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect();
         let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, 196, 196);

@@ -140,7 +140,7 @@ fn decode_jpeg(jpeg: &[u8]) -> Result<(usize, usize, Vec<u8>), Fault> {
         )));
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
-    for p in rgb.chunks_exact(3) {
+    for p in rgb.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
     }
     Ok((w, h, rgba))
