@@ -12,6 +12,10 @@
 //    7 "Download and save to file" delivers a file with the sha256 of the server's file, and the network loads: "Networks loaded"
 //    8 the status bar network icon is green after loading
 //    9 after a reload nothing is asked and nothing is downloaded again
+//  C (fresh browser, defaults, CPU; 12 Dec 2026, Biff: automatic download first, manual always offered):
+//    10 the dialog has three ways, all inside the screen: Download (automatic, kept in the browser), Download and save to file, Load from file
+//    11 pressing Download fetches the segmentation network from its original source, keeps it, writes NO file (no download event), and "Networks loaded" follows
+//    12 after a reload nothing is asked
 //  no page errors in either.
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -71,14 +75,14 @@ const status = (page) => page.textContent('#fsd-status-t');
   check(bigGets === 0, '1 nothing big fetched before a button is pressed (only the 0.2-0.7 MB graph files of the page)', 'full GET ' + onnxGets + ', size probes ' + onnxRanges);
   const geom = () => page.evaluate(() => {
     const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.x, b.y, b.right, b.bottom]; };
-    return { vw: innerWidth, vh: innerHeight, dlg: r('model-dlg'), close: r('md-close'), save: r('md-save'), file: r('md-file') };
+    return { vw: innerWidth, vh: innerHeight, dlg: r('model-dlg'), close: r('md-close'), save: r('md-save'), file: r('md-file'), auto: r('md-auto') };
   });
   for (const [w, h] of [[390, 844], [820, 280]]) {
     await page.setViewportSize({ width: w, height: h });
     await page.waitForTimeout(300);
     const g = await geom();
     const inside = (b) => b[0] >= -1 && b[1] >= -1 && b[2] <= g.vw + 1 && b[3] <= g.vh + 1;
-    check(inside(g.close) && inside(g.save) && inside(g.file), `2 X and both buttons inside ${w}x${h}`, JSON.stringify([g.close, g.save, g.file].map((b) => b.map(Math.round))));
+    check(inside(g.close) && inside(g.save) && inside(g.file) && inside(g.auto), `2 X and the three buttons inside ${w}x${h}`, JSON.stringify([g.close, g.auto, g.save, g.file].map((b) => b.map(Math.round))));
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.setInputFiles('#md-input', { name: 'wrong.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.from('not a network at all') });
@@ -121,6 +125,25 @@ const status = (page) => page.textContent('#fsd-status-t');
   await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent) || document.getElementById('model-dlg').classList.contains('show'), null, { timeout: 240000 });
   check(/Networks loaded/.test(await status(page)) && (await dlgName(page)) === '' && onnxGets === g0, '9 after a reload nothing is asked and nothing is downloaded again', '"' + (await status(page)) + '" GET ' + (onnxGets - g0));
+  await ctx.close();
+}
+
+// ---- C
+{
+  const { ctx, page } = await start({ 'fsd-segsize': '0', 'fsd-depthsize': '0', 'fsd-offers-no': 'd1 d2 d3 s1' });
+  await waitDlg(page, 'depth_anything_v2_metric_outdoor_small.safetensors').catch(() => {});
+  await page.setInputFiles('#md-input', process.env.SAFETENSORS || '/tmp/claude-0/s/466049834454/scratchpad/big/Small/hf/model.safetensors');
+  await waitDlg(page, 'segformer_cityscapes_b0.onnx', 120000).catch(() => {});
+  const ways = await page.evaluate(() => ['md-auto', 'md-save', 'md-file'].map((id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.x, b.y, b.right, b.bottom, getComputedStyle(document.getElementById(id)).display]; }));
+  check(ways.every((b) => b[0] >= 0 && b[2] <= 390 && b[3] <= 844 && b[4] !== 'none'), '10 Download, Download and save to file and Load from file are all offered', JSON.stringify(ways.map((b) => b.slice(0, 4).map(Math.round))));
+  let downloads = 0; page.on('download', () => downloads++);
+  await page.evaluate(() => document.getElementById('md-auto').click());
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
+  check(/Networks loaded/.test(await status(page)) && downloads === 0, '11 Download keeps the network in the browser and writes no file', 'downloads ' + downloads + ', "' + (await status(page)) + '"');
+  await page.reload();
+  await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent) || document.getElementById('model-dlg').classList.contains('show'), null, { timeout: 240000 });
+  check(/Networks loaded/.test(await status(page)) && (await dlgName(page)) === '', '12 after a reload nothing is asked', await status(page));
   await ctx.close();
 }
 

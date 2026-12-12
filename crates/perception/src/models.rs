@@ -68,6 +68,8 @@ pub(crate) fn wire() {
         c.forget();
     };
     click("md-close", Box::new(|| resolve("cancel", JsValue::NULL)));
+    // the automatic way: download and keep in this browser, no file is written
+    click("md-auto", Box::new(|| resolve("auto", JsValue::NULL)));
     click("mbackdrop", Box::new(|| resolve("cancel", JsValue::NULL)));
     click(
         "md-file",
@@ -202,7 +204,7 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
     text(
         "md-text",
         &format!(
-            "This network is not in this browser yet{}. Download it from {} and save a copy to a file, or load a copy you saved before.",
+            "This network is not in this browser yet{}. Download it from {} (it is kept in this browser), download it and also save a copy to a file, or load a copy you saved before.",
             size.map(|s| format!(" ({s:.0} MB)")).unwrap_or_default(),
             host_of(url)
         ),
@@ -231,7 +233,8 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                     true,
                 );
             }
-            "save" => {
+            "save" | "auto" => {
+                let auto = kind == "auto";
                 let handle = if payload.is_null() {
                     JsValue::NULL
                 } else {
@@ -266,6 +269,9 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                         true,
                     );
                     continue;
+                }
+                if auto {
+                    break Ok(bytes);
                 }
                 if let Err(e) = write_file(&handle, name, &bytes).await {
                     message(&format!("The file could not be written: {}", err_text(&e)), true);

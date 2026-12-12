@@ -140,6 +140,8 @@
   #model-dlg .modal-content, #offer-dlg .modal-content { background: rgba(16, 20, 28, .94); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); border: 1px solid var(--fsd-line); border-radius: 1.2rem; color: #dbe3f1; }
   #model-dlg .modal-header, #offer-dlg .modal-header { border: 0; }
   #model-dlg .modal-title, #offer-dlg .modal-title { min-width: 0; overflow-wrap: anywhere; }
+  /* a phone held sideways is about 280 px high: the three ways of getting a file go side by side */
+  @media (max-height: 480px) { #model-dlg .d-grid { grid-template-columns: repeat(3, 1fr); } #model-dlg .btn { font-size: .8rem; padding: .35rem .4rem; } #model-dlg .modal-body, #offer-dlg .modal-body { padding-top: 0; } #model-dlg .modal-header, #offer-dlg .modal-header { padding-bottom: .4rem; } }
   #settings .modal-content { background: rgba(16, 20, 28, .86); -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5); border: 1px solid var(--fsd-line); border-radius: 1.4rem; height: min(88dvh, 620px); overflow: hidden; }
   #settings .modal-dialog { max-width: 860px; margin: 6dvh auto; }
   @media (max-width: 575.98px), (max-height: 480px) { #settings .modal-dialog { margin: .5rem; max-width: none; } #settings .modal-content { height: calc(100dvh - 1rem); border-radius: 1.1rem; } }
@@ -528,7 +530,8 @@
         <p id="md-text" class="small mb-3"></p>
         <div id="md-msg" class="small mb-3 d-none"></div>
         <div class="d-grid gap-2">
-          <button type="button" id="md-save" class="btn btn-primary"><i class="bi bi-save me-2"></i>Download and save to file</button>
+          <button type="button" id="md-auto" class="btn btn-primary"><i class="bi bi-download me-2"></i>Download</button>
+          <button type="button" id="md-save" class="btn btn-outline-primary"><i class="bi bi-save me-2"></i>Download and save to file</button>
           <button type="button" id="md-file" class="btn btn-outline-primary"><i class="bi bi-folder2-open me-2"></i>Load from file…</button>
           <input type="file" id="md-input" class="d-none" accept=".onnx,.safetensors">
         </div>
