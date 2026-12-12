@@ -250,9 +250,13 @@ fn setview() -> usize {
         .unwrap_or(0)
 }
 
-/// The Depth and Segmentation views are tools of development mode.
+/// Without development mode the selector offers Input, Render and Quiet only; Depth, Segmentation and Map are added by development mode.
+fn dev_view(name: &str) -> bool {
+    matches!(name, "depth" | "seg" | "map")
+}
+
 fn view_allowed(v: usize) -> bool {
-    !matches!(VIEW_NAMES.get(v), Some(&"depth") | Some(&"seg")) || settings::on("dev")
+    !VIEW_NAMES.get(v).is_some_and(|n| dev_view(n)) || settings::on("dev")
 }
 
 /// Switches to the Views pane showing the settings of one view (0..5, numbered like `VIEW_NAMES`).
@@ -399,7 +403,7 @@ fn choose(group: &str, value: &str) {
                 return;
             };
             if !view_allowed(v) {
-                status("Depth and Segmentation need development mode", true);
+                status("Depth, Segmentation and Map need development mode", true);
                 return;
             }
             if group == "view" {
@@ -987,7 +991,7 @@ fn apply_dev() {
     // Depth and Segmentation are views of development mode: their buttons, in the selector and in Views, are only there with it
     each("[data-group=view], [data-group=setview]", |e| {
         let name = e.get_attribute("data-value").unwrap_or_default();
-        if name == "depth" || name == "seg" {
+        if dev_view(&name) {
             let _ = e.class_list().toggle_with_force("d-none", !on);
         }
     });

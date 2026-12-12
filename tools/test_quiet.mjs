@@ -92,7 +92,7 @@ await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads
     await page.click('#viewbar button.active');
   }
   console.log('tap order: ' + seq.join(' -> '));
-  check(seq.join() === 'camera,map,render,quiet,camera,map', 'a tap cycles Input, Map, Render, Quiet (Depth and Segmentation only in development mode)');
+  check(seq.join() === 'camera,render,quiet,camera,render,quiet', 'a tap cycles Input, Render, Quiet (Depth, Segmentation and Map only in development mode)');
 
   // ---- render view: the empty grid ----
   await click('[data-group=view][data-value=render]');
@@ -159,7 +159,7 @@ await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads
   check((await cmds()).includes('stopVideo'), 'stop sends stopVideo and clears the title');
   check(await page.evaluate(() => document.getElementById('q-play').innerHTML.includes('bi-play-fill')), 'the play button shows play after stop');
   // the music goes on when another view is chosen
-  await click('[data-group=view][data-value=map]');
+  await click('[data-group=view][data-value=render]');
   check(await page.evaluate(() => !!document.querySelector('#yt-box iframe')), 'the player survives a change of view');
 
   // the player window: out of sight by default, at least 200 x 200 and on screen when shown

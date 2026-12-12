@@ -110,21 +110,21 @@ check('5 the menu button has a switch; off = invisible but still there, on resto
 check('6 no Quiet tab, no Quiet pane', await page.evaluate(() => !document.querySelector('.fsd-nav[data-pane=quiet]') && !document.getElementById('pane-quiet')));
 
 await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = false; e.dispatchEvent(new Event('change')); });
-// 7 Depth and Segmentation are views of development mode only
+// 7 Depth, Segmentation and Map are views of development mode only
 const gate = () => page.evaluate(() => ({
   bar: [...document.querySelectorAll('#viewbar [data-group=view]')].filter((b) => !b.classList.contains('d-none')).map((b) => b.dataset.value),
   set: [...document.querySelectorAll('[data-group=setview]')].filter((b) => !b.classList.contains('d-none')).map((b) => b.dataset.value),
   active: document.querySelector('#viewbar button.active')?.dataset.value,
 }));
 let g = await gate();
-check('7 development mode off: no Depth or Segmentation in the selector or in Views', !g.bar.some((v) => v === 'depth' || v === 'seg') && !g.set.some((v) => v === 'depth' || v === 'seg') && g.bar.length === 4, g.bar.join(','));
+check('7 development mode off: selector and Views have only Input, Render and Quiet', g.bar.slice().sort().join() === 'camera,quiet,render' && g.set.slice().sort().join() === 'camera,quiet,render', g.bar.join(',') + ' | ' + g.set.join(','));
 const before = (await gate()).active;
 await page.evaluate(() => document.querySelector('#viewbar [data-value=depth]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
 g = await gate();
 check('7 a scripted choice of Depth is refused (the view stays)', g.active === before && g.active !== 'depth', before + ' -> ' + g.active);
 await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = true; e.dispatchEvent(new Event('change')); });
 g = await gate();
-check('7 development mode on: Depth and Segmentation are there', g.bar.includes('depth') && g.bar.includes('seg') && g.set.includes('depth') && g.set.includes('seg'), g.bar.join(','));
+check('7 development mode on: Depth, Segmentation and Map are there', ['depth', 'seg', 'map'].every((v) => g.bar.includes(v) && g.set.includes(v)), g.bar.join(','));
 await page.evaluate(() => document.querySelector('#viewbar [data-value=seg]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
 check('7 Segmentation can be chosen with development mode on', (await gate()).active === 'seg');
 await page.evaluate(() => { const e = document.getElementById('sw-dev'); e.checked = false; e.dispatchEvent(new Event('change')); });

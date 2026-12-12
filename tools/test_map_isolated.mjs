@@ -47,6 +47,7 @@ const check = (ok, msg) => { if (!ok) fails++; console.log((ok ? 'ok   ' : 'FAIL
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, geolocation: { latitude: 47.3769, longitude: 8.5417, accuracy: 12 }, permissions: ['geolocation'] });
 const page = await ctx.newPage();
 await page.addInitScript(ACCEPT_DOWNLOADS); // the page asks before it downloads a network
+await page.addInitScript(() => localStorage.setItem('fsd-dev', '1')); // the Map view exists only in development mode
 const errs = [];
 page.on('pageerror', (e) => errs.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
