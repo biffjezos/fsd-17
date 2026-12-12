@@ -85,4 +85,6 @@ That is a training pair for free, with no labels. See the README for how it work
 | First held-out test with the held-out block inside a synthetic (rendered) clip | the cleaned error equalled the raw error to the first decimal for 500 steps: nothing to learn there (almost no holes, errors from pose drift that no local network can know). The test set was wrong, not the net; the order of the clips was changed so the held-out block lies in the real street clip |
 | Same test, held-out block in the real street clip, 77 training pairs, 1,500 CPU steps | cleaned 19.1 against raw 23.8 (limit set before: at most 0.90 x raw: pass); holes 81.8 to 25.1; pixels that had a patch 18.4 to 18.5 |
 
+| Short run for the README stills: 600 steps on the same data | cleaned 21.5 against raw 23.8: the limit (21.4) is missed by 0.1; holes 81.1 to 47.9. So 600 steps is not enough, 1,500 is |
+
 What it has not shown: any improvement on pixels that already have a patch (the streaks, the tilted walls), and anything on a different place. One clip, 77 pairs.

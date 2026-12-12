@@ -522,13 +522,17 @@ fn preview(c: &Clean, params: &[f32]) {
     else {
         return;
     };
-    let rows: Vec<&Sample> = [
-        c.samples.iter().rev().find(|s| is_test(s.seq)),
-        c.samples.iter().rev().find(|s| !near_test(s.seq)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    // three held-out pairs spread over the held-out set (first, middle, last) and the newest training pair
+    let test: Vec<&Sample> = c.samples.iter().filter(|s| is_test(s.seq)).collect();
+    let mut rows: Vec<&Sample> = Vec::new();
+    if !test.is_empty() {
+        for k in [0, test.len() / 2, test.len() - 1] {
+            if !rows.iter().any(|r| r.seq == test[k].seq) {
+                rows.push(test[k]);
+            }
+        }
+    }
+    rows.extend(c.samples.iter().rev().find(|s| !near_test(s.seq)));
     let Some(first) = rows.first() else { return };
     let (w, h) = (first.w, first.h);
     cv.set_width((3 * w) as u32);

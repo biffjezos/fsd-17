@@ -23,28 +23,28 @@ The failed attempts that led here are on [the history page](docs/HISTORY.md).
 
 ## Examples
 
-Renders only; the source videos are not part of this repository. The Render view builds the scene from a walking video while it plays and can be turned, tilted and zoomed:
+Renders only (stills); the source videos are not part of this repository. The Render view builds the scene from a walking video while it plays and can be turned, tilted and zoomed:
 
-| Seen from the camera's own place | Seen from above and behind |
+| Seen from the camera's own place | Turned and tilted |
 |---|---|
-| ![render of a street](docs/img/render-street-1.png) | ![render of a street, from further away](docs/img/render-street-2.png) |
-
-![the render while the video plays and the view orbits](docs/img/render-orbit.gif)
+| ![render of a street](docs/img/render-street-1.png) | ![render of the same street, turned](docs/img/render-street-2.png) |
 
 ### What the cleaning network does so far
 
 ![left: the patch render with holes in grey; right: the same after the cleaning network](docs/img/cleaning-before-after.png)
 
-Measured on held-out pairs (the last 12 pairs of a walking clip, never trained on, with a gap to the trained ones; 77 training pairs, 1,500 CPU steps, one clip, so a first signal and not a result):
+The picture shows four held-out pairs (never trained on) after only 600 training steps on the CPU: left the render from the earlier pictures with its holes in grey (the walking people, who are kept out of the memory), right the same after the network. It fills the holes with a plausible dark or skin-toned shape; it does not make them people yet. Measured on 12 held-out pairs (the last pairs of a walking clip, with a gap to the trained ones; 77 training pairs, one clip, so a first signal and not a result):
 
-| | raw render | after cleaning |
-|---|---|---|
-| colour error over the held-out crops (0 to 255, lower is better) | 23.8 | 19.1 |
-| pixels where the render had no patch (8 % of pixels) | 81.8 | 25.1 |
-| pixels where it had a patch | 18.4 | 18.5 (no change) |
-| cleaned against another picture's truth (should be worse) | | 29.1 |
+| | raw render | after 600 steps | after 1,500 steps |
+|---|---|---|---|
+| colour error over the held-out crops (0 to 255, lower is better) | 23.8 | 21.5 | 19.1 |
+| pixels where the render had no patch (7-8 % of pixels) | 81.1 | 47.9 | 25.1 |
+| pixels where it had a patch | 19.3 | 19.4 | 18.5 (no change) |
+| cleaned against another picture's truth (should be worse) | | 29.2 | 29.1 |
 
-So it learned to fill holes with plausible colour (it paints the woman who walks ahead as a dark figure) and leaves the pixels that already have a patch alone. It does not yet straighten streaks or tilted walls. The numbers are small-data numbers: the plan is about 1,000 pairs from several videos.
+The limit set before the run (at most 0.90 of the raw error, i.e. 21.4) is missed narrowly at 600 steps (21.5) and met at 1,500 (19.1).
+
+So it learned to fill holes with plausible colour and leaves the pixels that already have a patch alone. It does not yet straighten streaks or tilted walls. The numbers are small-data numbers: the plan is about 1,000 pairs from several videos.
 
 ## The workflow, from picture to render
 
@@ -56,6 +56,23 @@ So it learned to fill holes with plausible colour (it paints the woman who walks
 6. **Render.** A software depth buffer draws the patches from the orbit camera.
 7. **Training pairs.** When the camera has moved, the *earlier* pictures' patches are drawn from the camera's *new* place and compared with the picture the camera really took there. That is a free training pair (left: patches, right: the real picture), no labels needed.
 8. **Cleaning network** (Development, Cleaning network). A small network of dilated convolutions learns to turn the left picture into the right one: it fills the holes and straightens streaks. Training runs on the graphics card (WebGPU) or the CPU, over several videos, and saves itself to a file every N steps so a night of training survives a crash and can go on the next day.
+
+### How the gaps are filled
+
+There are two kinds of gap and they are handled by two different things.
+
+1. **Hidden in the newest picture, seen earlier.** A person walks past a tram: for a moment the tram behind them is not in the picture. The memory still holds the patches of the last eight pictures, and every one of them sits at its own place in the world. Where the newest picture has nothing (or something nearer), the older pictures' patches show through. The newest picture wins only where it actually has a patch (within half a metre); older pictures are drawn slightly darker the older they are. Nothing is blended and no network is involved.
+2. **Never seen by any picture** (behind a parked car, the side of a house the camera never faced, the edge of the picture). The render leaves these empty, because inventing them is a guess. The cleaning network is the guess: it looks at the colours around the hole (its eyes reach 47 pixels, because its convolutions skip pixels in growing steps), at the hole mask and at the depth, and predicts a correction for every pixel. It was trained on pairs where the true picture is known, so it learns what typically fills a hole of that kind. It stays close to the render where patches exist (it only adds a correction) and works mostly where there is nothing.
+
+### How moving things are kept clean (no ghosts)
+
+Everything that can move is kept out of the memory:
+- Pixels the segmentation calls person, rider, motorcycle or bicycle (plus a margin of two samples around them, because the segmentation edge is never exact) become **moving patches**. They belong to the newest picture only: they are drawn from it and then dropped. They are never added to the older pictures' patches, so they leave no trail behind them.
+- They do not cover older pictures either, so the street or the tram behind a person is still there from the earlier pictures.
+- Samples at a depth jump (the edge between a person and the wall behind) are dropped, so no thin streak connects the two.
+- Training pairs are made from the static patches only. A person who stood in the picture is therefore a hole in the render and a person in the true picture, and the network learns what usually stands there (in the first test it paints the walking woman as a dark figure).
+
+Limits, said plainly: cars, buses and trucks are treated as static, so a car that drives off can leave a ghost until its patches age out (eight pictures), and a person the segmentation misses leaves a short trail. The tracker's drift and the depth network's errors blur walls and double thin things such as poles; the cleaning network does not repair that yet.
 
 Pairs are 128 pixels wide. Training uses random 64 by 64 crops, mirrored at random. One pair in five (in blocks of 20, with a gap) is never trained on and is what the report scores, against the raw render and against another picture's truth.
 
