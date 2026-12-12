@@ -21,7 +21,7 @@ fn new_grid() -> Grid {
 }
 
 /// Pictures kept as point clouds (the newest is drawn on top, older ones darker).
-const KEEP: usize = 5;
+const KEEP: usize = 8;
 /// Samples of one picture (about 26,000: 170 x 150 on a 4:3 picture).
 const SAMPLES: f64 = 26_000.0;
 /// Samples farther than this (metres, after the height scale) are dropped: the depth network is not right out there.
@@ -36,7 +36,11 @@ struct Patch {
 }
 
 struct Frame {
+    /// what stands still: kept for several pictures, so what a person hides now is filled from pictures taken before
     patches: Vec<Patch>,
+    /// people, riders, motorcycles and bicycles (and a margin around them): drawn only while this is the newest picture, so they leave
+    /// no trail and do not cover what is behind them in the older pictures
+    moving: Vec<Patch>,
 }
 
 /// A training pair (development mode): the earlier pictures' patches seen from where the camera is now (`render`, RGBA, alpha 0 where no
@@ -309,7 +313,10 @@ fn make_frame(
     rgb: Option<&[u8]>,
     hires: Option<(&[u8], usize, usize)>,
 ) -> Frame {
-    let mut frame = Frame { patches: vec![] };
+    let mut frame = Frame {
+        patches: vec![],
+        moving: vec![],
+    };
     if d.w < 2 || d.h < 2 || lw == 0 || lh == 0 || pic.0 < 1.0 || pic.1 < 1.0 {
         return frame;
     }
@@ -337,6 +344,24 @@ fn make_frame(
                 let top = q[0] * (1.0 - au) + q[1] * au;
                 let bot = q[2] * (1.0 - au) + q[3] * au;
                 zs[j * nx + i] = top * (1.0 - av) + bot * av;
+            }
+        }
+    }
+    // samples on a moving class, and a margin of two samples around them (the edge of a person carries the wall's colour)
+    let is_dyn = |i: usize, j: usize| {
+        let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
+        let c = label[(((vn * lh as f64) as usize).min(lh - 1)) * lw + ((un * lw as f64) as usize).min(lw - 1)];
+        matches!(c, 11 | 12 | 17 | 18)
+    };
+    let mut dynamic = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            if is_dyn(i, j) {
+                for jj in j.saturating_sub(2)..(j + 3).min(ny) {
+                    for ii in i.saturating_sub(2)..(i + 3).min(nx) {
+                        dynamic[jj * nx + ii] = true;
+                    }
+                }
             }
         }
     }
@@ -387,11 +412,16 @@ fn make_frame(
                 r[1][0] * c[0] + r[1][1] * c[1] + r[1][2] * c[2] + p[1],
                 r[2][0] * c[0] + r[2][1] * c[1] + r[2][2] * c[2] + p[2],
             ];
-            frame.patches.push(Patch {
+            let patch = Patch {
                 p: [w[0] as f32, w[1] as f32, w[2] as f32],
                 side: (zd * step_px / f * 1.15) as f32,
                 col: colour(un, vn),
-            });
+            };
+            if dynamic[j * nx + i] {
+                frame.moving.push(patch);
+            } else {
+                frame.patches.push(patch);
+            }
         }
     }
     frame
@@ -807,7 +837,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     let drawn = MEM.with(|m| {
         let m = m.borrow();
         let mem = m.as_ref()?;
-        if mem.frames.iter().all(|f| f.patches.is_empty()) {
+        if mem.frames.iter().all(|f| f.patches.is_empty() && f.moving.is_empty()) {
             return None;
         }
         let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, w, h);
@@ -818,8 +848,9 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
         let n = mem.frames.len();
         let mut count = 0usize;
         for (k, fr) in mem.frames.iter().enumerate() {
-            let shade = (1.0 - 0.1 * (n - 1 - k) as f32).max(0.55);
-            for pt in &fr.patches {
+            let shade = (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
+            let newest = k + 1 == n;
+            for pt in fr.patches.iter().chain(fr.moving.iter().filter(|_| newest)) {
                 let Some((sx, sy, fwd)) = cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64) else {
                     continue;
                 };

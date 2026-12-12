@@ -49,7 +49,13 @@ if (process.env.GRAV) {
 await tap('[data-group=view][data-value=render]');
 await tap('#pc-live');
 const t0 = Date.now();
-while ((Date.now() - t0) / 1000 < Number(secs)) await page.waitForTimeout(2000);
+let shot = 0;
+while ((Date.now() - t0) / 1000 < Number(secs)) {
+  await page.waitForTimeout(2000);
+  const t = (Date.now() - t0) / 1000;
+  if (t > shot * 25 + 25) { shot++; await page.screenshot({ path: path.join(outDir, 'render_' + String(shot).padStart(2, '0') + '.png') }); }
+  if (await page.evaluate(() => /ended/.test(document.getElementById('fsd-status-t').textContent))) break;
+}
 await page.screenshot({ path: path.join(outDir, 'render.png') });
 const url = await page.evaluate(() => document.getElementById('pairs-view').toDataURL('image/png'));
 const info = await page.evaluate(() => { const c = document.getElementById('pairs-view'); return c.width + 'x' + c.height; });
