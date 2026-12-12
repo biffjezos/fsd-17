@@ -912,7 +912,12 @@ async fn run() {
     let result: Result<(), String> = async {
         while with(|c| c.running) {
             if !one_step().await? {
-                with(|c| c.note = "Waiting for pairs: play a video in the Render view (pairs start once three pictures are in the memory).".into());
+                with(|c| {
+                    let train = c.samples.iter().filter(|s| !near_test(s.seq)).count();
+                    c.note = format!(
+                        "Waiting for pairs: {train} of the {MIN_TRAIN} needed for training. Play a video in the Render view: it makes a pair per processed picture once three pictures are in the memory (a second, far pair from five), so a big depth network, which takes many seconds per picture, fills this slowly."
+                    );
+                });
                 show_counts();
                 sleep(1000).await;
                 continue;
