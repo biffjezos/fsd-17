@@ -16,6 +16,8 @@ RUN cargo build --release --locked
 FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04
 ARG ORT_VERSION=1.22.0
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+# cloudflared (Cloudflare's own release, the latest at build time, NOT pinned): only started when FSD_TUNNEL=quick, to get an https address on a host that offers none
+RUN curl -fsSL -o /usr/local/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared && cloudflared --version
 RUN curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-gpu-${ORT_VERSION}.tgz" \
       | tar xz -C /opt && mv /opt/onnxruntime-linux-x64-gpu-${ORT_VERSION} /opt/onnxruntime
 ENV ORT_DYLIB_PATH=/opt/onnxruntime/lib/libonnxruntime.so \
@@ -32,4 +34,4 @@ ENV FSD_MODEL_LIST=/opt/fsd/models.txt
 EXPOSE 8080
 # FSD_TOKEN and FSD_ORIGIN have no default and the server refuses to start without them. FSD_FETCH names the networks to download
 # (default: outdoor-small segformer); FSD_PRELOAD the ones to build at start, so a card that does not work stops the container.
-ENTRYPOINT ["/bin/sh", "-c", "/opt/fsd/scripts/fetch-models.sh ${FSD_FETCH:-outdoor-small segformer} && exec fsd-server"]
+ENTRYPOINT ["/opt/fsd/scripts/start.sh"]

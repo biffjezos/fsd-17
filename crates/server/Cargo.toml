@@ -14,6 +14,8 @@ fsd-nn = { path = "../nn", features = ["rayon"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util"] }
 zune-jpeg = "0.5"
+# PNG and WebP (lossy and lossless) decoding, pure Rust; JPEG stays with zune-jpeg
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 # ONNX Runtime, loaded from a shared library at run time (ORT_DYLIB_PATH): no build-time download, one binary for every card.
 # Each execution provider is a feature of the binding; which one runs is the FSD_BACKEND setting, never a quiet default.
 ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-22", "cuda", "tensorrt", "rocm", "migraphx", "openvino", "directml", "coreml"] }

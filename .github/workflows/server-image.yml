@@ -1,8 +1,11 @@
 name: Compute server image
-# Started by hand (Actions > Compute server image > Run workflow): builds the NVIDIA image of crates/server and publishes it to
-# ghcr.io/<owner>/fsd-server:latest. Nothing else triggers it.
+# Builds the NVIDIA image of crates/server and publishes it to ghcr.io/<owner>/fsd-server:latest. Started by hand (Actions > Run workflow)
+# or by a push of the server's own files to the working branch (not to dev: the app's deploy does not need this image).
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/intelligent-dijkstra-wb6bec]
+    paths: [crates/server/**, crates/core/**, crates/nn/**, .github/workflows/server-image.yml]
 permissions:
   contents: read
   packages: write

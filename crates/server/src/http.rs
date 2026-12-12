@@ -2,7 +2,7 @@
 //!
 //!   GET  /health      "ok" (no token: it says nothing but that the process answers)
 //!   GET  /v1/info     (token) what runs: backend, networks built, limits
-//!   POST /v1/infer    (token) body = a JPEG, query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
+//!   POST /v1/infer    (token) body = ONE camera picture of any size (JPEG, PNG or WebP, found by its first bytes; the server resizes it for every network asked for), query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
 //!   POST /v1/frame    (token) body = `birdseye_core::fsdp` picture(s) at the networks' input size (what the page sends), same query, same answer
 use crate::auth;
 use crate::models::{Depth, Seg};

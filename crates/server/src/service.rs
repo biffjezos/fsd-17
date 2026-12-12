@@ -86,10 +86,10 @@ impl Service {
             .map(|_| ())
     }
 
-    /// The answer for one JPEG picture.
+    /// The answer for one camera picture (JPEG, PNG or WebP, found by its first bytes).
     pub async fn infer(
         &self,
-        jpeg: Vec<u8>,
+        picture: Vec<u8>,
         depth: Option<Depth>,
         seg: Option<Seg>,
     ) -> Result<Vec<u8>, Fault> {
@@ -120,7 +120,7 @@ impl Service {
             .acquire()
             .await
             .map_err(|_| Fault::Server("the server is shutting down".into()))?;
-        tokio::task::spawn_blocking(move || run(&jpeg, depth, dr, seg, sr))
+        tokio::task::spawn_blocking(move || run(&picture, depth, dr, seg, sr))
             .await
             .map_err(|e| Fault::Server(format!("the picture's run panicked: {e}")))?
     }
@@ -170,6 +170,43 @@ impl Service {
             .await
             .map_err(|e| Fault::Server(format!("the picture's run panicked: {e}")))?
     }
+}
+
+/// A decompression bomb is refused before the pixels exist: no side above 8192 pixels, no more than 64 MP.
+const MAX_SIDE: u32 = 8192;
+
+/// One camera picture in any format the server reads, found by its first bytes (never by a name or a query): JPEG, PNG, WebP (lossy or lossless).
+fn decode_picture(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), Fault> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return decode_jpeg(bytes);
+    }
+    let format = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        image::ImageFormat::Png
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        image::ImageFormat::WebP
+    } else {
+        let head: Vec<String> = bytes.iter().take(4).map(|b| format!("{b:02x}")).collect();
+        return Err(Fault::Request(format!(
+            "the body is not a picture the server reads: JPEG, PNG and WebP are accepted (the body starts with {}, {} bytes)",
+            if head.is_empty() { "nothing".into() } else { head.join(" ") },
+            bytes.len()
+        )));
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024 * 4);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    let img = reader
+        .decode()
+        .map_err(|e| Fault::Request(format!("the body is not a valid {format:?} picture: {e}")))?;
+    let rgba = img.to_rgba8();
+    Ok((
+        rgba.width() as usize,
+        rgba.height() as usize,
+        rgba.into_raw(),
+    ))
 }
 
 fn decode_jpeg(jpeg: &[u8]) -> Result<(usize, usize, Vec<u8>), Fault> {
@@ -239,14 +276,14 @@ fn run_seg(r: &dyn Runner, input: &[f32]) -> Result<(ClassMap, f32), Fault> {
 }
 
 fn run(
-    jpeg: &[u8],
+    picture: &[u8],
     depth: Option<Depth>,
     dr: Option<Arc<dyn Runner>>,
     seg: Option<Seg>,
     sr: Option<Arc<dyn Runner>>,
 ) -> Result<Vec<u8>, Fault> {
     let t = Instant::now();
-    let (w, h, rgba) = decode_jpeg(jpeg)?;
+    let (w, h, rgba) = decode_picture(picture)?;
     let mut reply = Reply {
         ms_decode: ms(t),
         ..Reply::default()
@@ -353,4 +390,119 @@ fn run_frame(
         reply.ms_seg = t;
     }
     wire::encode(&reply).map_err(Fault::Server)
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    fn gradient(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                (x * 7 % 256) as u8,
+                (y * 5 % 256) as u8,
+                ((x + y) * 3 % 256) as u8,
+            ])
+        })
+    }
+
+    fn rgb_of(rgba: &[u8]) -> Vec<u8> {
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect()
+    }
+
+    #[test]
+    fn png_and_lossless_webp_come_back_exactly() {
+        let img = gradient(61, 37);
+        for fmt in [image::ImageFormat::Png, image::ImageFormat::WebP] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut bytes, fmt).unwrap();
+            let (w, h, rgba) = decode_picture(bytes.get_ref()).unwrap();
+            assert_eq!((w, h), (61, 37), "{fmt:?}");
+            assert_eq!(
+                rgb_of(&rgba),
+                img.as_raw().as_slice(),
+                "{fmt:?} must be exact"
+            );
+            assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        }
+    }
+
+    #[test]
+    fn jpeg_is_found_by_its_first_bytes() {
+        // a 1 x 1 JPEG made elsewhere is not available here; a cut-off JPEG header must be reported as a JPEG fault, not as an unknown format
+        let e = decode_picture(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4]).unwrap_err();
+        assert!(e.text().contains("JPEG"), "{}", e.text());
+    }
+
+    #[test]
+    fn what_is_no_picture_is_refused_with_its_first_bytes() {
+        let e = decode_picture(b"GIF89a....").unwrap_err();
+        let t = e.text().to_string();
+        assert!(
+            t.contains("JPEG, PNG and WebP") && t.contains("47 49 46 38"),
+            "{t}"
+        );
+        let e = decode_picture(&[]).unwrap_err();
+        assert!(e.text().contains("nothing"), "{}", e.text());
+        // looks like WebP but is cut off, and looks like PNG but is cut off: a fault that names the format
+        let e = decode_picture(b"RIFF\x10\0\0\0WEBPVP8 ").unwrap_err();
+        assert!(e.text().contains("WebP"), "{}", e.text());
+        let e = decode_picture(&[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0]).unwrap_err();
+        assert!(e.text().contains("Png"), "{}", e.text());
+    }
+
+    #[test]
+    fn a_picture_that_claims_a_huge_size_is_refused_before_it_is_decoded() {
+        // a real PNG header (signature + IHDR) that says 70000 x 70000, with a correct CRC
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&70000u32.to_be_bytes());
+        ihdr.extend_from_slice(&70000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr);
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in &ihdr {
+            crc ^= *b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        png.extend_from_slice(&(!crc).to_be_bytes());
+        let e = decode_picture(&png).unwrap_err();
+        assert!(matches!(e, Fault::Request(_)), "{}", e.text());
+    }
+
+    /// Lossy WebP and JPEG against the reference decoders (libwebp and libjpeg through PIL): FSD_TEST_PAIRS = `file.webp=ref.png,file.jpg=ref.png`.
+    /// Written before the run: the largest pixel difference is at most 4 of 255 and the mean at most 0.5 (decoders round the colour conversion differently).
+    #[test]
+    #[ignore = "needs FSD_TEST_PAIRS"]
+    fn lossy_decoders_match_the_reference_decoders() {
+        let pairs = std::env::var("FSD_TEST_PAIRS").unwrap();
+        for pair in pairs.split(',') {
+            let (a, b) = pair.split_once('=').unwrap();
+            let (w, h, rgba) = decode_picture(&std::fs::read(a).unwrap()).unwrap();
+            let r = image::open(b).unwrap().to_rgb8();
+            assert_eq!((r.width() as usize, r.height() as usize), (w, h), "{a}");
+            let mine = rgb_of(&rgba);
+            let (mut max, mut sum) = (0i32, 0u64);
+            for (x, y) in mine.iter().zip(r.as_raw()) {
+                let d = (*x as i32 - *y as i32).abs();
+                max = max.max(d);
+                sum += d as u64;
+            }
+            let mean = sum as f64 / mine.len() as f64;
+            eprintln!("{a}: max {max}, mean {mean:.3}");
+            assert!(max <= 4 && mean <= 0.5, "{a}: max {max}, mean {mean}");
+        }
+    }
 }
