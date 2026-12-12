@@ -68,6 +68,10 @@ pub static DEFS: &[Def] = &[
     choice("motion", "off", &["off", "on"]),
     // the map and the memory
     choice("camheight", "1.4", &["0", "1.2", "1.4", "1.6"]),
+    // the Render view: what is drawn
+    flag("show-cars", true),
+    flag("show-people", true),
+    flag("cleanfill", false),
     text("fov-long", ""),
     // what is on the screen: the view, the view whose settings are open, camera or video file
     choice("view", "camera", VIEWS),

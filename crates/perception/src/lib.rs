@@ -447,6 +447,18 @@ fn apply(key: &str) -> bool {
         "speed" => update_gps(),
         "dev" => apply_dev(),
         "quiet-show" => quiet::apply_show(settings::on("quiet-show")),
+        "show-cars" => render::refresh_vehicles(),
+        "show-people" => render::redraw(),
+        "cleanfill" => {
+            if settings::on("cleanfill") {
+                clean::ensure_model();
+                status(
+                    "Cleaning network on: the Render view is drawn on the CPU and the gaps are filled (slower).",
+                    false,
+                );
+            }
+            render::redraw();
+        }
         "trainsize" | "trainarch" | "train" | "train-cam" => {
             learn::setting_changed(key);
             sync_groups();

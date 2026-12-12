@@ -521,6 +521,159 @@ fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
     out
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// live use in the Render view (setting "cleanfill")
+
+/// Width the net works at when it fills the Render view's gaps (the width of its training pairs).
+const FILL_W: usize = 128;
+/// Gaps are filled only this close (pixels at `FILL_W`) to something that was drawn: the net completes the picture, it does not invent a
+/// world around it.
+const FILL_REACH: usize = 10;
+const SHIPPED: &str = "trained/fsd-cleaning-network.fsdclean";
+
+thread_local! {
+    static FILL_MS: Cell<f64> = const { Cell::new(0.0) };
+    static LOADING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Milliseconds the last fill took (0 = none yet).
+pub(crate) fn fill_ms() -> f64 {
+    FILL_MS.with(Cell::get)
+}
+
+fn has_model() -> bool {
+    with(|c| c.net.steps > 0)
+}
+
+/// Loads the model that ships with the page when no model is in memory (setting switched on). Errors are shown; nothing else is used.
+pub(crate) fn ensure_model() {
+    if has_model() || LOADING.with(Cell::get) {
+        return;
+    }
+    LOADING.with(|l| l.set(true));
+    wasm_bindgen_futures::spawn_local(async {
+        let res = crate::fetch_bytes(SHIPPED).await;
+        LOADING.with(|l| l.set(false));
+        match res {
+            Ok(b) => match Net::from_bytes(&b) {
+                Ok(n) => {
+                    let steps = n.steps;
+                    with(|c| {
+                        c.net = n;
+                        c.gpu = None;
+                    });
+                    crate::status(
+                        &format!("Cleaning network loaded (trained for {steps} steps)."),
+                        false,
+                    );
+                    crate::render::redraw();
+                }
+                Err(e) => crate::status(&format!("The cleaning network file is not usable: {e}"), true),
+            },
+            Err(e) => crate::status(
+                &format!("The cleaning network could not be downloaded: {}", err_text(&e)),
+                true,
+            ),
+        }
+    });
+}
+
+/// Fills the gaps of a software-rendered picture (`px` RGBA, alpha 0 = nothing drawn; `zb` the view distance of each pixel) with the
+/// cleaning network's picture, close to what was drawn. Pixels that have a surface are never changed.
+pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result<(), String> {
+    if !has_model() {
+        ensure_model();
+        return Err("The cleaning network is still loading, or has no model.".into());
+    }
+    let t0 = now();
+    let (lw, lh) = (FILL_W, ((h * FILL_W) as f64 / w as f64).round().max(8.0) as usize);
+    let mut s = Sample {
+        seq: 0,
+        far: false,
+        w: lw,
+        h: lh,
+        render: vec![0; lw * lh * 4],
+        depth: vec![0; lw * lh],
+        truth: vec![],
+    };
+    let mut has = vec![false; lw * lh];
+    for ly in 0..lh {
+        for lx in 0..lw {
+            let (x0, x1) = (lx * w / lw, ((lx + 1) * w / lw).max(lx * w / lw + 1).min(w));
+            let (y0, y1) = (ly * h / lh, ((ly + 1) * h / lh).max(ly * h / lh + 1).min(h));
+            let (mut n, mut tot, mut sum, mut zmin) = (0u32, 0u32, [0u32; 3], f32::INFINITY);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    tot += 1;
+                    let o = y * w + x;
+                    if px[o * 4 + 3] > 0 {
+                        n += 1;
+                        for (c, t) in sum.iter_mut().enumerate() {
+                            *t += px[o * 4 + c] as u32;
+                        }
+                        zmin = zmin.min(zb[o]);
+                    }
+                }
+            }
+            if n * 2 >= tot.max(1) {
+                let i = ly * lw + lx;
+                has[i] = true;
+                for (c, t) in sum.iter().enumerate() {
+                    s.render[i * 4 + c] = (t / n) as u8;
+                }
+                s.render[i * 4 + 3] = 255;
+                s.depth[i] = (255.0 / (1.0 + zmin.max(0.0) / 8.0)) as u8;
+            }
+        }
+    }
+    let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
+    let out = clean_whole(&layers, &params, &s);
+    // where gaps may be filled: within FILL_REACH low-resolution pixels of something drawn
+    let mut near = has.clone();
+    for _ in 0..FILL_REACH {
+        let prev = near.clone();
+        for ly in 0..lh {
+            for lx in 0..lw {
+                if prev[ly * lw + lx] {
+                    continue;
+                }
+                let any = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|(dx, dy)| {
+                    let (nx, ny) = (lx as i32 + dx, ly as i32 + dy);
+                    nx >= 0 && ny >= 0 && (nx as usize) < lw && (ny as usize) < lh && prev[ny as usize * lw + nx as usize]
+                });
+                near[ly * lw + lx] = any;
+            }
+        }
+    }
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
+        let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
+        let y1 = (y0 + 1).min(lh - 1);
+        for x in 0..w {
+            let o = y * w + x;
+            if px[o * 4 + 3] > 0 {
+                continue;
+            }
+            let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
+            let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
+            let x1 = (x0 + 1).min(lw - 1);
+            if !near[(fy.round() as usize).min(lh - 1) * lw + (fx.round() as usize).min(lw - 1)] {
+                continue;
+            }
+            for c in 0..3 {
+                let v = |xx: usize, yy: usize| out[(yy * lw + xx) * 3 + c] as f32;
+                let top = v(x0, y0) * (1.0 - ax) + v(x1, y0) * ax;
+                let bot = v(x0, y1) * (1.0 - ax) + v(x1, y1) * ax;
+                px[o * 4 + c] = (top * (1.0 - ay) + bot * ay) as u8;
+            }
+            px[o * 4 + 3] = 255;
+        }
+    }
+    FILL_MS.with(|m| m.set(now() - t0));
+    Ok(())
+}
+
 /// Draws render | cleaned | truth of the newest held-out pair and the newest training pair.
 fn preview(c: &Clean, params: &[f32]) {
     let Some(cv) = doc()

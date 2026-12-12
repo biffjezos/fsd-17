@@ -21,6 +21,9 @@ pub struct Mesh {
     pub cut_r: Vec<bool>,
     /// the edge from (i, j) to (i, j + 1) is a depth jump
     pub cut_d: Vec<bool>,
+    /// the grid square at (i, j) is not made into triangles although its corners exist: it was seen at a grazing angle or lies next to
+    /// a depth jump, where the picture's colour would be smeared over it (empty = none)
+    pub skip: Vec<bool>,
 }
 
 impl Mesh {
@@ -32,7 +35,8 @@ impl Mesh {
     pub(crate) fn cell_ok(&self, i: usize, j: usize) -> bool {
         let at = |a: usize, b: usize| b * self.nx + a;
         let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
-        self.v[a].ok
+        !self.skip.get(a).copied().unwrap_or(false)
+            && self.v[a].ok
             && self.v[b].ok
             && self.v[c].ok
             && self.v[d].ok
@@ -201,6 +205,7 @@ mod tests {
             v: vec![Vtx::default(); nx * ny],
             cut_r: vec![false; nx * ny],
             cut_d: vec![false; nx * ny],
+            skip: vec![],
         };
         for j in 0..ny {
             for i in 0..nx {

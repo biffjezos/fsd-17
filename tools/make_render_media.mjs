@@ -18,7 +18,9 @@ const server = http.createServer((q, r) => {
 await new Promise((ok) => server.listen(0, ok));
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-await ctx.addInitScript(() => { for (const [k, v] of Object.entries({ 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu', ...(process.env.DEV ? { 'fsd-dev': '1' } : {}) })) localStorage.setItem(k, v); });
+// the settings are made here: the init script runs in the page, where `process` does not exist
+const initial = { 'fsd-depthsize': '0', 'fsd-segsize': '0', 'fsd-compute': 'cpu', 'fsd-dev': '1', ...JSON.parse(process.env.SETTINGS || '{}') };
+await ctx.addInitScript((o) => { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); }, initial);
 const page = await ctx.newPage();
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 20000 }).catch(() => {});

@@ -27,6 +27,12 @@ const KEEP: usize = 8;
 const SAMPLES: f64 = 26_000.0;
 /// Samples farther than this (metres, after the height scale) are dropped: the depth network is not right out there.
 const FAR_M: f32 = 60.0;
+/// A grid square is only made into triangles when the camera looked at its surface at an angle of at least this much to the viewing
+/// direction (the cosine of the angle between the surface normal and the ray; 0.08 = 4.6 degrees: the road is dropped beyond about 17 m
+/// from a camera 1.4 m high). Flatter than that the picture's colour is a smear of a few pixels over many metres.
+const GRAZE_COS: f32 = 0.08;
+/// Squares that touch a corner of a depth jump are dropped too: next to an object's edge the network's depth is a blurry ramp.
+const EDGE_MARGIN: bool = true;
 
 /// One patch: world position (x right, y up, z forward), the side of its square in metres, its camera colour.
 #[derive(Clone, Copy)]
@@ -42,6 +48,10 @@ struct Frame {
     /// people, riders, motorcycles and bicycles (and a margin around them): drawn only while this is the newest picture, so they leave
     /// no trail and do not cover what is behind them in the older pictures
     moving: Vec<Patch>,
+    /// Only while this is the newest picture and it shows cars, trucks, buses or trains: (the samples without them, the samples of
+    /// them). Vehicles are drawn from the newest picture only (they move, or are gone when the camera turns away) and are cut out of
+    /// the picture as soon as the next one arrives.
+    veh_pack: Option<(Vec<Vtx>, Vec<Vtx>)>,
     /// the same surfaces on the card (made at the first drawing there; None inside = nothing to draw)
     #[cfg(feature = "gpu")]
     gpu: RefCell<Option<Option<crate::gpu_mesh::MeshGpu>>>,
@@ -318,6 +328,9 @@ pub fn integrate(
             }
         }
         let frame = make_frame(&d, label, (lw, lh), hfov_deg, pic, &r, &ps, rgb, hires);
+        if let Some(prev) = mem.frames.back_mut() {
+            prev.drop_vehicles();
+        }
         mem.frames.push_back(frame);
         while mem.frames.len() > KEEP {
             mem.frames.pop_front();
@@ -326,6 +339,76 @@ pub fn integrate(
         mem.yaw_deg = r[0][2].atan2(r[2][2]).to_degrees();
         mem.integrations += 1;
     });
+}
+
+/// Whether the surface between two neighbouring samples is broken: an occlusion edge, or a depth jump that is not just a slanted plane.
+/// A plane seen by a pinhole camera has inverse depth that is linear in the picture, so a step that continues the steps before and after
+/// it (the ground receding, a wall at an angle) is kept; an object's edge (flat, jump, flat) is cut. A relative step below 5 % is never
+/// cut, one above 35 % always.
+fn edge_cut(zs: &[f32], nx: usize, ny: usize, i: usize, j: usize, di: usize, dj: usize) -> bool {
+    let at = |a: isize, b: isize| -> Option<f32> {
+        if a < 0 || b < 0 || a as usize >= nx || b as usize >= ny {
+            return None;
+        }
+        let z = zs[b as usize * nx + a as usize];
+        z.is_finite().then_some(z)
+    };
+    let (i, j, di, dj) = (i as isize, j as isize, di as isize, dj as isize);
+    let (Some(za), Some(zb)) = (at(i, j), at(i + di, j + dj)) else {
+        return false;
+    };
+    let rel = (za - zb).abs() / za.min(zb);
+    if rel < 0.05 {
+        return false;
+    }
+    if rel > 0.35 {
+        return true;
+    }
+    let d = 1.0 / zb - 1.0 / za;
+    let tol = 0.25 * d.abs() + 0.0005;
+    let before = at(i - di, j - dj).map(|z| (1.0 / za - 1.0 / z) - d);
+    let after = at(i + 2 * di, j + 2 * dj).map(|z| (1.0 / z - 1.0 / zb) - d);
+    match (before, after) {
+        (None, None) => true,
+        (a, b) => ![a, b].iter().flatten().all(|e| e.abs() <= tol),
+    }
+}
+
+impl Frame {
+    /// Puts the vehicles of this picture into its surfaces (`show`) or leaves them out.
+    fn set_vehicles(&mut self, show: bool) {
+        if let Some((stat, veh)) = &self.veh_pack {
+            for (k, v) in self.mesh.v.iter_mut().enumerate() {
+                *v = if show && veh[k].ok { veh[k] } else { stat[k] };
+            }
+            #[cfg(feature = "gpu")]
+            {
+                *self.gpu.borrow_mut() = None;
+            }
+        }
+    }
+
+    /// The picture is not the newest any more: vehicles are cut out of it.
+    fn drop_vehicles(&mut self) {
+        if let Some((stat, _)) = self.veh_pack.take() {
+            self.mesh.v = stat;
+            #[cfg(feature = "gpu")]
+            {
+                *self.gpu.borrow_mut() = None;
+            }
+        }
+    }
+}
+
+/// Settings changed: the newest picture shows or hides its vehicles at once.
+pub fn refresh_vehicles() {
+    let show = crate::settings::on("show-cars");
+    MEM.with(|m| {
+        if let Some(f) = m.borrow_mut().as_mut().and_then(|mem| mem.frames.back_mut()) {
+            f.set_vehicles(show);
+        }
+    });
+    redraw();
 }
 
 /// One picture as patches: a grid of samples over the picture, each at its depth (already in metres), lifted into the world with the camera
@@ -346,6 +429,7 @@ fn make_frame(
     let mut frame = Frame {
         mesh: Mesh::default(),
         moving: vec![],
+        veh_pack: None,
         #[cfg(feature = "gpu")]
         gpu: RefCell::new(None),
         #[cfg(feature = "gpu")]
@@ -400,6 +484,27 @@ fn make_frame(
             }
         }
     }
+    // cars, trucks, buses and trains (and one sample around them): drawn from the newest picture only
+    let is_veh = |i: usize, j: usize| {
+        let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
+        let c = label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
+            + ((un * lw as f64) as usize).min(lw - 1)];
+        matches!(c, 13..=16)
+    };
+    let vehicle: Vec<bool> = (0..nx * ny).map(|k| is_veh(k % nx, k / nx)).collect();
+    let mut vehicle_near = vehicle.clone();
+    for j in 0..ny {
+        for i in 0..nx {
+            if vehicle[j * nx + i] {
+                for jj in j.saturating_sub(1)..(j + 2).min(ny) {
+                    for ii in i.saturating_sub(1)..(i + 2).min(nx) {
+                        vehicle_near[jj * nx + ii] = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut veh_v = vec![Vtx::default(); nx * ny];
     let colour = |un: f64, vn: f64| -> [u8; 3] {
         let (buf, w, h) = match (hires, rgb) {
             (Some((b, w, h)), _) if b.len() >= w * h * 3 => (b, w, h),
@@ -424,6 +529,7 @@ fn make_frame(
         v: vec![Vtx::default(); nx * ny],
         cut_r: vec![false; nx * ny],
         cut_d: vec![false; nx * ny],
+        skip: vec![false; nx * ny],
     };
     let jumps = |za: f32, zb: f32| {
         za.is_finite() && zb.is_finite() && (za - zb).abs() > 0.2 * za.min(zb) + 0.1
@@ -432,10 +538,10 @@ fn make_frame(
         for i in 0..nx {
             let z = zs[j * nx + i];
             if i + 1 < nx {
-                mesh.cut_r[j * nx + i] = jumps(z, zs[j * nx + i + 1]);
+                mesh.cut_r[j * nx + i] = edge_cut(&zs, nx, ny, i, j, 1, 0);
             }
             if j + 1 < ny {
-                mesh.cut_d[j * nx + i] = jumps(z, zs[(j + 1) * nx + i]);
+                mesh.cut_d[j * nx + i] = edge_cut(&zs, nx, ny, i, j, 0, 1);
             }
             if !z.is_finite() || z > FAR_M {
                 continue;
@@ -479,13 +585,85 @@ fn make_frame(
                     col,
                 });
             } else {
-                mesh.v[j * nx + i] = Vtx {
+                let v = Vtx {
                     p: pos,
                     col,
                     ok: true,
                 };
+                if vehicle[j * nx + i] {
+                    veh_v[j * nx + i] = v;
+                } else if !vehicle_near[j * nx + i] {
+                    mesh.v[j * nx + i] = v;
+                }
             }
         }
+    }
+    // squares to leave out: next to a depth jump (one more ring than the jump itself), and surfaces seen almost edge-on
+    let mut touch = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * nx + i;
+            if mesh.cut_r[a] {
+                touch[a] = true;
+                touch[a + 1] = true;
+            }
+            if mesh.cut_d[a] {
+                touch[a] = true;
+                touch[a + nx] = true;
+            }
+        }
+    }
+    let eye = [p[0] as f32, p[1] as f32, p[2] as f32];
+    // the test runs on the surfaces with the vehicles in them (the squares are the same with or without)
+    let static_v = mesh.v.clone();
+    for (k, v) in mesh.v.iter_mut().enumerate() {
+        if veh_v[k].ok {
+            *v = veh_v[k];
+        }
+    }
+    for j in 0..ny.saturating_sub(1) {
+        for i in 0..nx.saturating_sub(1) {
+            if !mesh.cell_ok(i, j) {
+                continue;
+            }
+            let (a, b, c, e) = (j * nx + i, j * nx + i + 1, (j + 1) * nx + i, (j + 1) * nx + i + 1);
+            if EDGE_MARGIN && (touch[a] || touch[b] || touch[c] || touch[e]) {
+                mesh.skip[a] = true;
+                continue;
+            }
+            let (pa, pb, pc, pe) = (mesh.v[a].p, mesh.v[b].p, mesh.v[c].p, mesh.v[e].p);
+            let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let n = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let mid = [
+                (pa[0] + pb[0] + pc[0] + pe[0]) / 4.0 - eye[0],
+                (pa[1] + pb[1] + pc[1] + pe[1]) / 4.0 - eye[1],
+                (pa[2] + pb[2] + pc[2] + pe[2]) / 4.0 - eye[2],
+            ];
+            let (ln, lm) = (
+                (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(),
+                (mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).sqrt(),
+            );
+            if ln > 0.0 && lm > 0.0 && (n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2]).abs() / (ln * lm) < GRAZE_COS {
+                mesh.skip[a] = true;
+            }
+        }
+    }
+    mesh.v = static_v.clone();
+    if veh_v.iter().any(|v| v.ok) {
+        // the vehicles of this picture are part of its surfaces while it is the newest
+        if crate::settings::on("show-cars") {
+            for (k, v) in mesh.v.iter_mut().enumerate() {
+                if veh_v[k].ok {
+                    *v = veh_v[k];
+                }
+            }
+        }
+        frame.veh_pack = Some((static_v, veh_v));
     }
     frame.mesh = mesh;
     frame
@@ -964,11 +1142,17 @@ pub fn places_text() -> String {
                 "not used yet".to_string()
             }
         };
+        let fill = crate::clean::fill_ms();
         format!(
-            "Render triangles: card {} / CPU {}; now on the {}",
+            "Render triangles: card {} / CPU {}; now on the {}{}",
             t(&p.gpu),
             t(&p.cpu),
-            if p.last_gpu { "card" } else { "CPU" }
+            if p.last_gpu { "card" } else { "CPU" },
+            if fill > 0.0 && crate::settings::on("cleanfill") {
+                format!("; cleaning network {fill:.0} ms")
+            } else {
+                String::new()
+            }
         )
     })
 }
@@ -978,7 +1162,8 @@ fn wants_card() -> bool {
     if let Some(f) = FORCE.with(Cell::get) {
         return f;
     }
-    if !cfg!(feature = "gpu") {
+    // the cleaning network works on the software rasteriser's picture (the card's canvas cannot be read back while it is shown)
+    if !cfg!(feature = "gpu") || crate::settings::on("cleanfill") {
         return false;
     }
     match crate::settings::get("compute").as_str() {
@@ -1021,7 +1206,7 @@ fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: 
     for (k, fr) in mem.frames.iter().enumerate() {
         let shade = shade_of(k);
         ras.mesh(k as u8, shade, &fr.mesh, &proj);
-        if k + 1 == n {
+        if k + 1 == n && crate::settings::on("show-people") {
             for pt in &fr.moving {
                 let Some((sx, sy, fwd)) = cam.project(pt.p[0] as f64, pt.p[1] as f64 - gy, pt.p[2] as f64) else {
                     continue;
@@ -1085,7 +1270,12 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                 return Some((None, mem.pos, mem.yaw_deg, cam, 0, n));
             }
         }
-        let ras = cpu_raster(mem, &cam, gy, wi, hi, &shade_of);
+        let mut ras = cpu_raster(mem, &cam, gy, wi, hi, &shade_of);
+        if crate::settings::on("cleanfill") {
+            if let Err(e) = crate::clean::fill_gaps(&mut ras.px, &ras.zb, wi, hi) {
+                crate::status(&e, true);
+            }
+        }
         let (px, count) = (ras.px, ras.tris);
         Some((Some(px), mem.pos, mem.yaw_deg, cam, count, n))
     });
@@ -1200,6 +1390,7 @@ fn with_card_scene<R>(
         let mv_guard = mem.frames.back().map(|f| f.moving_gpu.borrow());
         let moving = mv_guard
             .as_ref()
+            .filter(|_| crate::settings::on("show-people"))
             .and_then(|g| g.as_ref())
             .and_then(|x| x.as_ref())
             .map(|m| (m, shade_of(n - 1)));
