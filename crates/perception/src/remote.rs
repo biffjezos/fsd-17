@@ -101,6 +101,7 @@ async fn send(
     method: &str,
     path: &str,
     body: Option<&[u8]>,
+    signal: Option<&JsValue>,
 ) -> Result<web_sys::Response, JsValue> {
     let init = js_sys::Object::new();
     let set = |o: &js_sys::Object, k: &str, v: JsValue| js_sys::Reflect::set(o, &k.into(), &v);
@@ -117,6 +118,9 @@ async fn send(
         set(&init, "body", a.into())?;
     }
     set(&init, "headers", headers.into())?;
+    if let Some(sig) = signal {
+        set(&init, "signal", sig.clone())?;
+    }
     let url = format!("{base}{path}");
     let p: js_sys::Promise = call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
     let r: web_sys::Response = JsFuture::from(p)
@@ -138,7 +142,7 @@ pub(crate) async fn request(
     body: Option<&[u8]>,
 ) -> Result<web_sys::Response, JsValue> {
     let (base, token) = conf()?;
-    send(&base, &token, method, path, body).await
+    send(&base, &token, method, path, body, None).await
 }
 
 /// Asks the server what it is (needs the token): returns a line for the user. Called when the networks are "loaded" and by the test
@@ -146,7 +150,7 @@ pub(crate) async fn request(
 pub(crate) async fn check() -> Result<String, JsValue> {
     let (base, token) = conf()?;
     let t = now();
-    let r = send(&base, &token, "GET", "/v1/info", None).await?;
+    let r = send(&base, &token, "GET", "/v1/info", None, None).await?;
     let text = JsFuture::from(r.text()?)
         .await?
         .as_string()
@@ -185,6 +189,49 @@ pub(crate) struct Counters {
     pub encode_ms: AtomicU64,
 }
 
+/// A pass that takes longer than this is cancelled and asked again (the server's own time is 20-150 ms; passes take 1-3 s through the tunnel).
+const PASS_TIMEOUT_MS: i32 = 8000;
+/// The first pass of a network on the server (kernels are built on the card).
+const FIRST_TIMEOUT_MS: i32 = 30000;
+const TRIES: u32 = 3;
+
+enum Stall {
+    Slow,
+    Failed(JsValue),
+}
+
+/// One request and its whole answer, cancelled after `limit` ms.
+async fn timed_pass(base: &str, token: &str, path: &str, body: &[u8], limit: i32) -> Result<Vec<u8>, Stall> {
+    let global = js_sys::global();
+    let ctor = js_sys::Reflect::get(&global, &"AbortController".into()).map_err(Stall::Failed)?;
+    let ctl = js_sys::Reflect::construct(&ctor.unchecked_into::<js_sys::Function>(), &js_sys::Array::new())
+        .map_err(Stall::Failed)?;
+    let signal = js_sys::Reflect::get(&ctl, &"signal".into()).map_err(Stall::Failed)?;
+    let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+    let cb = {
+        let (ctl, fired) = (ctl.clone(), fired.clone());
+        Closure::<dyn FnMut()>::new(move || {
+            fired.set(true);
+            let _ = call(&ctl, "abort", &[]);
+        })
+    };
+    let timer = win()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), limit)
+        .map_err(Stall::Failed)?;
+    let res = async {
+        let r = send(base, token, "POST", path, Some(body), Some(&signal)).await?;
+        let buf = JsFuture::from(r.array_buffer()?).await.map_err(|e| unreachable(base, &e))?;
+        Ok::<Vec<u8>, JsValue>(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+    .await;
+    win().clear_timeout_with_handle(timer);
+    match res {
+        Ok(b) => Ok(b),
+        Err(_) if fired.get() => Err(Stall::Slow),
+        Err(e) => Err(Stall::Failed(e)),
+    }
+}
+
 /// Runs one network pass on the server. `input` is the network's normalised input (as for a local pass).
 pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire::Reply, JsValue> {
     let (base, token) = conf()?;
@@ -197,9 +244,32 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
         fsdp::Kind::Depth => "depth",
         fsdp::Kind::Seg => "seg",
     };
-    let r = send(&base, &token, "POST", &format!("/v1/frame?{q}={}", spec.name), Some(&body)).await?;
-    let buf = JsFuture::from(r.array_buffer()?).await.map_err(|e| unreachable(&base, &e))?;
-    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+    // A pass through the free tunnel sometimes hangs for 25-35 s (measured: server 140 ms, the rest waiting). A pass that has not finished
+    // within PASS_TIMEOUT_MS is cancelled and the SAME request goes to the SAME server again (said on screen, at most TRIES times);
+    // the first pass of a network may take longer (the card builds its kernels). Never another place.
+    let limit = if c.passes.load(Relaxed) == 0 { FIRST_TIMEOUT_MS } else { PASS_TIMEOUT_MS };
+    let path = format!("/v1/frame?{q}={}", spec.name);
+    let mut attempt = 1;
+    let bytes = loop {
+        match timed_pass(&base, &token, &path, &body, limit).await {
+            Ok(b) => break b,
+            Err(Stall::Slow) if attempt < TRIES => {
+                attempt += 1;
+                status(
+                    &format!("Server pass stalled for {} s: asking again ({attempt} of {TRIES})", limit / 1000),
+                    true,
+                );
+            }
+            Err(Stall::Slow) => {
+                return Err(format!(
+                    "No answer from {base} in {} s, {TRIES} times. The connection to the server is stalled.",
+                    limit / 1000
+                )
+                .into())
+            }
+            Err(Stall::Failed(e)) => return Err(e),
+        }
+    };
     let reply = wire::decode(&bytes).map_err(|e| {
         JsValue::from_str(&format!("The compute server's answer cannot be read: {e}"))
     })?;

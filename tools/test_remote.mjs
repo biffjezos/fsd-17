@@ -14,7 +14,7 @@
 //     Segmentation view at least 3 requests to /v1/frame?seg= in 20 s (the segmentation pass is slower), and the statistics say "remote server"
 //     and kilobytes sent;
 //  5. Auto never picks Remote: with Compute = Auto and an address and token set, no request goes to the server;
-//  6. the server stopped while live: the page shows the error text (the words "did not answer") and no pass runs locally (no .onnx request);
+//  6. the server stopped while live: the page shows the error text (the words "No answer from") and no pass runs locally (no .onnx request);
 //  7. no page error in any of this.
 import { createRequire } from 'node:module';
 import http from 'node:http';
@@ -83,7 +83,7 @@ async function open(settings) {
   return { ctx, page, seen };
 }
 const status = (p) => p.textContent('#fsd-status-t');
-const settled = (p) => p.waitForFunction(() => /Networks loaded|failed|not allowed|no server address|no token|cancelled|answered|did not answer|refused/i.test(document.getElementById('fsd-status-t').textContent + document.getElementById('pc-out').textContent), null, { timeout: 120000 });
+const settled = (p) => p.waitForFunction(() => /Networks loaded|failed|not allowed|no server address|no token|cancelled|answered|No answer from|refused/i.test(document.getElementById('fsd-status-t').textContent + document.getElementById('pc-out').textContent), null, { timeout: 120000 });
 const netIcon = (p) => p.getAttribute('#sb-net', 'class');
 
 // 1a. no address
@@ -169,9 +169,9 @@ let viaServer = null;
   // 6. the server stops while live
   srv.kill('SIGKILL'); await new Promise((r) => srv.once('exit', r));
   const w0 = seen.weights.length;
-  await page.waitForFunction(() => /did not answer/.test(document.getElementById('fsd-status-t').textContent + document.getElementById('pc-out').textContent), null, { timeout: 60000 }).catch(() => {});
+  await page.waitForFunction(() => /No answer from/.test(document.getElementById('fsd-status-t').textContent + document.getElementById('pc-out').textContent), null, { timeout: 60000 }).catch(() => {});
   const s6 = (await status(page)) + ' | ' + (await page.textContent('#pc-out'));
-  check(/did not answer/.test(s6), '6 a stopped server is an error: ' + s6.slice(0, 200));
+  check(/No answer from/.test(s6), '6 a stopped server is an error: ' + s6.slice(0, 200));
   check(seen.weights.length === w0, '6 nothing ran locally instead (' + (seen.weights.length - w0) + ' weight requests after the stop)');
   await ctx.close();
 }
