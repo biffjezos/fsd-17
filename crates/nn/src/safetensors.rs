@@ -40,19 +40,31 @@ impl P<'_> {
             self.at += 1;
             Ok(())
         } else {
-            Err(format!("the header is not valid JSON (expected '{}' at byte {})", c as char, self.at))
+            Err(format!(
+                "the header is not valid JSON (expected '{}' at byte {})",
+                c as char, self.at
+            ))
         }
     }
     fn string(&mut self) -> Result<String, String> {
         self.eat(b'"')?;
         let mut out = Vec::new();
         loop {
-            let c = *self.b.get(self.at).ok_or("the header ends inside a string")?;
+            let c = *self
+                .b
+                .get(self.at)
+                .ok_or("the header ends inside a string")?;
             self.at += 1;
             match c {
-                b'"' => return String::from_utf8(out).map_err(|_| "the header is not UTF-8".to_string()),
+                b'"' => {
+                    return String::from_utf8(out)
+                        .map_err(|_| "the header is not UTF-8".to_string())
+                }
                 b'\\' => {
-                    let e = *self.b.get(self.at).ok_or("the header ends inside a string")?;
+                    let e = *self
+                        .b
+                        .get(self.at)
+                        .ok_or("the header ends inside a string")?;
                     self.at += 1;
                     out.push(match e {
                         b'n' => b'\n',
@@ -125,7 +137,9 @@ impl<'a> Safetensors<'a> {
                 .try_into()
                 .map_err(|_| "bad header length")?,
         ) as usize;
-        let head = data.get(8..8 + n).ok_or("the file ends inside its header")?;
+        let head = data
+            .get(8..8 + n)
+            .ok_or("the file ends inside its header")?;
         let Json::Obj(top) = (P { b: head, at: 0 }).value()? else {
             return Err("the header is not a JSON object".into());
         };
@@ -143,10 +157,19 @@ impl<'a> Safetensors<'a> {
                 match (k.as_str(), v) {
                     ("dtype", Json::Str(s)) => dtype = s,
                     ("shape", Json::Arr(a)) => {
-                        shape = a.iter().map(|x| if let Json::Num(n) = x { *n as usize } else { 0 }).collect()
+                        shape = a
+                            .iter()
+                            .map(|x| if let Json::Num(n) = x { *n as usize } else { 0 })
+                            .collect()
                     }
                     ("data_offsets", Json::Arr(a)) if a.len() == 2 => {
-                        let g = |i: usize| if let Json::Num(n) = a[i] { n as usize } else { 0 };
+                        let g = |i: usize| {
+                            if let Json::Num(n) = a[i] {
+                                n as usize
+                            } else {
+                                0
+                            }
+                        };
                         range = (base + g(0), base + g(1));
                     }
                     _ => {}
@@ -155,7 +178,14 @@ impl<'a> Safetensors<'a> {
             if range.1 > data.len() || range.0 > range.1 {
                 return Err(format!("tensor {name}: its bytes lie outside the file"));
             }
-            tensors.insert(name, Entry { dtype, shape, range });
+            tensors.insert(
+                name,
+                Entry {
+                    dtype,
+                    shape,
+                    range,
+                },
+            );
         }
         Ok(Self { data, tensors })
     }
@@ -170,23 +200,47 @@ impl<'a> Safetensors<'a> {
 
     /// The tensor `key` as float32 (float32, float16 and bfloat16 files are read), transposed when `transpose` and two-dimensional.
     pub fn tensor(&self, key: &str, transpose: bool) -> Result<Tensor, String> {
-        let e = self.tensors.get(key).ok_or_else(|| format!("the weights file has no tensor {key}"))?;
+        let e = self
+            .tensors
+            .get(key)
+            .ok_or_else(|| format!("the weights file has no tensor {key}"))?;
         let raw = &self.data[e.range.0..e.range.1];
         let n: usize = e.shape.iter().product();
         let floats: Vec<f32> = match e.dtype.as_str() {
-            "F32" => raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
-            "F16" => raw.as_chunks::<2>().0.iter().map(|c| f16_to_f32(u16::from_le_bytes(*c))).collect(),
-            "BF16" => raw.as_chunks::<2>().0.iter().map(|c| f32::from_bits((u16::from_le_bytes(*c) as u32) << 16)).collect(),
+            "F32" => raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect(),
+            "F16" => raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+                .collect(),
+            "BF16" => raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f32::from_bits((u16::from_le_bytes(*c) as u32) << 16))
+                .collect(),
             other => return Err(format!("tensor {key}: dtype {other} is not supported")),
         };
         if floats.len() != n {
-            return Err(format!("tensor {key}: {} values for shape {:?}", floats.len(), e.shape));
+            return Err(format!(
+                "tensor {key}: {} values for shape {:?}",
+                floats.len(),
+                e.shape
+            ));
         }
         if !transpose {
             return Ok(Tensor::float(e.shape.clone(), floats));
         }
         if e.shape.len() != 2 {
-            return Err(format!("tensor {key}: only a two-dimensional tensor can be transposed"));
+            return Err(format!(
+                "tensor {key}: only a two-dimensional tensor can be transposed"
+            ));
         }
         let (r, c) = (e.shape[0], e.shape[1]);
         let mut t = vec![0f32; n];

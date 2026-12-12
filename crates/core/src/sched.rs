@@ -161,12 +161,21 @@ mod tests {
         let none = |_: usize| false;
         // 100 ms at size 0: size 1 = 200 ms, size 2 = 1000 ms, size 3 = 3667 ms
         assert_eq!(offer_size(&g, 0, 100.0, 500.0, &none).map(|x| x.0), Some(1));
-        assert_eq!(offer_size(&g, 0, 100.0, 1000.0, &none).map(|x| x.0), Some(2));
-        assert_eq!(offer_size(&g, 0, 100.0, 5000.0, &none).map(|x| x.0), Some(3));
+        assert_eq!(
+            offer_size(&g, 0, 100.0, 1000.0, &none).map(|x| x.0),
+            Some(2)
+        );
+        assert_eq!(
+            offer_size(&g, 0, 100.0, 5000.0, &none).map(|x| x.0),
+            Some(3)
+        );
         // too slow for any bigger size
         assert_eq!(offer_size(&g, 0, 400.0, 500.0, &none), None);
         // a declined size is skipped, the next smaller one that fits is offered instead
-        assert_eq!(offer_size(&g, 0, 100.0, 1000.0, &|i| i == 2).map(|x| x.0), Some(1));
+        assert_eq!(
+            offer_size(&g, 0, 100.0, 1000.0, &|i| i == 2).map(|x| x.0),
+            Some(1)
+        );
         // the biggest size has nothing above it; nonsense measurements offer nothing
         assert_eq!(offer_size(&g, 3, 10.0, 500.0, &none), None);
         assert_eq!(offer_size(&g, 0, f64::NAN, 500.0, &none), None);

@@ -5,7 +5,10 @@ use std::time::Instant;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 5 && a.len() != 6 {
-        return Err("usage: nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32> [weights.safetensors]".into());
+        return Err(
+            "usage: nn_run <model.onnx> <input.f32> <n,c,h,w> <output.f32> [weights.safetensors]"
+                .into(),
+        );
     }
     let bytes = std::fs::read(&a[1]).map_err(|e| e.to_string())?;
     let shape: Vec<usize> = a[3]

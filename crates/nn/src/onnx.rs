@@ -408,7 +408,11 @@ impl Model {
             (Some(_), Some(w)) => {
                 m.link_weights(&crate::safetensors::Safetensors::parse(w)?)?;
             }
-            (Some(n), None) => return Err(format!("the graph needs the weights file {n}, none was given")),
+            (Some(n), None) => {
+                return Err(format!(
+                    "the graph needs the weights file {n}, none was given"
+                ))
+            }
             (None, _) => {}
         }
         Ok(m)
@@ -430,11 +434,16 @@ impl Model {
         let mut n = 0;
         for line in map.lines().filter(|l| !l.trim().is_empty()) {
             let mut p = line.split('\t');
-            let (name, key, t) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or("0"));
+            let (name, key, t) = (
+                p.next().unwrap_or(""),
+                p.next().unwrap_or(""),
+                p.next().unwrap_or("0"),
+            );
             if name.is_empty() || key.is_empty() {
                 return Err(format!("fsd.map: a line is not 'name, key, T': {line}"));
             }
-            self.initializers.insert(name.to_string(), st.tensor(key, t.trim() == "1")?);
+            self.initializers
+                .insert(name.to_string(), st.tensor(key, t.trim() == "1")?);
             n += 1;
         }
         Ok(n)
