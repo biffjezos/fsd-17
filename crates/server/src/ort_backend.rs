@@ -5,7 +5,8 @@
 //!
 //! `FSD_BACKEND=ort:cuda`, `ort:tensorrt,cuda`: a provider that does not start is an error, never a reason to go on with another one or
 //! with the CPU. The list is an ORDER inside ONE session (ONNX Runtime gives each operator to the first provider that has it).
-//! `FSD_ORT_STRICT=1` also forbids ONNX Runtime's own CPU code for the operators the providers do not have (an error instead).
+//! ONNX Runtime's own CPU code is never used for an operator the providers do not have (an error that names it instead), unless `cpu`
+//! itself is in the list. There is no setting to allow it: no fallbacks.
 use crate::backend::{Backend, NetSpec, Output, Runner};
 use ort::ep::{self, ExecutionProvider};
 use ort::session::Session;
@@ -53,10 +54,14 @@ fn unknown(name: &str) -> String {
     )
 }
 
+/// A card provider may not hand operators to ONNX Runtime's CPU code; only a list that names `cpu` on purpose may run there.
+fn forbids_cpu_code(providers: &[String]) -> bool {
+    !providers.iter().any(|p| p == "cpu")
+}
+
 pub struct OrtBackend {
     providers: Vec<String>,
     library: String,
-    strict: bool,
     _env: ort::environment::Environment,
 }
 
@@ -97,7 +102,6 @@ impl OrtBackend {
         Ok(Self {
             providers,
             library,
-            strict: std::env::var("FSD_ORT_STRICT").is_ok_and(|v| v == "1"),
             _env: env,
         })
     }
@@ -137,8 +141,8 @@ impl Backend for OrtBackend {
             "ONNX Runtime from {} with providers {}{}",
             self.library,
             self.providers.join(", "),
-            if self.strict {
-                " (strict: no operator on ONNX Runtime's CPU code)"
+            if forbids_cpu_code(&self.providers) {
+                " (no operator on ONNX Runtime's CPU code)"
             } else {
                 ""
             }
@@ -155,7 +159,7 @@ impl Backend for OrtBackend {
             .map_err(|e| e.to_string())?
             .with_execution_providers(eps)
             .map_err(|e| format!("a provider could not be registered for {}: {e}", spec.key))?;
-        if self.strict {
+        if forbids_cpu_code(&self.providers) {
             b = b
                 .with_config_entry("session.disable_cpu_ep_fallback", "1")
                 .map_err(|e| e.to_string())?;
@@ -167,5 +171,19 @@ impl Backend for OrtBackend {
             session: Mutex::new(session),
             shape: spec.input_shape.iter().map(|&d| d as i64).collect(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forbids_cpu_code;
+
+    #[test]
+    fn cpu_code_is_forbidden_unless_cpu_is_asked_for() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(forbids_cpu_code(&l(&["cuda"])));
+        assert!(forbids_cpu_code(&l(&["tensorrt", "cuda"])));
+        assert!(!forbids_cpu_code(&l(&["cpu"])));
+        assert!(!forbids_cpu_code(&l(&["cuda", "cpu"])));
     }
 }

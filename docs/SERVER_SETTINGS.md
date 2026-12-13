@@ -17,7 +17,6 @@ Required: yes = you must set it in the Vast template, no = you don't. The image 
 | `FSD_BACKEND` | no | – | what runs depth and segmentation: `own` (the app's CPU engine) or `ort:<provider>[,<provider>…]` (ONNX Runtime, needs `ORT_DYLIB_PATH`). Providers: `cuda`, `tensorrt` (NVIDIA), `rocm`, `migraphx` (AMD), `openvino` (Intel), `directml` (Windows), `coreml` (Apple), `cpu`. A list is an order inside one session. A provider that cannot start stops the server |
 | `FSD_MODELS` | no | – | folder with the network files |
 | `ORT_DYLIB_PATH` | no | – | path of the ONNX Runtime library (`libonnxruntime.so`; its GPU build for `cuda`) |
-| `FSD_ORT_STRICT` | no | off | `1`: an operator the provider lacks is an error instead of ONNX Runtime's own CPU code |
 | `FSD_ADDR` | no | `0.0.0.0:8080` | listen address `host:port` |
 | `FSD_PRELOAD` | no | none | networks built at start, comma separated: depth `<outdoor\|indoor>-<small\|base>-<size>` (size a multiple of 14; the graph file must exist: small 196, 266, 518; base 518), segmentation `<height>x<width>` (multiples of 32, 32–2048). A network that does not build stops the start. Networks not listed are built on their first request |
 | `FSD_CONCURRENCY` | no | `1` | pictures processed at once |
