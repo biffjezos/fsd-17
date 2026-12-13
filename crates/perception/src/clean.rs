@@ -204,6 +204,43 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
     Ok(())
 }
 
+/// The undrawn pixels that connect to the picture's border through undrawn pixels: the open space around the scene, which is not filled
+/// (only holes inside the scene are).
+fn outside(w: usize, h: usize, drawn: impl Fn(usize) -> bool) -> Vec<bool> {
+    let mut out = vec![false; w * h];
+    let mut todo: Vec<usize> = Vec::new();
+    let push = |i: usize, out: &mut Vec<bool>, todo: &mut Vec<usize>| {
+        if !out[i] && !drawn(i) {
+            out[i] = true;
+            todo.push(i);
+        }
+    };
+    for x in 0..w {
+        push(x, &mut out, &mut todo);
+        push((h - 1) * w + x, &mut out, &mut todo);
+    }
+    for y in 0..h {
+        push(y * w, &mut out, &mut todo);
+        push(y * w + w - 1, &mut out, &mut todo);
+    }
+    while let Some(i) = todo.pop() {
+        let (x, y) = (i % w, i / w);
+        if x > 0 {
+            push(i - 1, &mut out, &mut todo);
+        }
+        if x + 1 < w {
+            push(i + 1, &mut out, &mut todo);
+        }
+        if y > 0 {
+            push(i - w, &mut out, &mut todo);
+        }
+        if y + 1 < h {
+            push(i + w, &mut out, &mut todo);
+        }
+    }
+    out
+}
+
 /// Squared distance of every pixel to the nearest pixel for which `on` is true (exact, Felzenszwalb and Huttenlocher), in pixels.
 fn distance_sq(w: usize, h: usize, on: impl Fn(usize) -> bool) -> Vec<f32> {
     const INF: f32 = 1e12;
@@ -312,6 +349,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
     let reach = (FILL_REACH * w) as f32 / lw as f32;
     let dist2 = distance_sq(w, h, |i| px[i * 4 + 3] > 0);
     let reach2 = reach * reach;
+    let open = outside(w, h, |i| px[i * 4 + 3] > 0);
     for y in 0..h {
         let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
         let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
@@ -325,7 +363,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
             let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
             let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(lw - 1);
-            if !drawn && dist2[o] > reach2 {
+            if !drawn && (dist2[o] > reach2 || open[o]) {
                 continue;
             }
             if drawn {
@@ -1142,5 +1180,27 @@ mod fill_tests {
         eprintln!("fringe pixels {}, mean distance {mean:.1} px (reach {reach}), std {sd:.2} px", d.len());
         assert!((mean / reach - 1.0).abs() <= 0.15, "reach changed: {mean} against {reach}");
         assert!(sd <= 1.0, "the outline is not smooth: std {sd}");
+    }
+}
+
+#[cfg(test)]
+mod outside_tests {
+    use super::outside;
+
+    #[test]
+    fn only_the_open_space_around_the_scene_counts_as_outside() {
+        // a 12 x 12 picture with a drawn ring (a frame) and a hole in its middle
+        let (w, h) = (12, 12);
+        let drawn = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            (3..=8).contains(&x) && (3..=8).contains(&y) && !((5..=6).contains(&x) && (5..=6).contains(&y))
+        };
+        let o = outside(w, h, drawn);
+        assert!(o[0] && o[w * h - 1] && o[2 * w + 2], "the space around the frame is outside");
+        assert!(!o[5 * w + 5], "a hole enclosed by drawn pixels is not outside");
+        assert!(!o[3 * w + 3], "drawn pixels are never outside");
+        // a gap in the frame opens the hole to the outside
+        let open = |i: usize| drawn(i) && i != 3 * w + 5 && i != 4 * w + 5;
+        assert!(outside(w, h, open)[5 * w + 5]);
     }
 }
