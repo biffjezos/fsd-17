@@ -47,9 +47,9 @@ struct Frame {
     /// without them, the samples of them, which of those samples are people). Vehicles are drawn from the newest picture only (they move, or are gone when the camera turns away) and are cut out of
     /// the picture as soon as the next one arrives.
     veh_pack: Option<(Vec<Vtx>, Vec<Vtx>, Vec<bool>)>,
-    /// The samples of this picture WITH its cars, trucks and buses (not people), kept as long as the picture is. Only the training pairs
-    /// use them: the render then still holds the side of a parked car that an earlier picture saw, so the real picture from a new place
-    /// shows the net what the unseen side of that car looked like. Drawing never uses them.
+    /// The samples of this picture WITH every object that blocks the view (vehicles, people, riders, bicycles), kept as long as the picture
+    /// is. Only the training pairs use them: the render then still holds the side of an object that an earlier picture saw, so the real
+    /// picture from a new place shows the net what its unseen side and what it hid looked like. Drawing never uses them.
     pair_v: Option<Vec<Vtx>>,
     /// the same surfaces on the card (made at the first drawing there; None inside = nothing to draw)
     #[cfg(feature = "gpu")]
@@ -631,14 +631,14 @@ fn make_frame(
         }
     }
     mesh.v = static_v.clone();
-    if veh_v.iter().zip(&person).any(|(v, p)| v.ok && !p) {
-        let mut with_cars = static_v.clone();
-        for (k, v) in with_cars.iter_mut().enumerate() {
-            if veh_v[k].ok && !person[k] {
+    if veh_v.iter().any(|v| v.ok) {
+        let mut with_things = static_v.clone();
+        for (k, v) in with_things.iter_mut().enumerate() {
+            if veh_v[k].ok {
                 *v = veh_v[k];
             }
         }
-        frame.pair_v = Some(with_cars);
+        frame.pair_v = Some(with_things);
     }
     if veh_v.iter().any(|v| v.ok) {
         // the vehicles of this picture are part of its surfaces while it is the newest
