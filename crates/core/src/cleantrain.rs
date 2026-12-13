@@ -26,6 +26,10 @@ pub const WORK_W_V1: usize = 128;
 pub const WORK_W: usize = 192;
 /// Channels of the hidden layers: 24 in the first network shape, 48 in the new one.
 pub const WIDTH_V1: usize = 24;
+/// Limits of a network file this build accepts (so a bad file cannot ask for gigabytes).
+pub const MAX_LAYERS: usize = 16;
+pub const MAX_CHANNELS: usize = 256;
+pub const MAX_DIL: usize = 32;
 pub const WIDTH: usize = 48;
 pub const DILATIONS: [usize; 8] = [1, 2, 4, 8, 4, 2, 1, 1];
 pub const LR: f32 = 1e-3;
@@ -160,7 +164,7 @@ impl Net {
         let n = u32_at(16)? as usize;
         let mut layers = Vec::new();
         let mut o = 20;
-        for _ in 0..n.min(64) {
+        for _ in 0..n.min(MAX_LAYERS + 1) {
             layers.push(Layer {
                 cin: u32_at(o)? as usize,
                 cout: u32_at(o + 4)? as usize,
@@ -169,17 +173,37 @@ impl Net {
             });
             o += 16;
         }
-        // the two shapes this build knows: 5 inputs (128 px pictures) and 9 inputs (with the kind of surface, 192 px pictures)
-        let known = [CH_IN_V1, CH_IN].iter().any(|&cin| {
-            let expect = layers_for(cin);
-            layers.len() == expect.len()
-                && layers
-                    .iter()
-                    .zip(&expect)
-                    .all(|(a, b)| (a.cin, a.cout, a.relu, a.dil) == (b.cin, b.cout, b.relu, b.dil))
-        });
-        if !known {
-            return Err("the file has another network shape than this build knows".into());
+        // any stack of layers is accepted, as long as it is a sound convolution chain this code can run: the file describes itself, so
+        // changing the width, depth or dilations needs no new server. Only the INPUT features (`pixel_input`) are fixed in code.
+        if !(2..=MAX_LAYERS).contains(&n) {
+            return Err(format!(
+                "the file has {n} layers, this build takes 2 to {MAX_LAYERS}"
+            ));
+        }
+        if ![CH_IN_V1, CH_IN].contains(&layers[0].cin) {
+            return Err(format!(
+                "the network reads {} input channels; this build makes {CH_IN_V1} or {CH_IN}",
+                layers[0].cin
+            ));
+        }
+        for (i, l) in layers.iter().enumerate() {
+            let chained = i == 0 || layers[i - 1].cout == l.cin;
+            let last = i + 1 == layers.len();
+            if !chained
+                || l.cout == 0
+                || l.cout > MAX_CHANNELS
+                || l.dil > MAX_DIL
+                || (last && (l.cout != 3 || l.relu))
+            {
+                return Err(format!(
+                    "layer {} ({} -> {} channels, dilation {}, relu {}) is not a valid layer of a cleaning network (channels chain, at most {MAX_CHANNELS}, dilation at most {MAX_DIL}, the last layer gives 3 colours without relu)",
+                    i + 1,
+                    l.cin,
+                    l.cout,
+                    l.dil,
+                    l.relu
+                ));
+            }
         }
         let count = param_count(&layers);
         if b.len() != o + count * 4 {
@@ -643,6 +667,45 @@ mod tests {
         assert_eq!((group_of(0), group_of(255)), (None, None));
         // the new shape trains and runs end to end on the synthetic pairs (class alpha 255 = unknown kind)
         assert!(Net::from_bytes(&n.to_bytes()).is_ok());
+    }
+
+    #[test]
+    fn any_sound_layer_stack_loads_and_a_broken_one_is_refused() {
+        let mut layers = layers_for(CH_IN);
+        layers.truncate(3);
+        layers[0].cout = 64;
+        layers[1] = Layer {
+            cin: 64,
+            cout: 32,
+            relu: true,
+            dil: 3,
+        };
+        layers[2] = Layer {
+            cin: 32,
+            cout: 3,
+            relu: false,
+            dil: 1,
+        };
+        let mut n = Net::fresh();
+        n.params = vec![0.01; param_count(&layers)];
+        n.adam = Adam::new(n.params.len());
+        n.layers = layers.clone();
+        let m = Net::from_bytes(&n.to_bytes()).expect("a different width and depth loads");
+        assert_eq!((m.layers.len(), m.params.len()), (3, param_count(&layers)));
+        // broken stacks: not chained, wrong last layer, too wide, a single layer
+        for bad in 0..4 {
+            let mut l = layers.clone();
+            match bad {
+                0 => l[1].cin = 60,
+                1 => l[2].cout = 4,
+                2 => l[0].cout = 1000,
+                _ => l.truncate(1),
+            }
+            let mut n = Net::fresh();
+            n.params = vec![0.0; param_count(&l)];
+            n.layers = l;
+            assert!(Net::from_bytes(&n.to_bytes()).is_err(), "case {bad}");
+        }
     }
 
     #[test]
