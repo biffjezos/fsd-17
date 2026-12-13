@@ -19,7 +19,7 @@ use birdseye_core::cleantrain::{
     P, RNG_START,
 };
 use birdseye_core::cleanwire;
-use birdseye_core::convnet::{Layer, Loss};
+use birdseye_core::convnet::Layer;
 use js_sys::Uint8Array;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -744,10 +744,11 @@ async fn one_step() -> Result<bool, String> {
     };
     let t0 = now();
     let on_card = crate::local_card();
+    let kind = with(|c| c.net.loss());
     let loss = if on_card {
         let g = gpu_ready().await?;
         GPU_BUSY.with(|b| b.set(true));
-        let r = g.step((&x, &t, &m), Loss::L1, LR).await;
+        let r = g.step((&x, &t, &m), kind, LR).await;
         GPU_BUSY.with(|b| b.set(false));
         r?
     } else {

@@ -322,6 +322,11 @@ impl Trainer {
         self.card_busy.store(true, Relaxed);
         let mut done = 0u64;
         let cin = (layers[0].cin, layers.last().map_or(3, |l| l.cout));
+        let kind = if cleantrain::is_diffusion(layers[0].cin) {
+            birdseye_core::convnet::Loss::L2
+        } else {
+            birdseye_core::convnet::Loss::L1
+        };
         while self.run.load(Relaxed) && !self.quit.load(Relaxed) {
             let batch = cleantrain::next_batch(&lock(&self.pairs), rng, cin);
             let Some((x, t, m)) = batch else {
@@ -334,7 +339,7 @@ impl Trainer {
                 continue;
             };
             let t0 = Instant::now();
-            let loss = match block_on(g.step((&x, &t, &m), birdseye_core::convnet::Loss::L1, LR)) {
+            let loss = match block_on(g.step((&x, &t, &m), kind, LR)) {
                 Ok(l) => l,
                 Err(e) => {
                     self.fail(&format!("a training step on the card failed: {e}"));

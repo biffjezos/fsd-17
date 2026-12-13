@@ -160,11 +160,12 @@ async fn info(State(app): State<Shared>) -> Response {
         .collect::<Vec<_>>()
         .join(",");
     let body = format!(
-        "{{\"server\":{},\"build\":{},\"clean_inputs\":[{},{}],\"clean_wire\":{},\"backend\":{},\"describe\":{},\"loaded\":[{}],\"max_body\":{}}}",
+        "{{\"server\":{},\"build\":{},\"clean_inputs\":[{},{},{}],\"clean_wire\":{},\"backend\":{},\"describe\":{},\"loaded\":[{}],\"max_body\":{}}}",
         json_str(concat!("fsd-server ", env!("CARGO_PKG_VERSION"))),
         json_str(&std::env::var("FSD_BUILD").unwrap_or_else(|_| "unknown".into())),
         birdseye_core::cleantrain::CH_IN_V1,
         birdseye_core::cleantrain::CH_IN,
+        birdseye_core::cleantrain::CH_IN_DIFF,
         birdseye_core::cleanwire::VERSION,
         json_str(&app.service.backend.id()),
         json_str(&app.service.backend.describe()),

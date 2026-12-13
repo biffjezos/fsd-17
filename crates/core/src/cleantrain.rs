@@ -21,6 +21,34 @@ pub const CH_IN_V1: usize = 5;
 pub const NGROUPS: usize = 4;
 /// Input channels of the current shape: the first five and one per kind of surface.
 pub const CH_IN: usize = CH_IN_V1 + NGROUPS;
+/// A diffusion network reads five more channels: the noisy correction (three colours and the depth) and the noise level. It starts every
+/// hole from noise and denoises it in a few passes, guided by the render around it, so the hole gets TEXTURE, not an average colour.
+pub const CH_DIFF: usize = 5;
+pub const CH_IN_DIFF: usize = CH_IN + CH_DIFF;
+/// The correction (in 0..1 units of the picture) is multiplied by this before it is diffused, so it spans about -1..1.
+const RES: f32 = 2.0;
+/// Noise levels used in training (the cosine schedule: alpha_bar = cos^2(t pi / 2)) and the number of denoising passes at use.
+const T_MIN: f32 = 0.02;
+const T_MAX: f32 = 0.98;
+pub const SAMPLE_STEPS: usize = 8;
+
+pub fn is_diffusion(cin: usize) -> bool {
+    cin == CH_IN_DIFF
+}
+
+fn alpha_bar(t: f32) -> f32 {
+    let c = (t * std::f32::consts::FRAC_PI_2).cos();
+    c * c
+}
+
+/// A standard normal number from a counter (the same counter always gives the same number: the noise of a place does not flicker).
+fn gauss_at(key: u64) -> f32 {
+    let mut s = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xd1b5_4a32_d192_ed03;
+    let u = |s: &mut u64| ((rand(s) >> 40) as f32 + 1.0) / 16_777_218.0;
+    rand(&mut s);
+    let (a, b) = (u(&mut s), u(&mut s));
+    (-2.0 * a.ln()).sqrt() * (2.0 * std::f32::consts::PI * b).cos()
+}
 /// Width (pixels) of the pictures a network works on: the first shape 128, the current one 192.
 pub const WORK_W_V1: usize = 128;
 pub const WORK_W: usize = 192;
@@ -74,7 +102,7 @@ pub fn alpha_of(group: usize) -> u8 {
 }
 
 pub fn layers() -> Vec<Layer> {
-    layers_unet(CH_IN)
+    layers_unet(CH_IN_DIFF)
 }
 
 pub fn layers_for(cin: usize) -> Vec<Layer> {
@@ -143,7 +171,11 @@ pub struct Net {
 
 impl Net {
     pub fn fresh() -> Self {
-        let layers = layers();
+        Self::from_layers(layers())
+    }
+
+    /// A network of this shape with start weights.
+    pub fn from_layers(layers: Vec<Layer>) -> Self {
         let mut rng = Lcg(NET_SEED);
         let mut params = Vec::with_capacity(param_count(&layers));
         let last = layers.len() - 1;
@@ -228,9 +260,9 @@ impl Net {
                 "the file has {n} layers, this build takes 2 to {MAX_LAYERS}"
             ));
         }
-        if ![CH_IN_V1, CH_IN].contains(&layers[0].cin) {
+        if ![CH_IN_V1, CH_IN, CH_IN_DIFF].contains(&layers[0].cin) {
             return Err(format!(
-                "the network reads {} input channels; this build makes {CH_IN_V1} or {CH_IN}",
+                "the network reads {} input channels; this build makes {CH_IN_V1}, {CH_IN} or {CH_IN_DIFF}",
                 layers[0].cin
             ));
         }
@@ -256,6 +288,7 @@ impl Net {
                 || l.cout > MAX_CHANNELS
                 || l.dil > MAX_DIL
                 || (last && (!(3..=4).contains(&l.cout) || l.relu))
+                || (last && is_diffusion(layers[0].cin) && l.cout != 4)
             {
                 return Err(format!(
                     "layer {} ({} -> {} channels, dilation {}, relu {}) is not a valid layer of a cleaning network (channels chain, at most {MAX_CHANNELS}, dilation at most {MAX_DIL}, the last layer gives 3 colours, or 3 colours and a depth, without relu)",
@@ -295,18 +328,29 @@ impl Net {
 
     /// One CPU training step on a batch from `next_batch`: the loss before the update.
     pub fn train_step(&mut self, (x, t, m): (&[f32], &[f32], &[f32]), lr: f32) -> f32 {
+        let kind = self.loss();
         let loss = fast::train_step(
             &self.layers,
             &mut self.params,
             &mut self.adam,
             (x, t, m),
-            Loss::L1,
+            kind,
             lr,
             BATCH,
             P,
         );
         self.steps += 1;
         loss
+    }
+
+    /// What the network is trained on: a diffusion network predicts the clean correction (squared error); the first shapes the correction
+    /// itself (absolute error).
+    pub fn loss(&self) -> Loss {
+        if is_diffusion(self.cin()) {
+            Loss::L2
+        } else {
+            Loss::L1
+        }
     }
 }
 
@@ -496,7 +540,74 @@ pub fn next_batch(
         let flip = rand(rng) & 1 == 1;
         put_crop(s, (cx, cy), flip, slot, (cin, co), &mut x, &mut t);
     }
+    if is_diffusion(cin) {
+        add_noise(&mut x, &mut t, BATCH, rng);
+    }
     Some((x, t, vec![1.0; BATCH * P * P]))
+}
+
+/// Turns a batch of corrections `t` (4 channels) into diffusion training data: the target becomes the clean scaled correction x0, and the
+/// extra input channels get the correction with noise of a random level and that level.
+fn add_noise(x: &mut [f32], t: &mut [f32], b: usize, rng: &mut u64) {
+    let cin = CH_IN_DIFF;
+    let pp = P * P;
+    for slot in 0..b {
+        let tt = T_MIN + (T_MAX - T_MIN) * (rand(rng) >> 40) as f32 / 16_777_216.0;
+        let ab = alpha_bar(tt);
+        let (sa, sn) = (ab.sqrt(), (1.0 - ab).sqrt());
+        for c in 0..4 {
+            for o in 0..pp {
+                let at = (slot * 4 + c) * pp + o;
+                let x0 = (t[at] * RES).clamp(-1.0, 1.0);
+                t[at] = x0;
+                let eps = gauss_at(rand(rng));
+                x[(slot * cin + CH_IN + c) * pp + o] = sa * x0 + sn * eps;
+            }
+        }
+        for o in 0..pp {
+            x[(slot * cin + CH_IN + 4) * pp + o] = tt - 0.5;
+        }
+    }
+}
+
+/// What the network gives for `x` (b pictures of side `p`, the first `CH_IN` channels filled, the others zero): the correction of every
+/// pixel (colours and depth, in the units of the picture, not scaled). A diffusion network starts from noise that depends only on the
+/// pixel's place and denoises it in `SAMPLE_STEPS` deterministic passes (DDIM); the first shapes just run once.
+pub fn infer_any(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
+    let cin = layers[0].cin;
+    if !is_diffusion(cin) {
+        return fast::infer(layers, params, x, b, p);
+    }
+    let pp = p * p;
+    let mut x = x.to_vec();
+    let mut xt: Vec<f32> = (0..b * 4 * pp)
+        .map(|k| gauss_at(((k % (4 * pp)) as u64) | 1 << 40))
+        .collect();
+    let level = |i: usize| T_MAX - (T_MAX - T_MIN) * i as f32 / (SAMPLE_STEPS - 1) as f32;
+    let mut x0 = vec![0.0f32; b * 4 * pp];
+    for i in 0..SAMPLE_STEPS {
+        let tt = level(i);
+        for slot in 0..b {
+            for c in 0..4 {
+                let (from, to) = ((slot * 4 + c) * pp, (slot * cin + CH_IN + c) * pp);
+                x[to..to + pp].copy_from_slice(&xt[from..from + pp]);
+            }
+            x[(slot * cin + CH_IN + 4) * pp..][..pp].fill(tt - 0.5);
+        }
+        let y = fast::infer(layers, params, &x, b, p);
+        for (o, v) in x0.iter_mut().zip(&y) {
+            *o = v.clamp(-1.0, 1.0);
+        }
+        if i + 1 == SAMPLE_STEPS {
+            break;
+        }
+        let (ab, ab2) = (alpha_bar(tt), alpha_bar(level(i + 1)));
+        for k in 0..xt.len() {
+            let eps = (xt[k] - ab.sqrt() * x0[k]) / (1.0 - ab).sqrt();
+            xt[k] = ab2.sqrt() * x0[k] + (1.0 - ab2).sqrt() * eps;
+        }
+    }
+    x0.iter().map(|v| v / RES).collect()
 }
 
 pub struct Score {
@@ -547,7 +658,7 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
             let (s, pos) = pick(k0 + slot);
             put_crop(s, pos, false, slot, (cin, co), &mut x, &mut t);
         }
-        let y = fast::infer(layers, params, &x, b, P);
+        let y = infer_any(layers, params, &x, b, P);
         for slot in 0..b {
             let mut pr = vec![0.0; 3 * P * P];
             let mut tr = vec![0.0; 3 * P * P];
@@ -678,7 +789,7 @@ pub fn clean_whole_rgbd(layers: &[Layer], params: &[f32], s: &Sample) -> (Vec<u8
             }
         }
     }
-    let y = fast::infer(layers, params, &x, 1, p);
+    let y = infer_any(layers, params, &x, 1, p);
     let mut out = vec![0u8; s.w * s.h * 3];
     let mut depth = if co > 3 {
         vec![0u8; s.w * s.h]
@@ -722,8 +833,8 @@ mod tests {
     #[test]
     fn the_new_shape_reads_the_kind_of_surface_and_the_old_files_still_load() {
         let n = Net::fresh();
-        assert_eq!((n.cin(), n.work_w()), (CH_IN, WORK_W));
-        assert_eq!(n.params.len(), 527_140);
+        assert_eq!((n.cin(), n.work_w()), (CH_IN_DIFF, WORK_W));
+        assert_eq!(n.params.len(), 528_220);
         // a file of the first shape (the one that ships with the page) still loads, with its own input and width
         let old = Net::from_bytes(include_bytes!(
             "../../../web/trained/fsd-cleaning-network.fsdclean"
@@ -845,7 +956,7 @@ mod tests {
             let (w, h, r, d, t) = synthetic_pair(k);
             assert!(pairs.add((w, h), &r, &d, &t, false));
         }
-        let mut net = Net::fresh();
+        let mut net = Net::from_layers(layers_for(CH_IN));
         let before = score(&pairs, &net.layers, &net.params, false).expect("held-out pairs exist");
         let mut rng = RNG_START;
         for _ in 0..40 {
@@ -871,7 +982,7 @@ mod tests {
             let (w, h, r, d, t) = synthetic_pair(k);
             assert!(pairs.add((w, h), &r, &d, &t, false));
         }
-        let mut net = Net::fresh();
+        let mut net = Net::from_layers(layers_for(CH_IN));
         let mut rng = RNG_START;
         for _ in 0..150 {
             let (x, t, m) = next_batch(&pairs, &mut rng, (CH_IN, 4)).expect("enough pairs");
@@ -895,6 +1006,101 @@ mod tests {
             mean_err < 10.0,
             "the depth is {mean_err} away from the true 130 on average"
         );
+    }
+
+    /// A small diffusion net (the real input and output shape, few weights) for the tests.
+    fn small_diffusion_net() -> Net {
+        let l = |cin, cout, dil, relu| Layer {
+            cin,
+            cout,
+            relu,
+            dil,
+            scale: 0,
+            skip: 0,
+        };
+        Net::from_layers(vec![
+            l(CH_IN_DIFF, 24, 1, true),
+            l(24, 24, 2, true),
+            l(24, 24, 1, true),
+            l(24, 4, 1, false),
+        ])
+    }
+
+    // Limits written before the run: the diffusion batch holds the clean scaled correction as target, the noise level as the last input
+    // channel, and a noisy correction whose noise grows with the level; sampling is deterministic and bounded.
+    #[test]
+    fn a_diffusion_batch_has_the_clean_target_noise_and_level() {
+        let mut pairs = Pairs::new(usize::MAX);
+        for k in 0..110 {
+            let (w, h, r, d, t) = synthetic_pair(k);
+            assert!(pairs.add((w, h), &r, &d, &t, false));
+        }
+        let mut rng = RNG_START;
+        let (x, t, _) = next_batch(&pairs, &mut rng, (CH_IN_DIFF, 4)).expect("enough pairs");
+        let pp = P * P;
+        assert_eq!(x.len(), BATCH * CH_IN_DIFF * pp);
+        for slot in 0..BATCH {
+            let level = x[(slot * CH_IN_DIFF + CH_IN + 4) * pp] + 0.5;
+            assert!((T_MIN..=T_MAX).contains(&level), "level {level}");
+            let (sa, sn) = (alpha_bar(level).sqrt(), (1.0 - alpha_bar(level)).sqrt());
+            // the noise left after taking out the signal has unit size on average
+            let mut var = 0.0;
+            for c in 0..4 {
+                for o in 0..pp {
+                    let x0 = t[(slot * 4 + c) * pp + o];
+                    assert!((-1.0..=1.0).contains(&x0));
+                    let e = (x[(slot * CH_IN_DIFF + CH_IN + c) * pp + o] - sa * x0) / sn.max(1e-3);
+                    var += e * e / (4 * pp) as f32;
+                }
+            }
+            assert!(
+                (0.8..1.25).contains(&var),
+                "noise variance {var} at level {level}"
+            );
+        }
+        // the shift of the synthetic world (30 of 255 on red) is 0.235 after scaling
+        let red = t[..pp].iter().sum::<f32>() / pp as f32;
+        assert!((0.15..0.3).contains(&red), "red target {red}");
+    }
+
+    // The point of the diffusion shape: after training, the net's SAMPLE (from noise, guided by the render) is close to the real picture
+    // inside the holes. Limit written before: the sampled pictures' error on the held-out pairs is below 0.6 of the raw render's.
+    #[test]
+    fn a_small_diffusion_net_learns_to_sample_the_correction() {
+        let mut pairs = Pairs::new(usize::MAX);
+        for k in 0..110 {
+            let (w, h, r, d, t) = synthetic_pair(k);
+            assert!(pairs.add((w, h), &r, &d, &t, false));
+        }
+        let mut net = small_diffusion_net();
+        let before = score(&pairs, &net.layers, &net.params, false).expect("held-out pairs exist");
+        let mut rng = RNG_START;
+        for _ in 0..400 {
+            let (x, t, m) = next_batch(&pairs, &mut rng, (CH_IN_DIFF, 4)).expect("enough pairs");
+            net.train_step((&x, &t, &m), 3e-3);
+        }
+        let after = score(&pairs, &net.layers, &net.params, false).expect("score");
+        assert!(
+            after.cleaned < 0.6 * before.raw,
+            "sampled {} against raw {}",
+            after.cleaned,
+            before.raw
+        );
+        // the same input gives the same sample (the noise belongs to the place)
+        let (w, h, r, d, t) = synthetic_pair(3);
+        let s = Sample {
+            seq: 0,
+            far: false,
+            w,
+            h,
+            render: r,
+            depth: d,
+            truth: t,
+        };
+        let (a, da) = clean_whole_rgbd(&net.layers, &net.params, &s);
+        let (b, db) = clean_whole_rgbd(&net.layers, &net.params, &s);
+        assert!(a == b && da == db);
+        assert_eq!(da.len(), w * h);
     }
 
     #[test]
