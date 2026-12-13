@@ -1774,6 +1774,10 @@ async fn gpu_matrix_probe(report: &mut String) -> Result<(), JsValue> {
 
 /// How long the live loop rests after a picture, as a multiple of the time the picture took (setting Power).
 fn power_rest() -> f64 {
+    // nothing heavy runs on this device when the networks are on the remote server: a rest would only slow the pictures down
+    if remote::wanted() {
+        return 0.0;
+    }
     match settings::get("power").as_str() {
         "full" => 0.0,
         "saving" => 3.0,
