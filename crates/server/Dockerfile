@@ -30,7 +30,9 @@ COPY --from=build /src/crates/server/target/release/fsd-server /usr/local/bin/fs
 COPY crates/server/models.txt /opt/fsd/models.txt
 COPY crates/server/scripts /opt/fsd/scripts
 COPY web/models /opt/fsd/graphs
-ENV FSD_MODEL_LIST=/opt/fsd/models.txt
+ARG FSD_BUILD=unknown
+ENV FSD_MODEL_LIST=/opt/fsd/models.txt \
+    FSD_BUILD=$FSD_BUILD
 EXPOSE 8080
 # FSD_TOKEN and FSD_ORIGIN have no default and the server refuses to start without them. FSD_FETCH names the networks to download
 # (default: outdoor-small segformer); FSD_PRELOAD the ones to build at start, so a card that does not work stops the container.

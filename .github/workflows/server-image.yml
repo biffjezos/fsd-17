@@ -26,6 +26,7 @@ jobs:
           context: .
           file: crates/server/Dockerfile
           push: true
+          build-args: FSD_BUILD=${{ steps.short.outputs.sha }}
           # a tag that is new for every build: a host that cached `latest` cannot reuse an old image under it
           tags: |
             ghcr.io/${{ github.repository_owner }}/fsd-server:latest

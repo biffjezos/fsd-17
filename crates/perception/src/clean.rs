@@ -594,6 +594,17 @@ async fn server_run() {
     let started: Result<(), String> = async {
         // the server trains what THIS page has (the loaded file or the fresh network), never a network of its own from an earlier run:
         // stop whatever it is doing, replace its network with ours, then start
+        // an old server cannot hold this network: say so before sending anything
+        let cin = with(|c| c.net.cin());
+        let info = srv("GET", "/v1/info", None).await?;
+        let info = js_sys::JSON::parse(&body_text(info).await?).map_err(|_| "the server's /v1/info is not JSON".to_string())?;
+        let inputs = js_sys::Reflect::get(&info, &"clean_inputs".into()).ok().map(|v| js_sys::Array::from(&v)).map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
+        let build = js_sys::Reflect::get(&info, &"build".into()).ok().and_then(|v| v.as_string()).unwrap_or_else(|| "unknown".into());
+        if !inputs.contains(&(cin as f64)) {
+            return Err(format!(
+                "this server (build {build}) is too old for the network loaded here ({cin} inputs): start a new instance from the newest image (ghcr.io/<owner>/fsd-server:latest, tags are the commit ids)"
+            ));
+        }
         let r = srv("POST", "/v1/train/control?run=0", None).await?;
         take_status(&body_text(r).await?)?;
         let bytes = with(|c| c.net.to_bytes());
