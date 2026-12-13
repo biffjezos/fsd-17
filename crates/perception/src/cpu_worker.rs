@@ -330,7 +330,8 @@ mod worker_side {
                     .collect();
                 let name = get(&data, "name").as_string().unwrap_or_default();
                 let extra = get(&data, "extra");
-                let extra = (!extra.is_undefined()).then(|| js_sys::Uint8Array::new(&extra).to_vec());
+                let extra =
+                    (!extra.is_undefined()).then(|| js_sys::Uint8Array::new(&extra).to_vec());
                 let planned = Model::from_parts(&bytes, extra.as_deref())
                     .and_then(|m| Plan::from_model(m, &shape))
                     .map_err(|e| format!("{name}: {e}"));

@@ -347,7 +347,9 @@ impl Net {
             .into());
         }
         if let Some(c) = labels.iter().find(|&&c| c >= 19) {
-            return Err(format!("the remote server answered class {c}, the classes are 0 to 18").into());
+            return Err(
+                format!("the remote server answered class {c}, the classes are 0 to 18").into(),
+            );
         }
         Ok(labels)
     }
@@ -471,7 +473,9 @@ impl Net {
         if let Some((spec, _)) = &self.remote {
             return match spec.kind {
                 birdseye_core::fsdp::Kind::Depth => self.remote_depth(&input).await,
-                birdseye_core::fsdp::Kind::Seg => Err("a remote segmentation pass answers classes: use remote_labels".into()),
+                birdseye_core::fsdp::Kind::Seg => {
+                    Err("a remote segmentation pass answers classes: use remote_labels".into())
+                }
             };
         }
         let p = self.acquire().await;

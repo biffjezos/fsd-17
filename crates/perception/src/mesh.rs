@@ -86,8 +86,19 @@ impl Raster {
 
     /// A rasteriser that continues a picture drawn before (its colours and view distances), to add more surfaces to it.
     pub fn from_parts(w: usize, h: usize, px: Vec<u8>, zb: Vec<f32>) -> Self {
-        assert!(px.len() == w * h * 4 && zb.len() == w * h, "picture and depth buffer do not match the size");
-        Self { w, h, px, zb, who: vec![0; w * h], tris: 0, classes: false }
+        assert!(
+            px.len() == w * h * 4 && zb.len() == w * h,
+            "picture and depth buffer do not match the size"
+        );
+        Self {
+            w,
+            h,
+            px,
+            zb,
+            who: vec![0; w * h],
+            tris: 0,
+            classes: false,
+        }
     }
 
     #[inline]
@@ -188,7 +199,6 @@ impl Raster {
             }
         }
     }
-
 }
 
 #[cfg(test)]
@@ -257,13 +267,33 @@ mod tests {
         let near = 5 * w + 5;
         px[near * 4..near * 4 + 4].copy_from_slice(&[9, 9, 9, 255]);
         zb[near] = 2.0;
-        let v = |x: f32, y: f32| Vtx { p: [x, y, 0.0], col: [200, 100, 50], g: 0, ok: true };
-        let m = Mesh { nx: 2, ny: 2, v: vec![v(0.0, 0.0), v(30.0, 0.0), v(0.0, 30.0), v(30.0, 30.0)], cut_r: vec![false; 4], cut_d: vec![false; 4], skip: vec![] };
+        let v = |x: f32, y: f32| Vtx {
+            p: [x, y, 0.0],
+            col: [200, 100, 50],
+            g: 0,
+            ok: true,
+        };
+        let m = Mesh {
+            nx: 2,
+            ny: 2,
+            v: vec![v(0.0, 0.0), v(30.0, 0.0), v(0.0, 30.0), v(30.0, 30.0)],
+            cut_r: vec![false; 4],
+            cut_d: vec![false; 4],
+            skip: vec![],
+        };
         let proj = |p: [f32; 3]| Some([p[0], p[1], 6.0]);
         let mut r = Raster::from_parts(w, h, px, zb);
         r.mesh(0, 1.0, &m, &proj);
-        assert_eq!(&r.px[near * 4..near * 4 + 4], &[9, 9, 9, 255], "a nearer surface was overwritten");
+        assert_eq!(
+            &r.px[near * 4..near * 4 + 4],
+            &[9, 9, 9, 255],
+            "a nearer surface was overwritten"
+        );
         let o = 20 * w + 20;
-        assert_eq!(&r.px[o * 4..o * 4 + 4], &[200, 100, 50, 255], "the hole was not filled");
+        assert_eq!(
+            &r.px[o * 4..o * 4 + 4],
+            &[200, 100, 50, 255],
+            "the hole was not filled"
+        );
     }
 }

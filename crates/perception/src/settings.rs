@@ -221,18 +221,12 @@ pub fn set(key: &str, value: &str) -> bool {
         Some(st) => {
             if let Err(e) = st.set_item(&storage_key(key), value) {
                 crate::status(
-                    &format!(
-                        "NOT SAVED: {key} ({}).",
-                        crate::err_text(&e)
-                    ),
+                    &format!("NOT SAVED: {key} ({}).", crate::err_text(&e)),
                     true,
                 );
             }
         }
-        None => crate::status(
-            &format!("NOT SAVED: no storage for {key}."),
-            true,
-        ),
+        None => crate::status(&format!("NOT SAVED: no storage for {key}."), true),
     }
     true
 }

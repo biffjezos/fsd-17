@@ -64,7 +64,12 @@ fn show(on: bool) {
 
 /// Connects the pop-up's buttons (called once at start).
 pub(crate) fn wire() {
-    for (id, yes) in [("of-yes", true), ("of-no", false), ("of-close", false), ("obackdrop", false)] {
+    for (id, yes) in [
+        ("of-yes", true),
+        ("of-no", false),
+        ("of-close", false),
+        ("obackdrop", false),
+    ] {
         let c = Closure::<dyn FnMut()>::new(move || answer(yes));
         if let Some(e) = doc()
             .get_element_by_id(id)
@@ -126,7 +131,10 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
     let net = crate::loaded_net();
     if let Some(net) = net {
         let ms = net.bench_ms().await?;
-        note(&format!("Speed test: one {} depth pass takes {ms:.0} ms on this machine.", depth_name(cur)));
+        note(&format!(
+            "Speed test: one {} depth pass takes {ms:.0} ms on this machine.",
+            depth_name(cur)
+        ));
         if log_only {
             let p = |i: usize| ms * DEPTH_GMAC[i] / DEPTH_GMAC[cur];
             note(&format!(
@@ -135,7 +143,11 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
                 p(2),
                 p(3)
             ));
-        } else if let Some((i, pred)) = birdseye_core::sched::offer_size(&DEPTH_GMAC, cur, ms, offer_ms(), &|i| declined(&format!("d{i}"))) {
+        } else if let Some((i, pred)) =
+            birdseye_core::sched::offer_size(&DEPTH_GMAC, cur, ms, offer_ms(), &|i| {
+                declined(&format!("d{i}"))
+            })
+        {
             let base = i == 3;
             let text = format!(
                 "This device runs the {} depth network at {ms:.0} ms per picture. The {} network should take about {pred:.0} ms (predicted from the work, not measured) and draws sharper surfaces.{}",
@@ -147,7 +159,13 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
                     ""
                 }
             );
-            if ask(&format!("Use the {} depth network?", depth_name(i)), &text, "Use it").await {
+            if ask(
+                &format!("Use the {} depth network?", depth_name(i)),
+                &text,
+                "Use it",
+            )
+            .await
+            {
                 settings::set("depthsize", &i.to_string());
                 sync_groups();
                 apply("depthsize");
@@ -163,10 +181,19 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
     // segmentation
     let cur = settings::index("segsize");
     if let Some(ms) = seg::bench_ms().await? {
-        note(&format!("Speed test: one segmentation pass takes {ms:.0} ms on this machine."));
+        note(&format!(
+            "Speed test: one segmentation pass takes {ms:.0} ms on this machine."
+        ));
         if log_only {
-            note(&format!("Predicted from that: 384×768 {:.0} ms.", ms * SEG_GMAC[1] / SEG_GMAC[cur]));
-        } else if let Some((i, pred)) = birdseye_core::sched::offer_size(&SEG_GMAC, cur, ms, offer_ms(), &|i| declined(&format!("s{i}"))) {
+            note(&format!(
+                "Predicted from that: 384×768 {:.0} ms.",
+                ms * SEG_GMAC[1] / SEG_GMAC[cur]
+            ));
+        } else if let Some((i, pred)) =
+            birdseye_core::sched::offer_size(&SEG_GMAC, cur, ms, offer_ms(), &|i| {
+                declined(&format!("s{i}"))
+            })
+        {
             let text = format!(
                 "This device runs the 192×384 segmentation network at {ms:.0} ms per picture. The 384×768 network should take about {pred:.0} ms (predicted) and finds people, bikes and signs the small one misses."
             );
@@ -185,4 +212,3 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
 fn depth_name(i: usize) -> &'static str {
     ["196 px", "266 px", "518 px", "518 px Base"][i.min(3)]
 }
-

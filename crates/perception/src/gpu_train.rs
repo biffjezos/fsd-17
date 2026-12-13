@@ -1,8 +1,8 @@
 //! The card trainer lives in `fsd-gputrain` (shared with the compute server); the browser self-test stays here.
-pub use fsd_gputrain::{GpuNet, Signal};
 use birdseye_core::convnet::{
     backward, forward, loss_and_dy, mask_denom_co, param_count, toy_problem, Adam, Layer, Loss,
 };
+pub use fsd_gputrain::{GpuNet, Signal};
 
 /// Browser self-test: the same toy problem trained on the card and by the CPU reference (a net of `width` channels with `extra` more hidden
 /// layers, like the trainer's sizes); the report says how far apart the losses and the weights are. `Err` when the loss did not fall or
@@ -16,7 +16,14 @@ pub async fn self_test(
 ) -> Result<String, String> {
     if unet {
         // the cleaning network's own shape (scales, skip connections, a depth output), on a small picture
-        return run_self_test(birdseye_core::cleantrain::layers_unet(6), 2, 16, steps, tolerance).await;
+        return run_self_test(
+            birdseye_core::cleantrain::layers_unet(6),
+            2,
+            16,
+            steps,
+            tolerance,
+        )
+        .await;
     }
     let mut layers = vec![
         Layer {

@@ -8,8 +8,7 @@ use std::collections::HashMap;
 const WEIGHTS: &str = "segformer_cityscapes_b0.onnx";
 
 /// (name, landscape height, landscape width) of the size tiers. The portrait network is the same size turned around.
-const TIERS: [(&str, usize, usize); 2] =
-    [("192x384", 192, 384), ("384x768", 384, 768)];
+const TIERS: [(&str, usize, usize); 2] = [("192x384", 192, 384), ("384x768", 384, 768)];
 
 pub const CLASSES: [&str; 19] = [
     "road",
@@ -234,9 +233,12 @@ pub async fn prepare(portrait: bool) -> Result<(), JsValue> {
 pub async fn bench_ms() -> Result<Option<f64>, JsValue> {
     let t = tier();
     let net = SEG.with(|s| {
-        s.borrow()
-            .as_ref()
-            .and_then(|st| st.nets.iter().find(|((x, _), _)| *x == t).map(|(_, n)| n.clone()))
+        s.borrow().as_ref().and_then(|st| {
+            st.nets
+                .iter()
+                .find(|((x, _), _)| *x == t)
+                .map(|(_, n)| n.clone())
+        })
     });
     match net {
         Some(n) => n.bench_ms().await.map(Some),

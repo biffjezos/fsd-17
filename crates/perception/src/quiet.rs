@@ -150,10 +150,7 @@ fn ensure_player() -> bool {
         return true;
     }
     let Some(list) = saved_playlist() else {
-        status(
-            "Set a playlist first (Settings, Views, Quiet)",
-            true,
-        );
+        status("Set a playlist first (Settings, Views, Quiet)", true);
         crate::open_settings();
         crate::show_view_settings(5);
         return false;

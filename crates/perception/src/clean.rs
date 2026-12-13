@@ -15,8 +15,8 @@
 use crate::gpu_train::GpuNet;
 use crate::{doc, el, err_text, get, now, set_class, settings, sleep, win};
 use birdseye_core::cleantrain::{
-    base_of, clean_whole, is_test, near_test, next_batch, report, Net, Pairs, Sample, BATCH, LR, MIN_TRAIN,
-    P, RNG_START,
+    base_of, clean_whole, is_test, near_test, next_batch, report, Net, Pairs, Sample, BATCH, LR,
+    MIN_TRAIN, P, RNG_START,
 };
 use birdseye_core::cleanwire;
 use birdseye_core::convnet::Layer;
@@ -143,7 +143,9 @@ pub(crate) fn ensure_model() {
         LOADING.with(|l| l.set(false));
         match res {
             Ok(Some(b)) => match Net::from_bytes(&b) {
-                Ok(n) if n.steps == 0 => crate::status("Server network not trained yet. Start training.", true),
+                Ok(n) if n.steps == 0 => {
+                    crate::status("Server network not trained yet. Start training.", true)
+                }
                 Ok(n) => {
                     let steps = n.steps;
                     // a model the user loaded (or a training that started) while this was downloading wins
@@ -154,13 +156,19 @@ pub(crate) fn ensure_model() {
                         c.net = n;
                         c.gpu = None;
                     });
-                    crate::status(&format!("Cleaning network: {steps} steps, from the remote server."), false);
+                    crate::status(
+                        &format!("Cleaning network: {steps} steps, from the remote server."),
+                        false,
+                    );
                     crate::render::redraw();
                 }
                 Err(e) => crate::status(&format!("Cleaning file unusable: {e}"), true),
             },
             Ok(None) => {}
-            Err(e) => crate::status(&format!("Cleaning network not loaded from the remote server: {e}"), true),
+            Err(e) => crate::status(
+                &format!("Cleaning network not loaded from the remote server: {e}"),
+                true,
+            ),
         }
     });
 }
@@ -170,7 +178,12 @@ pub(crate) fn ensure_model() {
 ///
 /// Returns the filled places as geometry too (a network with a depth output): the Render view makes polygons of them, joined to the
 /// surfaces around, so the hole stays closed when the camera moves.
-pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result<Option<FillGeom>, String> {
+pub(crate) fn fill_gaps(
+    px: &mut [u8],
+    zb: &[f32],
+    w: usize,
+    h: usize,
+) -> Result<Option<FillGeom>, String> {
     if !has_model() {
         ensure_model();
         // a network the user loaded that has no training yet is not "loading": say so once, not at every drawing
@@ -178,11 +191,17 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
             return if FILL_NOTE.with(|n| n.replace(true)) {
                 Ok(None)
             } else {
-                Err("The loaded cleaning network has 0 steps: the fill starts when it is trained.".into())
+                Err(
+                    "The loaded cleaning network has 0 steps: the fill starts when it is trained."
+                        .into(),
+                )
             };
         }
         return if server_mode() {
-            Err("The cleaning network is still loading from the server, or the server has none.".into())
+            Err(
+                "The cleaning network is still loading from the server, or the server has none."
+                    .into(),
+            )
         } else if FILL_NOTE.with(|n| n.replace(true)) {
             Ok(None)
         } else {
@@ -254,13 +273,26 @@ fn outside(w: usize, h: usize, drawn: impl Fn(usize) -> bool) -> Vec<bool> {
     out
 }
 
-
 /// `fill_gaps` without the page: the net given, no timing.
 ///
-fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32]) -> Option<FillGeom> {
+fn fill_with(
+    px: &mut [u8],
+    zb: &[f32],
+    w: usize,
+    h: usize,
+    layers: &[Layer],
+    params: &[f32],
+) -> Option<FillGeom> {
     use birdseye_core::cleantrain::{alpha_of, group_of, CH_IN_V1, NGROUPS, WORK_W, WORK_W_V1};
-    let fill_w = if layers[0].cin > CH_IN_V1 { WORK_W } else { WORK_W_V1 };
-    let (lw, lh) = (fill_w, ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize);
+    let fill_w = if layers[0].cin > CH_IN_V1 {
+        WORK_W
+    } else {
+        WORK_W_V1
+    };
+    let (lw, lh) = (
+        fill_w,
+        ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize,
+    );
     let mut s = Sample {
         seq: 0,
         far: false,
@@ -311,7 +343,16 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
     let (out, dout) = birdseye_core::cleantrain::clean_whole_rgbd(layers, params, &s);
     // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
-    let geom = fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, |o| px[o * 4 + 3] > 0, &open);
+    let geom = fill_geometry(
+        (w, h),
+        (lw, lh),
+        &has,
+        &zc,
+        &out,
+        &dout,
+        |o| px[o * 4 + 3] > 0,
+        &open,
+    );
     // Holes are NOT painted: a hole is closed only as polygons (`geom`, drawn by the Render view), by a network with a depth output.
     // the kind of surface was only the net's input: the picture is opaque
     for o in 0..w * h {
@@ -345,7 +386,10 @@ fn fill_geometry(
     for ly in 0..lh {
         for lx in 0..lw {
             let i = ly * lw + lx;
-            let (px_, py_) = (((lx * 2 + 1) * w / (2 * lw)).min(w - 1), ((ly * 2 + 1) * h / (2 * lh)).min(h - 1));
+            let (px_, py_) = (
+                ((lx * 2 + 1) * w / (2 * lw)).min(w - 1),
+                ((ly * 2 + 1) * h / (2 * lh)).min(h - 1),
+            );
             let o = py_ * w + px_;
             let b = dout[i];
             // 255 / (1 + z / 8): a byte under 4 is farther than 500 m, i.e. the network did not say
@@ -563,7 +607,8 @@ async fn server_weights(have: Option<u64>) -> Result<Option<Vec<u8>>, String> {
 
 /// Reads the server's status JSON into the page's fields; returns the server's step count.
 fn take_status(text: &str) -> Result<u64, String> {
-    let j = js_sys::JSON::parse(text).map_err(|_| format!("the server's training status is not JSON: {text}"))?;
+    let j = js_sys::JSON::parse(text)
+        .map_err(|_| format!("the server's training status is not JSON: {text}"))?;
     let num = |k: &str| get(&j, k).as_f64().unwrap_or(0.0);
     let txt = |k: &str| get(&j, k).as_string().unwrap_or_default();
     let steps = num("steps") as u64;
@@ -595,7 +640,13 @@ async fn upload() -> Result<bool, String> {
         let mut last = None;
         let mut n = 0;
         for s in c.pairs.samples.iter().filter(|s| s.seq >= c.sent_to) {
-            body.extend(cleanwire::encode(s.far, (s.w, s.h), &s.render, &s.depth, &s.truth)?);
+            body.extend(cleanwire::encode(
+                s.far,
+                (s.w, s.h),
+                &s.render,
+                &s.depth,
+                &s.truth,
+            )?);
             last = Some(s.seq);
             n += 1;
             if n == 3 {
@@ -620,7 +671,8 @@ async fn poll(last_write: &mut u64) -> Result<(), String> {
     let mine = with(|c| c.net.steps);
     if steps > mine {
         if let Some(b) = server_weights(Some(mine)).await? {
-            let n = Net::from_bytes(&b).map_err(|e| format!("the server's network is not usable: {e}"))?;
+            let n = Net::from_bytes(&b)
+                .map_err(|e| format!("the server's network is not usable: {e}"))?;
             let got = n.steps;
             with(|c| {
                 c.net = n;
@@ -729,7 +781,9 @@ async fn server_run() {
         c.remote = false;
         c.alive = false;
         c.note = match &end {
-            Ok(()) => "Stopped. The server keeps its network; this page has the latest weights.".into(),
+            Ok(()) => {
+                "Stopped. The server keeps its network; this page has the latest weights.".into()
+            }
             Err(e) => format!("Stopped, but the server could not be reached to finish: {e}"),
         };
     });
@@ -1029,7 +1083,9 @@ fn load_file(bytes: &[u8]) {
                 );
             });
             if server_mode() {
-                set_note(&format!("Model loaded (trained for {steps} steps). Sending it to the server…"));
+                set_note(&format!(
+                    "Model loaded (trained for {steps} steps). Sending it to the server…"
+                ));
                 let b = bytes.to_vec();
                 wasm_bindgen_futures::spawn_local(put_model(b));
                 crate::render::redraw();
@@ -1137,11 +1193,16 @@ mod fill_tests {
     // picture no pixel that was undrawn changes, and no drawn pixel changes either.
     #[test]
     fn the_open_space_around_the_scene_stays_empty() {
-        let net = birdseye_core::cleantrain::Net::from_layers(birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1));
+        let net = birdseye_core::cleantrain::Net::from_layers(
+            birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1),
+        );
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
         fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
-        assert_eq!(before, px, "something changed although the blob has no enclosed hole");
+        assert_eq!(
+            before, px,
+            "something changed although the blob has no enclosed hole"
+        );
     }
 }
 
@@ -1172,18 +1233,29 @@ mod hole_tests {
         }
         let out = vec![100u8; lw * lh * 3];
         let dout = vec![255u8 / 2; lw * lh]; // 255 / (1 + z / 8) = 127: z = 8 m
-        let g = super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, drawn, &open).expect("a hole was filled");
+        let g = super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, drawn, &open)
+            .expect("a hole was filled");
         let filled = g.filled.iter().filter(|f| **f).count();
         assert_eq!(filled, 6 * 4, "hole cells x 7..13, y 4..8");
-        assert!(g.filled.iter().zip(&g.z).all(|(f, z)| !*f || (7.9..8.2).contains(z)));
+        assert!(g
+            .filled
+            .iter()
+            .zip(&g.z)
+            .all(|(f, z)| !*f || (7.9..8.2).contains(z)));
         // ring cells are drawn ones with their own depth, none of the far corner
-        let ring = g.z.iter().zip(&g.filled).filter(|(z, f)| z.is_finite() && !**f).count();
+        let ring =
+            g.z.iter()
+                .zip(&g.filled)
+                .filter(|(z, f)| z.is_finite() && !**f)
+                .count();
         assert!(ring > 20 && ring < 60, "ring {ring}");
         assert!(g.z[0].is_nan() && g.z[lw * lh - 1].is_nan());
         // the outside strip is not filled
         assert!(!g.filled[..lw * 2].iter().any(|f| *f));
         // no depth output: no geometry
-        assert!(super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &[], drawn, &open).is_none());
+        assert!(
+            super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &[], drawn, &open).is_none()
+        );
     }
 
     // Biff (13 Dec 2026): no flat 2D fill, holes stay open until a trained network with a depth output fills them with polygons.
@@ -1191,7 +1263,9 @@ mod hole_tests {
     // drawn pixel changes, and no geometry comes back.
     #[test]
     fn a_hole_stays_open_without_a_network_that_has_depth() {
-        let net = birdseye_core::cleantrain::Net::from_layers(birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1));
+        let net = birdseye_core::cleantrain::Net::from_layers(
+            birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1),
+        );
         let (w, h) = (200, 120);
         let mut px = vec![0u8; w * h * 4];
         for o in 0..w * h {
@@ -1219,11 +1293,19 @@ mod outside_tests {
         let (w, h) = (12, 12);
         let drawn = |i: usize| {
             let (x, y) = (i % w, i / w);
-            (3..=8).contains(&x) && (3..=8).contains(&y) && !((5..=6).contains(&x) && (5..=6).contains(&y))
+            (3..=8).contains(&x)
+                && (3..=8).contains(&y)
+                && !((5..=6).contains(&x) && (5..=6).contains(&y))
         };
         let o = outside(w, h, drawn);
-        assert!(o[0] && o[w * h - 1] && o[2 * w + 2], "the space around the frame is outside");
-        assert!(!o[5 * w + 5], "a hole enclosed by drawn pixels is not outside");
+        assert!(
+            o[0] && o[w * h - 1] && o[2 * w + 2],
+            "the space around the frame is outside"
+        );
+        assert!(
+            !o[5 * w + 5],
+            "a hole enclosed by drawn pixels is not outside"
+        );
         assert!(!o[3 * w + 3], "drawn pixels are never outside");
         // a gap in the frame opens the hole to the outside
         let open = |i: usize| drawn(i) && i != 3 * w + 5 && i != 4 * w + 5;

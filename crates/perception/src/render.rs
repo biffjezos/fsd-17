@@ -418,9 +418,16 @@ impl Frame {
 
 /// Settings changed: the newest picture shows or hides its vehicles at once.
 pub fn refresh_vehicles() {
-    let (cars, people) = (crate::settings::on("show-cars"), crate::settings::on("show-people"));
+    let (cars, people) = (
+        crate::settings::on("show-cars"),
+        crate::settings::on("show-people"),
+    );
     MEM.with(|m| {
-        if let Some(f) = m.borrow_mut().as_mut().and_then(|mem| mem.frames.back_mut()) {
+        if let Some(f) = m
+            .borrow_mut()
+            .as_mut()
+            .and_then(|mem| mem.frames.back_mut())
+        {
             f.set_vehicles(cars, people);
         }
     });
@@ -483,7 +490,8 @@ fn make_frame(
     // a person, whose edge carries the wall's colour), so nothing of them is baked into what stays.
     let class_at = |i: usize, j: usize| {
         let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
-        label[(((vn * lh as f64) as usize).min(lh - 1)) * lw + ((un * lw as f64) as usize).min(lw - 1)]
+        label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
+            + ((un * lw as f64) as usize).min(lw - 1)]
     };
     let kind: Vec<u8> = (0..nx * ny)
         .map(|k| match class_at(k % nx, k / nx) {
@@ -608,7 +616,12 @@ fn make_frame(
             if !mesh.cell_ok(i, j) {
                 continue;
             }
-            let (a, b, c, e) = (j * nx + i, j * nx + i + 1, (j + 1) * nx + i, (j + 1) * nx + i + 1);
+            let (a, b, c, e) = (
+                j * nx + i,
+                j * nx + i + 1,
+                (j + 1) * nx + i,
+                (j + 1) * nx + i + 1,
+            );
             if EDGE_MARGIN && (touch[a] || touch[b] || touch[c] || touch[e]) {
                 mesh.skip[a] = true;
                 continue;
@@ -630,7 +643,10 @@ fn make_frame(
                 (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt(),
                 (mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).sqrt(),
             );
-            if ln > 0.0 && lm > 0.0 && (n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2]).abs() / (ln * lm) < GRAZE_COS {
+            if ln > 0.0
+                && lm > 0.0
+                && (n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2]).abs() / (ln * lm) < GRAZE_COS
+            {
                 mesh.skip[a] = true;
             }
         }
@@ -647,7 +663,10 @@ fn make_frame(
     }
     if veh_v.iter().any(|v| v.ok) {
         // the vehicles of this picture are part of its surfaces while it is the newest
-        let (cars, people) = (crate::settings::on("show-cars"), crate::settings::on("show-people"));
+        let (cars, people) = (
+            crate::settings::on("show-cars"),
+            crate::settings::on("show-people"),
+        );
         for (k, v) in mesh.v.iter_mut().enumerate() {
             if veh_v[k].ok && (if person[k] { people } else { cars }) {
                 *v = veh_v[k];
@@ -889,7 +908,11 @@ fn up_limit_now(yaw_off: f64, dist: f64) -> f64 {
         let eye = [mem.pos[0] - dist * fh[0], EYE_M, mem.pos[2] - dist * fh[1]];
         let gy = mem.grid.ground_y as f64;
         up_limit(
-            mem.frames.iter().flat_map(|f| f.mesh.v.iter()).filter(|v| v.ok).map(|v| [v.p[0] as f64, v.p[1] as f64 - gy, v.p[2] as f64]),
+            mem.frames
+                .iter()
+                .flat_map(|f| f.mesh.v.iter())
+                .filter(|v| v.ok)
+                .map(|v| [v.p[0] as f64, v.p[1] as f64 - gy, v.p[2] as f64]),
             eye,
             fh,
         )
@@ -922,7 +945,8 @@ fn pointer_move(e: &web_sys::PointerEvent) {
         match (old.len(), now.len()) {
             (1, 1) => {
                 v.yaw_off -= (x - old[0].1) * 0.4;
-                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(-up_limit_now(v.yaw_off, v.dist), TILT_MAX);
+                v.tilt = (v.tilt + (y - old[0].2) * 0.3)
+                    .clamp(-up_limit_now(v.yaw_off, v.dist), TILT_MAX);
             }
             (n, k) if n >= 2 && k >= 2 => {
                 let (a0, b0, a1, b1) = (old[0], old[1], now[0], now[1]);
@@ -1259,9 +1283,15 @@ fn wants_card() -> bool {
     }
 }
 
-
 /// The software rasteriser's picture of the memory from the user's camera.
-fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: &dyn Fn(usize) -> f32) -> Raster {
+fn cpu_raster(
+    mem: &Memory,
+    cam: &Cam,
+    gy: f64,
+    wi: usize,
+    hi: usize,
+    shade_of: &dyn Fn(usize) -> f32,
+) -> Raster {
     let mut ras = Raster::new(wi, hi);
     ras.classes = crate::settings::on("cleanfill") && crate::clean::needs_classes();
     let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
@@ -1311,7 +1341,10 @@ fn fill_mesh(g: &crate::clean::FillGeom, cam: &Cam, gy: f64) -> Mesh {
             if !z.is_finite() {
                 continue;
             }
-            let (sx, sy) = ((i as f64 + 0.5) * g.w as f64 / nx as f64, (j as f64 + 0.5) * g.h as f64 / ny as f64);
+            let (sx, sy) = (
+                (i as f64 + 0.5) * g.w as f64 / nx as f64,
+                (j as f64 + 0.5) * g.h as f64 / ny as f64,
+            );
             let p = cam.unproject(sx, sy, z as f64);
             mesh.v[k] = Vtx {
                 p: [p[0] as f32, (p[1] + gy) as f32, p[2] as f32],
@@ -1325,7 +1358,9 @@ fn fill_mesh(g: &crate::clean::FillGeom, cam: &Cam, gy: f64) -> Mesh {
     for j in 0..ny - 1 {
         for i in 0..nx - 1 {
             let at = |a: usize, b: usize| b * nx + a;
-            let any = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)].iter().any(|&c| g.filled[c]);
+            let any = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)]
+                .iter()
+                .any(|&c| g.filled[c]);
             mesh.skip[at(i, j)] = !any;
         }
     }
@@ -1334,8 +1369,16 @@ fn fill_mesh(g: &crate::clean::FillGeom, cam: &Cam, gy: f64) -> Mesh {
 
 /// Draws the polygons of a fill into the picture the network just looked at (`px` colours, `zb` view distances, both `w` x `h`), so the
 /// hole is closed in this drawing and not only in the next one. Real surfaces nearer than the fill stay on top.
-fn paint_fill(px: &mut Vec<u8>, zb: &mut Vec<f32>, (w, h): (usize, usize), g: &crate::clean::FillGeom, cam: &Cam) {
-    let Some(gy) = MEM.with(|m| m.borrow().as_ref().map(|mem| mem.grid.ground_y as f64)) else { return };
+fn paint_fill(
+    px: &mut Vec<u8>,
+    zb: &mut Vec<f32>,
+    (w, h): (usize, usize),
+    g: &crate::clean::FillGeom,
+    cam: &Cam,
+) {
+    let Some(gy) = MEM.with(|m| m.borrow().as_ref().map(|mem| mem.grid.ground_y as f64)) else {
+        return;
+    };
     let mesh = fill_mesh(g, cam, gy);
     if mesh.is_empty() {
         return;
@@ -1390,7 +1433,14 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
         if mem.frames.iter().all(|f| f.mesh.is_empty()) {
             return None;
         }
-        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, w, h);
+        let cam = Cam::new(
+            [mem.pos[0], mem.pos[2]],
+            mem.yaw_deg + yaw_off,
+            tilt,
+            dist,
+            w,
+            h,
+        );
         let gy = mem.grid.ground_y as f64;
         let n = mem.frames.len();
         let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
@@ -1404,15 +1454,28 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
                         FILL_AGAIN.with(|a| a.set(true));
                         return Some((Drawn::Skip, mem.pos, mem.yaw_deg, cam, 0, n));
                     }
-                    let r = with_card_scene(&gpu_canvas, mem, &cam, gy, (w, h), &shade_of, |v, cu, pics| {
-                        let tris = pics.iter().map(|p| p.0.tris()).sum::<usize>();
-                        {
-                            let cu = crate::gpu_mesh::CamUniform { classes: crate::clean::needs_classes(), ..*cu };
-                            v.draw_offscreen_with_depth(&cu, pics).map(|r| (r, tris))
-                        }
-                    });
+                    let r = with_card_scene(
+                        &gpu_canvas,
+                        mem,
+                        &cam,
+                        gy,
+                        (w, h),
+                        &shade_of,
+                        |v, cu, pics| {
+                            let tris = pics.iter().map(|p| p.0.tris()).sum::<usize>();
+                            {
+                                let cu = crate::gpu_mesh::CamUniform {
+                                    classes: crate::clean::needs_classes(),
+                                    ..*cu
+                                };
+                                v.draw_offscreen_with_depth(&cu, pics).map(|r| (r, tris))
+                            }
+                        },
+                    );
                     return Some(match r {
-                        Ok(((c, d), tris)) => (Drawn::Fill(c, d), mem.pos, mem.yaw_deg, cam, tris, n),
+                        Ok(((c, d), tris)) => {
+                            (Drawn::Fill(c, d), mem.pos, mem.yaw_deg, cam, tris, n)
+                        }
                         Err(e) => {
                             crate::status(&e, true);
                             (Drawn::Card, mem.pos, mem.yaw_deg, cam, 0, n)
@@ -1493,7 +1556,16 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
                             if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
                                 let _ = ctx.put_image_data(&img, 0.0, 0.0);
                             }
-                            finish_draw(&ctx, true, crate::now() - t0, &cam, pos, rider_yaw, count, frames);
+                            finish_draw(
+                                &ctx,
+                                true,
+                                crate::now() - t0,
+                                &cam,
+                                pos,
+                                rider_yaw,
+                                count,
+                                frames,
+                            );
                         }
                     }
                     Err(e) => crate::status(&e, true),
@@ -1506,7 +1578,16 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
             return true;
         }
     }
-    finish_draw(ctx, use_card, crate::now() - t0, &cam, pos, rider_yaw, count, frames);
+    finish_draw(
+        ctx,
+        use_card,
+        crate::now() - t0,
+        &cam,
+        pos,
+        rider_yaw,
+        count,
+        frames,
+    );
     true
 }
 
@@ -1552,7 +1633,9 @@ fn finish_draw(
     // the rider: an arrowhead on the ground pointing the way it travels
     let (s, c) = rider_yaw.to_radians().sin_cos();
     let (px, pz) = (pos[0], pos[2]);
-    let at = |right: f64, fwd: f64| cam.project(px + right * c + fwd * s, 0.02, pz - right * s + fwd * c);
+    let at = |right: f64, fwd: f64| {
+        cam.project(px + right * c + fwd * s, 0.02, pz - right * s + fwd * c)
+    };
     if let [Some(a), Some(b), Some(m), Some(d)] =
         [at(0.0, 1.6), at(0.55, -0.7), at(0.0, -0.2), at(-0.55, -0.7)]
     {
@@ -1653,7 +1736,9 @@ fn draw_on_card(
         canvas.set_width(w as u32);
         canvas.set_height(h as u32);
     }
-    with_card_scene(canvas, mem, cam, gy, (w, h), shade_of, |v, cu, pics| v.draw(cu, pics))
+    with_card_scene(canvas, mem, cam, gy, (w, h), shade_of, |v, cu, pics| {
+        v.draw(cu, pics)
+    })
 }
 
 /// Test hook: the memory seen from the user's camera as RGBA bytes (w x h x 4, alpha 0 where nothing is drawn), from the card
@@ -1666,7 +1751,14 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
         (v.yaw_off, v.tilt, v.dist)
     });
     let scene = |mem: &Memory| {
-        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, wf, hf);
+        let cam = Cam::new(
+            [mem.pos[0], mem.pos[2]],
+            mem.yaw_deg + yaw_off,
+            tilt,
+            dist,
+            wf,
+            hf,
+        );
         (cam, mem.grid.ground_y as f64, mem.frames.len())
     };
     let fill = place.ends_with("-fill");
@@ -1674,12 +1766,17 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
     if place != "gpu" {
         return MEM.with(|m| {
             let m = m.borrow();
-            let mem = m.as_ref().ok_or_else(|| JsValue::from_str("no memory yet"))?;
+            let mem = m
+                .as_ref()
+                .ok_or_else(|| JsValue::from_str("no memory yet"))?;
             let (cam, gy, n) = scene(mem);
             let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
             let mut ras = cpu_raster(mem, &cam, gy, w as usize, h as usize, &shade_of);
             if fill {
-                if let Some(g) = crate::clean::fill_gaps(&mut ras.px, &ras.zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))? {
+                if let Some(g) =
+                    crate::clean::fill_gaps(&mut ras.px, &ras.zb, w as usize, h as usize)
+                        .map_err(|e| JsValue::from_str(&e))?
+                {
                     paint_fill(&mut ras.px, &mut ras.zb, (w as usize, h as usize), &g, &cam);
                 }
             }
@@ -1697,15 +1794,28 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
                     let (cam, gy, n) = scene(mem);
                     let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
                     let canvas: HtmlCanvasElement = el("fsd-render-gpu");
-                    with_card_scene(&canvas, mem, &cam, gy, (wf, hf), &shade_of, |v, cu, pics| {
-                        let cu = crate::gpu_mesh::CamUniform { classes: crate::clean::needs_classes(), ..*cu };
-                        v.draw_offscreen_with_depth(&cu, pics)
-                    })
+                    with_card_scene(
+                        &canvas,
+                        mem,
+                        &cam,
+                        gy,
+                        (wf, hf),
+                        &shade_of,
+                        |v, cu, pics| {
+                            let cu = crate::gpu_mesh::CamUniform {
+                                classes: crate::clean::needs_classes(),
+                                ..*cu
+                            };
+                            v.draw_offscreen_with_depth(&cu, pics)
+                        },
+                    )
                 })
                 .map_err(|e| JsValue::from_str(&e))?;
             let mut px = c.read().await.map_err(|e| JsValue::from_str(&e))?;
             let mut zb = d.read().await.map_err(|e| JsValue::from_str(&e))?;
-            if let Some(g) = crate::clean::fill_gaps(&mut px, &zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))? {
+            if let Some(g) = crate::clean::fill_gaps(&mut px, &zb, w as usize, h as usize)
+                .map_err(|e| JsValue::from_str(&e))?
+            {
                 let cam = MEM
                     .with(|m| m.borrow().as_ref().map(|mem| scene(mem).0))
                     .ok_or_else(|| JsValue::from_str("no memory yet"))?;
@@ -1720,9 +1830,15 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
                 let (cam, gy, n) = scene(mem);
                 let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
                 let canvas: HtmlCanvasElement = el("fsd-render-gpu");
-                with_card_scene(&canvas, mem, &cam, gy, (wf, hf), &shade_of, |v, cu, pics| {
-                    v.draw_offscreen(cu, pics)
-                })
+                with_card_scene(
+                    &canvas,
+                    mem,
+                    &cam,
+                    gy,
+                    (wf, hf),
+                    &shade_of,
+                    |v, cu, pics| v.draw_offscreen(cu, pics),
+                )
             })
             .map_err(|e| JsValue::from_str(&e))?;
         rb.read().await.map_err(|e| JsValue::from_str(&e))
@@ -1745,7 +1861,10 @@ mod cam_tests {
         let p = [1.3, 2.1, 5.2];
         let (sx, sy, fwd) = cam.project(p[0], p[1], p[2]).expect("in front");
         let q = cam.unproject(sx, sy, fwd);
-        assert!(p.iter().zip(&q).all(|(a, b)| (a - b).abs() < 1e-6), "{p:?} {q:?}");
+        assert!(
+            p.iter().zip(&q).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{p:?} {q:?}"
+        );
 
         let (lw, lh) = (6usize, 6usize);
         let mut z = vec![f32::NAN; lw * lh];
@@ -1757,12 +1876,26 @@ mod cam_tests {
                 filled[j * lw + i] = inner;
             }
         }
-        let g = crate::clean::FillGeom { w: 400, h: 300, lw, lh, z, col: vec![[90, 80, 70]; lw * lh], filled };
+        let g = crate::clean::FillGeom {
+            w: 400,
+            h: 300,
+            lw,
+            lh,
+            z,
+            col: vec![[90, 80, 70]; lw * lh],
+            filled,
+        };
         let mesh = fill_mesh(&g, &cam, 0.0);
-        let ok = (0..lh - 1).flat_map(|j| (0..lw - 1).map(move |i| (i, j))).filter(|&(i, j)| mesh.cell_ok(i, j)).count();
+        let ok = (0..lh - 1)
+            .flat_map(|j| (0..lw - 1).map(move |i| (i, j)))
+            .filter(|&(i, j)| mesh.cell_ok(i, j))
+            .count();
         assert_eq!(ok, 9, "squares with triangles");
         let mut ras = crate::mesh::Raster::new(400, 300);
-        let proj = |q: [f32; 3]| cam.project(q[0] as f64, q[1] as f64, q[2] as f64).map(|(x, y, d)| [x as f32, y as f32, d as f32]);
+        let proj = |q: [f32; 3]| {
+            cam.project(q[0] as f64, q[1] as f64, q[2] as f64)
+                .map(|(x, y, d)| [x as f32, y as f32, d as f32])
+        };
         ras.mesh(0, 1.0, &mesh, &proj);
         // the middle of the hole: the screen area of cells (2..4) x (2..4), shrunk by a quarter of a cell
         let (cw, ch) = (400.0 / lw as f32, 300.0 / lh as f32);
@@ -1792,17 +1925,37 @@ mod cam_tests {
         let (w, h) = (1453.0, 669.0);
         let eye = [0.0, EYE_M, -8.0];
         let wall = [0.0, 15.0, 10.0];
-        let lim = up_limit([wall, [0.0, 3.0, 5.0], [0.0, 50.0, -30.0]].into_iter(), eye, [0.0, 1.0]);
+        let lim = up_limit(
+            [wall, [0.0, 3.0, 5.0], [0.0, 50.0, -30.0]].into_iter(),
+            eye,
+            [0.0, 1.0],
+        );
         let want = ((15.0 - EYE_M) / (10.0 + 8.0f64)).atan().to_degrees();
         assert!((lim - want).abs() < 0.1, "limit {lim}, wanted {want}");
         let cam = Cam::new([0.0, 0.0], 0.0, -lim, 8.0, w, h);
         let (_, sy, _) = cam.project(wall[0], wall[1], wall[2]).expect("in front");
-        assert!((sy - cam.cy).abs() < 1.0, "row {sy} against the axis row {}", cam.cy);
         assert!(
-            (15..=89).all(|t| !on_screen(&Cam::new([0.0, 0.0], 0.0, t as f64, 8.0, w, h), wall, w, h)),
+            (sy - cam.cy).abs() < 1.0,
+            "row {sy} against the axis row {}",
+            cam.cy
+        );
+        assert!(
+            (15..=89).all(|t| !on_screen(
+                &Cam::new([0.0, 0.0], 0.0, t as f64, 8.0, w, h),
+                wall,
+                w,
+                h
+            )),
             "the old range already showed it"
         );
-        assert_eq!(up_limit([[0.0, 0.5, 10.0], [0.0, 20.0, -20.0]].into_iter(), eye, [0.0, 1.0]), 0.0);
+        assert_eq!(
+            up_limit(
+                [[0.0, 0.5, 10.0], [0.0, 20.0, -20.0]].into_iter(),
+                eye,
+                [0.0, 1.0]
+            ),
+            0.0
+        );
         let taller = up_limit([[0.0, 40.0, 10.0]].into_iter(), eye, [0.0, 1.0]);
         assert!(taller > lim + 5.0, "{taller} against {lim}");
     }

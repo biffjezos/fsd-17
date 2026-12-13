@@ -174,7 +174,9 @@ impl View {
         {
             wgpu::CompositeAlphaMode::PreMultiplied
         } else {
-            return Err("the canvas cannot be transparent (premultiplied alpha is not offered)".into());
+            return Err(
+                "the canvas cannot be transparent (premultiplied alpha is not offered)".into(),
+            );
         };
         let mut config = surface
             .get_default_config(&gpu.adapter_handle, 16, 16)
@@ -275,20 +277,26 @@ impl View {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uni.as_entire_binding(),
-            }],
-        });
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uni.as_entire_binding(),
+                }],
+            });
         (uni, bind)
     }
 
     /// Milliseconds from the last submission until the card said it was done (0 before the first).
     pub fn last_gpu_ms(&self) -> f64 {
-        f64::from_bits(self.last_gpu_bits.load(std::sync::atomic::Ordering::Relaxed))
+        f64::from_bits(
+            self.last_gpu_bits
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// Uploads one picture's surfaces: a vertex for every grid sample and the indices of the cells that join (two triangles each).
@@ -301,7 +309,10 @@ impl View {
             for x in v.p {
                 verts.extend_from_slice(&x.to_le_bytes());
             }
-            let c = v.col[0] as u32 | (v.col[1] as u32) << 8 | (v.col[2] as u32) << 16 | (v.g.min(3) as u32 + 1) << 24;
+            let c = v.col[0] as u32
+                | (v.col[1] as u32) << 8
+                | (v.col[2] as u32) << 16
+                | (v.g.min(3) as u32 + 1) << 24;
             verts.extend_from_slice(&c.to_le_bytes());
         }
         let mut idx: Vec<u32> = Vec::new();
@@ -331,7 +342,10 @@ impl View {
             dev,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("surface indices"),
-                contents: &idx.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(),
+                contents: &idx
+                    .iter()
+                    .flat_map(|i| i.to_le_bytes())
+                    .collect::<Vec<u8>>(),
                 usage: wgpu::BufferUsages::INDEX,
             },
         );
@@ -437,7 +451,8 @@ impl View {
         }
         self.ensure_depth(w, h);
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             other => {
                 return Err(format!(
                     "the Render view's canvas gave no picture to draw on ({})",
@@ -455,14 +470,19 @@ impl View {
         let mut enc = self
             .gpu
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("render view") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render view"),
+            });
         let tris = self.encode(&mut enc, &view, cam, pics, false);
         let t0 = crate::now();
         let q = &self.gpu.queue;
         q.submit([enc.finish()]);
         let slot = self.last_gpu_bits.clone();
         q.on_submitted_work_done(move || {
-            slot.store((crate::now() - t0).to_bits(), std::sync::atomic::Ordering::Relaxed)
+            slot.store(
+                (crate::now() - t0).to_bits(),
+                std::sync::atomic::Ordering::Relaxed,
+            )
         });
         q.present(frame);
         Ok(tris)
@@ -520,7 +540,9 @@ impl View {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offscreen") });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("offscreen"),
+        });
         self.encode(&mut enc, &view, cam, pics, with_depth);
         enc.copy_texture_to_buffer(
             tex.as_image_copy(),
@@ -607,9 +629,9 @@ impl Readback {
     pub async fn read(self) -> Result<Vec<u8>, String> {
         let sig = crate::gpu_train::Signal::default();
         let s2 = sig.clone();
-        self.buf
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| s2.fire(r.map_err(|e| format!("{e:?}"))));
+        self.buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            s2.fire(r.map_err(|e| format!("{e:?}")))
+        });
         sig.await.map_err(|e| self.gpu.explain(e))?;
         let mut out = Vec::with_capacity((self.w * self.h * 4) as usize);
         {
@@ -646,9 +668,9 @@ impl DepthReadback {
     pub async fn read(self) -> Result<Vec<f32>, String> {
         let sig = crate::gpu_train::Signal::default();
         let s2 = sig.clone();
-        self.buf
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| s2.fire(r.map_err(|e| format!("{e:?}"))));
+        self.buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            s2.fire(r.map_err(|e| format!("{e:?}")))
+        });
         sig.await.map_err(|e| self.gpu.explain(e))?;
         let mut out = Vec::with_capacity((self.w * self.h) as usize);
         {

@@ -23,8 +23,8 @@ mod gpu_train;
 mod gravity;
 mod keep;
 mod map;
-mod models;
 mod mesh;
+mod models;
 mod motion;
 mod net;
 mod offer;
@@ -413,10 +413,7 @@ fn choose(group: &str, value: &str) {
     HOLD_UNTIL.with(|h| h.set(0.0)); // a new action: its message replaces the old one
     let model_change = matches!(group, "compute" | "depthsize" | "segsize" | "scene");
     if model_change && BUSY.with(Cell::get) {
-        status(
-            "Stop the camera first",
-            true,
-        );
+        status("Stop the camera first", true);
         return;
     }
     if reload_needed(group, value) && LIVE.with(Cell::get) {
@@ -427,10 +424,7 @@ fn choose(group: &str, value: &str) {
         return;
     }
     if group == "source" && LIVE.with(Cell::get) {
-        status(
-            "Turn the camera off first",
-            true,
-        );
+        status("Turn the camera off first", true);
         return;
     }
     match group {
@@ -509,12 +503,13 @@ fn apply(key: &str) -> bool {
         "show-cars" | "show-people" => render::refresh_vehicles(),
         "cleanwhere" => {
             let was = clean::where_changed();
-            let stopped = if was { " The running training was stopped: press Start training again." } else { "" };
+            let stopped = if was {
+                " The running training was stopped: press Start training again."
+            } else {
+                ""
+            };
             if settings::is("cleanwhere", "server") {
-                status(
-                    &format!("Training runs on the server.{stopped}"),
-                    false,
-                );
+                status(&format!("Training runs on the server.{stopped}"), false);
             } else {
                 status(&format!("Training runs on this device.{stopped}"), false);
             }
@@ -522,10 +517,7 @@ fn apply(key: &str) -> bool {
         "cleanfill" => {
             if settings::on("cleanfill") {
                 clean::ensure_model();
-                status(
-                    "Gap fill on (slower).",
-                    false,
-                );
+                status("Gap fill on (slower).", false);
             }
             render::redraw();
         }
@@ -553,10 +545,7 @@ fn copy_text(id: &str, btn: &web_sys::Element) {
     let promise =
         call(&clip, "writeText", &[text.into()]).and_then(|p| p.dyn_into::<js_sys::Promise>());
     let Ok(promise) = promise else {
-        status(
-            "Copy not available here",
-            true,
-        );
+        status("Copy not available here", true);
         return;
     };
     let btn = btn.clone();
@@ -710,10 +699,7 @@ fn toggle_fullscreen() {
                 });
             }
         }
-        Err(e) => status(
-            &format!("No full screen: {}", err_text(&e)),
-            true,
-        ),
+        Err(e) => status(&format!("No full screen: {}", err_text(&e)), true),
     }
 }
 
@@ -774,14 +760,25 @@ pub(crate) fn update_sbar() {
         e.set_title(title);
         let _ = e.set_attribute("aria-label", title);
     };
-    let fresh = SPEED.with(Cell::get).is_some_and(|(_, t)| now() - t < 8000.0);
+    let fresh = SPEED
+        .with(Cell::get)
+        .is_some_and(|(_, t)| now() - t < 8000.0);
     let note = GPS_NOTE.with(|n| n.borrow().clone());
     if GPS_ID.with(Cell::get).is_none() {
-        icon("sb-gps", "geo-alt", "off", "GPS is off (it runs while the camera is live with speed, or the map is shown)");
+        icon(
+            "sb-gps",
+            "geo-alt",
+            "off",
+            "GPS is off (it runs while the camera is live with speed, or the map is shown)",
+        );
     } else if fresh {
         icon("sb-gps", "geo-alt-fill", "ok", "GPS has a fix");
     } else {
-        let t = if note.is_empty() { "GPS: waiting for a fix".to_string() } else { format!("GPS: {note}") };
+        let t = if note.is_empty() {
+            "GPS: waiting for a fix".to_string()
+        } else {
+            format!("GPS: {note}")
+        };
         icon("sb-gps", "geo-alt", "warn", &t);
     }
     let file = source_is_file();
@@ -792,12 +789,20 @@ pub(crate) fn update_sbar() {
         (true, true) => "Video file: playing",
         (true, false) => "Video file: paused",
     };
-    icon("sb-src", if file { "film" } else { "camera-video" }, if live { "ok" } else { "off" }, what);
+    icon(
+        "sb-src",
+        if file { "film" } else { "camera-video" },
+        if live { "ok" } else { "off" },
+        what,
+    );
     let (glyph, label) = match settings::get("compute").as_str() {
         "cpu" => ("cpu", "Work runs on: processor only"),
         "gpu" => ("gpu-card", "Work runs on: graphics card only"),
         "remote" => ("hdd-network", "Work runs on: remote server"),
-        _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
+        _ => (
+            "lightning-charge-fill",
+            "Compute: automatic (card and CPU, whichever is faster)",
+        ),
     };
     match net::card_lost() {
         Some(why) => icon(
@@ -828,7 +833,12 @@ pub(crate) fn update_sbar() {
     } else {
         "Training: off (Development)"
     };
-    icon("sb-train", "mortarboard", if on { "ok" } else { "off" }, title);
+    icon(
+        "sb-train",
+        "mortarboard",
+        if on { "ok" } else { "off" },
+        title,
+    );
 }
 
 /// The browser took the graphics card away (the device-lost callback of the card): shown at once, never answered by a quiet switch to
@@ -1109,23 +1119,14 @@ fn reload_with_notice(key: &str) {
     };
     if let Some(s) = win().session_storage().ok().flatten() {
         if let Err(e) = s.set_item("fsd-notice", what) {
-            status(
-                &format!(
-                    "Note not saved: {}",
-                    err_text(&e)
-                ),
-                true,
-            );
+            status(&format!("Note not saved: {}", err_text(&e)), true);
         }
     }
     status("Reloading…", false);
     wasm_bindgen_futures::spawn_local(async {
         sleep(900).await;
         if let Err(e) = win().location().reload() {
-            status(
-                &format!("Reload failed: {}", err_text(&e)),
-                true,
-            );
+            status(&format!("Reload failed: {}", err_text(&e)), true);
         }
     });
 }
@@ -1160,7 +1161,9 @@ thread_local! {
 /// chosen one after the other are ONE request for the final pair, not a download for the pair after the first button (Biff: the big indoor
 /// network could not be reached, the first press asked for the outdoor one).
 fn preload_after_change() {
-    let open = el::<web_sys::HtmlElement>("settings").class_list().contains("show");
+    let open = el::<web_sys::HtmlElement>("settings")
+        .class_list()
+        .contains("show");
     if open {
         PRELOAD_WAITS.with(|w| w.set(true));
         mirror_in_settings("Loads when closed.", false);
@@ -1249,16 +1252,10 @@ fn cancelled_download(name: &str) {
             settings::set(k, settings::default_of(k));
         }
         sync_groups();
-        status(
-            "Download cancelled. Default depth restored.",
-            false,
-        );
+        status("Download cancelled. Default depth restored.", false);
         PRELOAD_AGAIN.with(|a| a.set(true));
     } else {
-        status(
-            &format!("{name}: download cancelled"),
-            true,
-        );
+        status(&format!("{name}: download cancelled"), true);
     }
 }
 
@@ -1401,18 +1398,12 @@ pub fn main() {
                 let input = el::<HtmlInputElement>("pc-file");
                 if input.files().is_none_or(|l| l.length() == 0) {
                     if let Err(e) = keep::fill(&input, &f) {
-                        status(
-                            &format!("Kept file not restored: {}", err_text(&e)),
-                            true,
-                        );
+                        status(&format!("Kept file not restored: {}", err_text(&e)), true);
                     }
                 }
             }
             Ok(None) => {}
-            Err(e) => status(
-                &format!("Kept file unreadable: {}", err_text(&e)),
-                true,
-            ),
+            Err(e) => status(&format!("Kept file unreadable: {}", err_text(&e)), true),
         }
         show_notice();
         preload();
@@ -1554,11 +1545,19 @@ fn wire_online() {
     if let Ok(sw) = js_sys::Reflect::get(&win().navigator(), &"serviceWorker".into()) {
         if !sw.is_undefined() {
             let m = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(|e: web_sys::MessageEvent| {
-                if let Some(t) = e.data().as_string().and_then(|t| t.strip_prefix("fsd-cache-failed: ").map(str::to_string)) {
+                if let Some(t) = e
+                    .data()
+                    .as_string()
+                    .and_then(|t| t.strip_prefix("fsd-cache-failed: ").map(str::to_string))
+                {
                     status(&t, true);
                 }
             });
-            let _ = call(&sw, "addEventListener", &["message".into(), m.as_ref().clone()]);
+            let _ = call(
+                &sw,
+                "addEventListener",
+                &["message".into(), m.as_ref().clone()],
+            );
             m.forget();
         }
     }
@@ -1578,7 +1577,11 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
         return Err(format!("{url}: HTTP {}", r.status()).into());
     }
     // the service worker marks an answer from the copy it kept (no connection): said, never quiet
-    let header = |k: &str| call(&get(r.as_ref(), "headers"), "get", &[k.into()]).ok().and_then(|v| v.as_string());
+    let header = |k: &str| {
+        call(&get(r.as_ref(), "headers"), "get", &[k.into()])
+            .ok()
+            .and_then(|v| v.as_string())
+    };
     if header("x-fsd-served").as_deref() == Some("cache") {
         let date = header("date").unwrap_or_else(|| "an earlier visit".into());
         KEPT_COPY.with(|k| *k.borrow_mut() = Some(date.clone()));
@@ -1609,7 +1612,10 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     let ours = entry.as_string().is_some();
     let (want, url) = match entry.as_string() {
         Some(sha) => (sha, url.to_string()),
-        None => match (get(&entry, "sha256").as_string(), get(&entry, "url").as_string()) {
+        None => match (
+            get(&entry, "sha256").as_string(),
+            get(&entry, "url").as_string(),
+        ) {
             (Some(sha), Some(u)) => (sha, u),
             _ => {
                 return Err(JsValue::from_str(&format!(
@@ -1636,10 +1642,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         }
         Ok(_) => {}
         Err(e) => status(
-            &format!(
-                "{name}: kept copy unreadable: {}",
-                err_text(&e)
-            ),
+            &format!("{name}: kept copy unreadable: {}", err_text(&e)),
             true,
         ),
     }
@@ -1656,9 +1659,14 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     } else {
         models::ask(name, url, &want).await?
     };
-    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| console_warn(&t)).await {
+    if let Err(e) =
+        keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| console_warn(&t)).await
+    {
         // Biff: no storage or quota messages on the screen, anywhere (the network is used in this visit, it is just not kept)
-        console_warn(&format!("{name} not kept in this browser: {}", err_text(&e)));
+        console_warn(&format!(
+            "{name} not kept in this browser: {}",
+            err_text(&e)
+        ));
     }
     Ok(bytes)
 }
@@ -1728,10 +1736,7 @@ async fn gpu_probe() -> Result<(), JsValue> {
     #[cfg(feature = "gpu")]
     gpu_matrix_probe(&mut report).await?;
     out(&report);
-    status(
-        "WebGPU test done",
-        false,
-    );
+    status("WebGPU test done", false);
     Ok(())
 }
 
@@ -1860,23 +1865,12 @@ async fn load_now() -> Result<(), JsValue> {
             },
             vec![1, 3, size, size],
         );
-        LOADED.with(|l| {
-            *l.borrow_mut() = Some(Loaded {
-                net,
-                tier,
-                backend,
-            })
-        });
+        LOADED.with(|l| *l.borrow_mut() = Some(Loaded { net, tier, backend }));
         stats::with(|s| s.depth_load = format!("{:.0} ms (remote server)", now() - t0));
-        out(&format!(
-            "Depth runs on the server: {line}"
-        ));
+        out(&format!("Depth runs on the server: {line}"));
         return Ok(());
     }
-    out(&format!(
-        "Getting the depth network for {}…",
-        backend
-    ));
+    out(&format!("Getting the depth network for {}…", backend));
     let weights = net::fetch_model(DEPTH_TIERS[tier].2).await?;
     let t1 = now();
     let size = DEPTH_TIERS[tier].1;
@@ -1887,13 +1881,7 @@ async fn load_now() -> Result<(), JsValue> {
     sleep(30).await;
     let net = net::Net::new(&weights, vec![1, 3, size, size], want_gpu, want_cpu).await?;
     let t2 = now();
-    LOADED.with(|l| {
-        *l.borrow_mut() = Some(Loaded {
-            net,
-            tier,
-            backend,
-        })
-    });
+    LOADED.with(|l| *l.borrow_mut() = Some(Loaded { net, tier, backend }));
     stats::with(|s| {
         s.depth_load = format!(
             "{:.0} ms ({:.0} download and read, {:.0} plan and build on each place)",
@@ -1973,10 +1961,7 @@ async fn load_picture(
         once(&target, "loadeddata", 20000, || v.set_src(&url)).await?;
         let dur = v.duration();
         if !dur.is_finite() || v.video_width() == 0 {
-            return Err(
-                "Cannot decode this video (use H.264)"
-                    .into(),
-            );
+            return Err("Cannot decode this video (use H.264)".into());
         }
         let (w, h) = (v.video_width(), v.video_height());
         // bars are looked for in five frames spread over the clip (a dark scene alone must not look like a bar)
@@ -2678,9 +2663,15 @@ pub async fn gpu_selftest(
     extra: u32,
     unet: bool,
 ) -> Result<String, JsValue> {
-    gpu_train::self_test(steps as usize, tolerance, width as usize, extra as usize, unet)
-        .await
-        .map_err(|e| JsValue::from_str(&e))
+    gpu_train::self_test(
+        steps as usize,
+        tolerance,
+        width as usize,
+        extra as usize,
+        unet,
+    )
+    .await
+    .map_err(|e| JsValue::from_str(&e))
 }
 
 /// Browser test of the new network engine (`fsd-nn`): the ONNX file in `model`, run on the input (NCHW floats) by the CPU operators and by

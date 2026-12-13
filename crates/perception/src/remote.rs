@@ -127,7 +127,8 @@ async fn send(
         set(&init, "signal", sig.clone())?;
     }
     let url = format!("{base}{path}");
-    let p: js_sys::Promise = call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+    let p: js_sys::Promise =
+        call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
     let r: web_sys::Response = JsFuture::from(p)
         .await
         .map_err(|e| unreachable(base, &e))?
@@ -161,11 +162,15 @@ pub(crate) async fn check() -> Result<String, JsValue> {
         .as_string()
         .unwrap_or_default();
     let info = js_sys::JSON::parse(&text).map_err(|_| {
-        JsValue::from_str(&format!("{base} is not a remote server: /v1/info did not answer JSON"))
+        JsValue::from_str(&format!(
+            "{base} is not a remote server: /v1/info did not answer JSON"
+        ))
     })?;
     let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
     // a server older than the build id says "no build id": it cannot take the newer network files
-    let build = Some(field("build")).filter(|b| !b.is_empty()).unwrap_or_else(|| "no build id (old image)".into());
+    let build = Some(field("build"))
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "no build id (old image)".into());
     Ok(format!(
         "{} (build {build}) · {} · {:.0} ms",
         field("server"),
@@ -208,11 +213,20 @@ enum Stall {
 }
 
 /// One request and its whole answer, cancelled after `limit` ms.
-async fn timed_pass(base: &str, token: &str, path: &str, body: &[u8], limit: i32) -> Result<Vec<u8>, Stall> {
+async fn timed_pass(
+    base: &str,
+    token: &str,
+    path: &str,
+    body: &[u8],
+    limit: i32,
+) -> Result<Vec<u8>, Stall> {
     let global = js_sys::global();
     let ctor = js_sys::Reflect::get(&global, &"AbortController".into()).map_err(Stall::Failed)?;
-    let ctl = js_sys::Reflect::construct(&ctor.unchecked_into::<js_sys::Function>(), &js_sys::Array::new())
-        .map_err(Stall::Failed)?;
+    let ctl = js_sys::Reflect::construct(
+        &ctor.unchecked_into::<js_sys::Function>(),
+        &js_sys::Array::new(),
+    )
+    .map_err(Stall::Failed)?;
     let signal = js_sys::Reflect::get(&ctl, &"signal".into()).map_err(Stall::Failed)?;
     let fired = std::rc::Rc::new(std::cell::Cell::new(false));
     let cb = {
@@ -227,7 +241,9 @@ async fn timed_pass(base: &str, token: &str, path: &str, body: &[u8], limit: i32
         .map_err(Stall::Failed)?;
     let res = async {
         let r = send(base, token, "POST", path, Some(body), Some(&signal)).await?;
-        let buf = JsFuture::from(r.array_buffer()?).await.map_err(|e| unreachable(base, &e))?;
+        let buf = JsFuture::from(r.array_buffer()?)
+            .await
+            .map_err(|e| unreachable(base, &e))?;
         Ok::<Vec<u8>, JsValue>(js_sys::Uint8Array::new(&buf).to_vec())
     }
     .await;
@@ -254,7 +270,11 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
     // A pass through the free tunnel sometimes hangs for 25-35 s (measured: server 140 ms, the rest waiting). A pass that has not finished
     // within PASS_TIMEOUT_MS is cancelled and the SAME request goes to the SAME server again (said on screen, at most TRIES times);
     // the first pass of a network may take longer (the card builds its kernels). Never another place.
-    let limit = if c.passes.load(Relaxed) == 0 { FIRST_TIMEOUT_MS } else { PASS_TIMEOUT_MS };
+    let limit = if c.passes.load(Relaxed) == 0 {
+        FIRST_TIMEOUT_MS
+    } else {
+        PASS_TIMEOUT_MS
+    };
     let path = format!("/v1/frame?{q}={}", spec.name);
     let mut attempt = 1;
     let bytes = loop {
@@ -262,10 +282,7 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
             Ok(b) => break b,
             Err(Stall::Slow) if attempt < TRIES => {
                 attempt += 1;
-                status(
-                    &format!("Server slow. Retry {attempt}/{TRIES}"),
-                    true,
-                );
+                status(&format!("Server slow. Retry {attempt}/{TRIES}"), true);
             }
             Err(Stall::Slow) => {
                 return Err(format!(
