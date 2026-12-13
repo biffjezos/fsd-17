@@ -111,9 +111,6 @@ pub(crate) fn work_w() -> usize {
 pub(crate) fn needs_classes() -> bool {
     with(|c| c.net.steps > 0 && c.net.cin() > birdseye_core::cleantrain::CH_IN_V1)
 }
-/// Gaps are filled only this close (pixels at the working width) to something that was drawn: the net completes the picture, it does not invent a
-/// world around it.
-const FILL_REACH: usize = 10;
 /// The cleaning network we trained, served and kept like the depth graphs (manifest, sha256, kept in the browser): `fetch_weights`.
 const SHIPPED: &str = "pkg-perception/fsd-cleaning-network.fsdclean";
 
@@ -241,55 +238,6 @@ fn outside(w: usize, h: usize, drawn: impl Fn(usize) -> bool) -> Vec<bool> {
     out
 }
 
-/// Squared distance of every pixel to the nearest pixel for which `on` is true (exact, Felzenszwalb and Huttenlocher), in pixels.
-fn distance_sq(w: usize, h: usize, on: impl Fn(usize) -> bool) -> Vec<f32> {
-    const INF: f32 = 1e12;
-    let mut g: Vec<f32> = (0..w * h).map(|i| if on(i) { 0.0 } else { INF }).collect();
-    // one-dimensional pass along `n` samples starting at `start` with step `step`
-    let pass = |g: &mut [f32], start: usize, step: usize, n: usize, v: &mut Vec<usize>, z: &mut Vec<f32>, f: &mut Vec<f32>| {
-        f.clear();
-        f.extend((0..n).map(|q| g[start + q * step]));
-        v.clear();
-        z.clear();
-        v.push(0);
-        z.push(-INF);
-        z.push(INF);
-        for q in 1..n {
-            loop {
-                let p = *v.last().expect("v");
-                let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
-                if s <= z[z.len() - 2] && v.len() > 1 {
-                    v.pop();
-                    z.pop();
-                    let l = z.len();
-                    z[l - 1] = INF;
-                    continue;
-                }
-                let l = z.len();
-                z[l - 1] = s;
-                v.push(q);
-                z.push(INF);
-                break;
-            }
-        }
-        let mut k = 0;
-        for q in 0..n {
-            while z[k + 1] < q as f32 {
-                k += 1;
-            }
-            let p = v[k];
-            g[start + q * step] = (q as f32 - p as f32).powi(2) + f[p];
-        }
-    };
-    let (mut v, mut z, mut f) = (Vec::new(), Vec::new(), Vec::new());
-    for x in 0..w {
-        pass(&mut g, x, w, h, &mut v, &mut z, &mut f);
-    }
-    for y in 0..h {
-        pass(&mut g, y * w, 1, w, &mut v, &mut z, &mut f);
-    }
-    g
-}
 
 /// `fill_gaps` without the page: the net given, no timing.
 ///
@@ -344,11 +292,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
         }
     }
     let out = clean_whole(layers, params, &s);
-    // where gaps may be filled: within FILL_REACH low-resolution pixels of something drawn, measured on the FULL picture (a
-    // mask made on the low-resolution grid left a stair-stepped outline of blocks)
-    let reach = (FILL_REACH * w) as f32 / lw as f32;
-    let dist2 = distance_sq(w, h, |i| px[i * 4 + 3] > 0);
-    let reach2 = reach * reach;
+    // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
     for y in 0..h {
         let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
@@ -363,7 +307,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
             let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
             let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(lw - 1);
-            if !drawn && (dist2[o] > reach2 || open[o]) {
+            if !drawn && open[o] {
                 continue;
             }
             if drawn {
@@ -1140,6 +1084,39 @@ mod fill_tests {
         let before = px.clone();
         fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
         assert_eq!(before, px, "something changed although the blob has no enclosed hole");
+    }
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::fill_with;
+
+    // Biff: every hole inside the scene is closed, however large. Limit: a drawn picture with a 70 x 50 pixel hole in the middle has no
+    // undrawn pixel left afterwards, and the picture's border region is unchanged.
+    #[test]
+    fn a_large_hole_inside_the_scene_is_filled_completely() {
+        let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
+            "../../../web/trained/fsd-cleaning-network.fsdclean"
+        ))
+        .expect("shipped model");
+        let (w, h) = (200, 120);
+        let mut px = vec![0u8; w * h * 4];
+        for o in 0..w * h {
+            let (x, y) = (o % w, o / w);
+            let hole = (65..135).contains(&x) && (35..85).contains(&y);
+            if !hole {
+                px[o * 4..o * 4 + 4].copy_from_slice(&[120, 110, 90, 255]);
+            }
+        }
+        let zb = vec![5.0f32; w * h];
+        let before = px.clone();
+        fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
+        assert!((0..w * h).all(|o| px[o * 4 + 3] > 0), "a hole pixel is still empty");
+        for o in 0..w * h {
+            if before[o * 4 + 3] > 0 {
+                assert_eq!(&before[o * 4..o * 4 + 3], &px[o * 4..o * 4 + 3], "a drawn pixel changed");
+            }
+        }
     }
 }
 

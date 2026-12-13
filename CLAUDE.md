@@ -2,6 +2,12 @@
 
 Read README.md first. This file has the context the README does not.
 
+## THE GOAL OF THE CLEANING NETWORK (Biff, 13 Dec 2026, in capitals, after I kept adding and removing things without knowing it) — READ BEFORE TOUCHING THE FILL OR THE PAIRS
+1. **Any object obstructs the camera's view, and that leaves a HOLE in the render** (a person, car, pole, tree: ALL objects, not only vehicles). Either the camera gets a view of that place later or it does not. **In both cases the hole must be closed.** Every hole INSIDE the scene is filled, however large. The open space AROUND the scene is NOT filled (a grey halo there was useless: "WHAT IS THE OUTSIDE BLUR FOR?").
+2. **The object that obstructed the view has a BACKSIDE.** If the Render view is rotated, that object must not be a hollow front: **a network must predict how the object looks from the other side.** Either use something existing or train our own. Existing single-image-to-3D generators are too heavy for the phone, so the plan is our own network, trained on pairs where the camera later passes the object and sees its other side (training pairs keep the surfaces of every object that blocked the view: `Frame.pair_v`).
+3. Before changing the fill, the pairs or the network: state in one line how the change serves 1 or 2. Do not add something and remove it again the next message. Do not guess what a message means: work out the goal first, and if it is unclear say what you understood in one line.
+Status 13 Dec 2026: (1) is built (`clean::fill_with` fills every enclosed hole, `outside` marks the open space; tests `hole_tests`, `fill_tests`, `outside_tests`), the network is the same 2D screen-space network (v2, 48 channels, kind of surface as input), still untrained on the new pairs. (2) is NOT solved: nothing yet predicts the unseen side of an object; the pairs for it are collected (any object, earlier pictures kept with their objects), nothing is trained on them, and a screen-space net may be the wrong shape for it (it needs the object's 3D extent). Next step proposed, not done: measure on held-out pairs whether the net's fill of object-shaped holes beats the grey/average fill.
+
 ## What Biff wants (9 Dec 2026)
 - **NO FALLBACKS, EVER** (11 Dec 2026, in capitals): when something fails, show the error; never silently use another backend, setting, path or default instead.
 - "The same as Tesla's FSD v15 Reality View, scaled down": a phone camera on a **bike** (also walking) → live top-down 3D view.
