@@ -59,7 +59,7 @@ const COLOURS: [[u8; 3]; 19] = [
 struct SegState {
     /// the places the networks were made for (`backend_name`)
     backend: &'static str,
-    /// None when the networks run on the compute server (nothing is downloaded)
+    /// None when the networks run on the remote server (nothing is downloaded)
     weights: Option<std::rc::Rc<crate::net::Weights>>,
     nets: HashMap<(usize, bool), std::sync::Arc<crate::net::Net>>,
 }
@@ -131,8 +131,8 @@ async fn load_weights_now() -> Result<(), JsValue> {
     if crate::remote::wanted() {
         segout("Contacting the server…");
         let line = crate::remote::check().await?;
-        stats::with(|s| s.seg_load = format!("{:.0} ms (compute server)", now() - t0));
-        segout(&format!("Segmentation runs on the compute server: {line}"));
+        stats::with(|s| s.seg_load = format!("{:.0} ms (remote server)", now() - t0));
+        segout(&format!("Segmentation runs on the remote server: {line}"));
         SEG.with(|s| {
             *s.borrow_mut() = Some(SegState {
                 backend: crate::backend_name(),
@@ -205,7 +205,7 @@ async fn ensure_net(tier: usize, portrait: bool) -> Result<bool, JsValue> {
         )
         .await
         .map_err(|e| JsValue::from_str(&format!("{WEIGHTS} at {ih}x{iw}: {}", err_text(&e))))?,
-        // the compute server runs it: only the name and the size of the picture it takes are needed here
+        // the remote server runs it: only the name and the size of the picture it takes are needed here
         None => crate::net::Net::remote(
             crate::remote::Spec {
                 kind: birdseye_core::fsdp::Kind::Seg,
@@ -268,7 +268,7 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
                 .and_then(|st| st.nets.get(&(tier, portrait)).cloned())
         })
         .ok_or("the segmentation network was reset while it ran")?;
-    // on the compute server the answer is the class map itself; here it is the logits and the argmax is taken below
+    // on the remote server the answer is the class map itself; here it is the logits and the argmax is taken below
     let (logits, remote_label) = if net.is_remote() {
         (Vec::new(), Some(net.remote_labels(&input_chw).await?))
     } else {

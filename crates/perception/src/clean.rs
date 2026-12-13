@@ -46,7 +46,7 @@ struct Clean {
     /// a run loop is alive (it clears this when it ends)
     alive: bool,
     note: String,
-    /// the training runs on the compute server (setting "cleanwhere"): this page sends pairs and takes the weights that come back
+    /// the training runs on the remote server (setting "cleanwhere"): this page sends pairs and takes the weights that come back
     remote: bool,
     /// the first pair (by sequence number) not yet sent to the server
     sent_to: u64,
@@ -121,7 +121,7 @@ fn has_model() -> bool {
 }
 
 /// Loads the model for the live gap fill when none is in memory (setting switched on): the one that ships with the page, or, when the
-/// training runs on the compute server (setting "cleanwhere"), the server's current network. Errors are shown; nothing else is used.
+/// training runs on the remote server (setting "cleanwhere"), the server's current network. Errors are shown; nothing else is used.
 pub(crate) fn ensure_model() {
     if has_model() || LOADING.with(Cell::get) {
         return;
@@ -135,7 +135,7 @@ pub(crate) fn ensure_model() {
             crate::fetch_weights(SHIPPED).await.map_err(|e| err_text(&e)).map(Some)
         };
         LOADING.with(|l| l.set(false));
-        let from = if server { "the compute server" } else { "the page" };
+        let from = if server { "the remote server" } else { "the page" };
         match res {
             Ok(Some(b)) => match Net::from_bytes(&b) {
                 Ok(n) if server && n.steps == 0 => crate::status(
@@ -381,7 +381,7 @@ async fn write_file(bytes: Vec<u8>) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// training on the compute server (setting "cleanwhere" = server)
+// training on the remote server (setting "cleanwhere" = server)
 //
 // This page sends its pairs (`cleanwire`, lossless) to the server, which trains the network (`crates/server/src/trainer.rs`, the same
 // `cleantrain` code) and keeps it. Every few seconds the page asks how far the server is; when the server has more steps than this page's
@@ -543,7 +543,7 @@ async fn server_run() {
                 sleep(if sent { 0 } else { 1000 }).await;
             }
             Err(e) => {
-                with(|c| c.note = format!("The compute server: {e}. Trying again in a second."));
+                with(|c| c.note = format!("The remote server: {e}. Trying again in a second."));
                 show_counts();
                 sleep(1000).await;
             }
@@ -805,7 +805,7 @@ fn show_counts() {
             train,
             test,
             if c.running {
-                if c.remote { "training on the compute server" } else if crate::webgpu() { "training on the graphics card" } else { "training on the CPU" }
+                if c.remote { "training on the remote server" } else if crate::webgpu() { "training on the graphics card" } else { "training on the CPU" }
             } else {
                 "not training"
             },

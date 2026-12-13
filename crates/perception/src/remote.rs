@@ -1,4 +1,4 @@
-//! Compute = Remote: the depth and segmentation passes run on the compute server (`crates/server`, docs/SERVER.md) instead of this device.
+//! Compute = Remote: the depth and segmentation passes run on the remote server (`crates/server`, docs/SERVER.md) instead of this device.
 //!
 //! One pass = one request. The picture is the network's own input (the page has already averaged the camera picture down to the network
 //! size), sent as an `FSDP` picture (`birdseye_core::fsdp`, lossless mode: the server gets exactly the bytes the page has), and the answer
@@ -94,7 +94,7 @@ async fn refusal(base: &str, r: &web_sys::Response) -> JsValue {
         _ => "",
     };
     JsValue::from_str(&format!(
-        "The compute server {base} answered {}: {}{hint}",
+        "The remote server {base} answered {}: {}{hint}",
         r.status(),
         body.trim()
     ))
@@ -139,7 +139,7 @@ async fn send(
     }
 }
 
-/// One request to the compute server with the token from the settings (the training routes use this): the answer when the status is 2xx,
+/// One request to the remote server with the token from the settings (the training routes use this): the answer when the status is 2xx,
 /// the server's own words otherwise.
 pub(crate) async fn request(
     method: &str,
@@ -161,7 +161,7 @@ pub(crate) async fn check() -> Result<String, JsValue> {
         .as_string()
         .unwrap_or_default();
     let info = js_sys::JSON::parse(&text).map_err(|_| {
-        JsValue::from_str(&format!("{base} is not a compute server: /v1/info did not answer JSON"))
+        JsValue::from_str(&format!("{base} is not a remote server: /v1/info did not answer JSON"))
     })?;
     let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
     Ok(format!(
@@ -276,7 +276,7 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
         }
     };
     let reply = wire::decode(&bytes).map_err(|e| {
-        JsValue::from_str(&format!("The compute server's answer cannot be read: {e}"))
+        JsValue::from_str(&format!("The remote server's answer cannot be read: {e}"))
     })?;
     c.passes.fetch_add(1, Relaxed);
     c.sent.fetch_add(body.len() as u64, Relaxed);

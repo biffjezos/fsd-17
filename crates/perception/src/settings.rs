@@ -56,7 +56,7 @@ pub const VIEWS: &[&str] = &["camera", "seg", "depth", "map", "render", "quiet"]
 pub static DEFS: &[Def] = &[
     // compute
     choice("compute", "auto", &["auto", "cpu", "gpu", "remote"]),
-    // the compute server (Compute = Remote): its address and token. The token is kept here in plain text, like every setting.
+    // the remote server (Compute = Remote): its address and token. The token is kept here in plain text, like every setting.
     text("remote-url", ""),
     text("remote-token", ""),
     choice("threads", "all", &["all", "half"]),
@@ -106,7 +106,7 @@ pub static DEFS: &[Def] = &[
     // development mode
     flag("dev", false),
     // "20" has no button: the browser test uses it to see the automatic save without waiting for hundreds of steps
-    // where the cleaning network trains: on this device, or on the compute server (address and token are the Compute settings')
+    // where the cleaning network trains: on this device, or on the remote server (address and token are the Compute settings')
     choice("cleanwhere", "phone", &["phone", "server"]),
     choice("cleansave", "500", &["20", "100", "500", "2000"]),
 ];

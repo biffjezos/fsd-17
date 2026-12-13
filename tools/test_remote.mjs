@@ -41,7 +41,7 @@ const page_server = http.createServer((q, r) => {
 await new Promise((ok) => page_server.listen(0, ok));
 const pageOrigin = 'http://localhost:' + page_server.address().port;
 
-// the compute server, a real process
+// the remote server, a real process
 const TOKEN = 'remote-test-token-0123456789abcdef0123';
 const sport = await freePort();
 let srv = null;
@@ -132,7 +132,7 @@ let viaServer = null;
   const s = await status(page);
   check(/Networks loaded/.test(s), '2 networks load from the settings: ' + s);
   const out = await page.textContent('#pc-out');
-  check(/compute server/i.test(out) && /fsd-server/.test(out), '2 the message names the server: ' + out.split('\n')[0].slice(0, 160));
+  check(/remote server/i.test(out) && /fsd-server/.test(out), '2 the message names the server: ' + out.split('\n')[0].slice(0, 160));
   check(seen.weights.length === 0, '2 no weight file was requested (' + seen.weights.length + ')');
   // 3. one picture through the server
   viaServer = await page.evaluate(async () => {

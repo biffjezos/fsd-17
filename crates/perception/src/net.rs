@@ -157,7 +157,7 @@ pub(crate) struct Net {
     /// the network's number in the CPU worker
     cpu: Option<u32>,
     /// mean time of a pass on each place in ms (CPU, GPU) and passes timed there; when each place last ran this network (page clock ms)
-    /// the compute server, when the user chose Compute = Remote: this network then has no other place
+    /// the remote server, when the user chose Compute = Remote: this network then has no other place
     remote: Option<(crate::remote::Spec, crate::remote::Counters)>,
     ms: [AtomicU64; 2],
     runs: [AtomicU32; 2],
@@ -291,7 +291,7 @@ impl Net {
         Ok(net)
     }
 
-    /// A network that runs on the compute server (Compute = Remote): nothing is downloaded, built or scheduled here.
+    /// A network that runs on the remote server (Compute = Remote): nothing is downloaded, built or scheduled here.
     pub(crate) fn remote(spec: crate::remote::Spec, shape: Vec<usize>) -> Arc<Net> {
         Arc::new(Net {
             #[cfg(feature = "gpu")]
@@ -317,10 +317,10 @@ impl Net {
         let reply = crate::remote::run(spec, counters, input).await?;
         let (side, map) = reply
             .depth
-            .ok_or("the compute server answered without a depth map")?;
+            .ok_or("the remote server answered without a depth map")?;
         if side != spec.w || map.len() != spec.w * spec.h {
             return Err(format!(
-                "the compute server answered a depth map of side {side}, {} was expected",
+                "the remote server answered a depth map of side {side}, {} was expected",
                 spec.w
             )
             .into());
@@ -337,17 +337,17 @@ impl Net {
         let reply = crate::remote::run(spec, counters, input).await?;
         let (ow, oh, labels) = reply
             .seg
-            .ok_or("the compute server answered without a class map")?;
+            .ok_or("the remote server answered without a class map")?;
         if (ow, oh) != (spec.w / 4, spec.h / 4) || labels.len() != ow * oh {
             return Err(format!(
-                "the compute server answered a class map of {ow} x {oh}, {} x {} was expected",
+                "the remote server answered a class map of {ow} x {oh}, {} x {} was expected",
                 spec.w / 4,
                 spec.h / 4
             )
             .into());
         }
         if let Some(c) = labels.iter().find(|&&c| c >= 19) {
-            return Err(format!("the compute server answered class {c}, the classes are 0 to 18").into());
+            return Err(format!("the remote server answered class {c}, the classes are 0 to 18").into());
         }
         Ok(labels)
     }

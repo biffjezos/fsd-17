@@ -420,17 +420,17 @@
             </details>
 
             <details class="dsec"><summary>Where the work runs</summary>
-            <p class="dnote">On this device's processor, on its graphics card, or on a rented server.</p>
+            <p class="dnote">On this device's processor, on its graphics card, or on a remote server.</p>
             <div class="setting">
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="compute" data-value="auto">Auto · app picks</button>
               <button class="btn btn-outline-primary" data-group="compute" data-value="cpu"><i class="bi bi-cpu me-1"></i>Processor only</button>
               <button class="btn btn-outline-primary" data-group="compute" data-value="gpu" id="btn-gpu"><i class="bi bi-gpu-card me-1"></i>Graphics card only</button>
-              <button class="btn btn-outline-primary" data-group="compute" data-value="remote" id="btn-remote"><i class="bi bi-hdd-network me-1"></i>Rented server</button>
+              <button class="btn btn-outline-primary" data-group="compute" data-value="remote" id="btn-remote"><i class="bi bi-hdd-network me-1"></i>Remote server</button>
             </div>
             <button id="gpu-probe" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-speedometer2 me-1"></i>Test the graphics card</button></div>
-            <div class="setting"><h2>Rented server</h2>
-            <p class="dnote">Only used when "Rented server" is chosen. The server does the work and nothing runs here. A wrong address or token shows an error.</p>
+            <div class="setting"><h2>Remote server</h2>
+            <p class="dnote">Only used when "Remote server" is chosen. The server does the work and nothing runs here. A wrong address or token shows an error.</p>
             <input class="form-control mb-2" type="text" data-text="remote-url" id="remote-url" placeholder="Server address, https://…" autocomplete="off" autocapitalize="off" spellcheck="false">
             <input class="form-control mb-2" type="password" data-text="remote-token" id="remote-token" placeholder="Token" autocomplete="off" autocapitalize="off" spellcheck="false">
             <p class="dnote">The token is saved in this browser as plain text. The server must allow this page's address.</p>
@@ -461,7 +461,7 @@
             <h2>Train on</h2>
             <div class="seg mb-2" role="group">
               <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="phone">This device</button>
-              <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="server">Rented server</button>
+              <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="server">Remote server</button>
             </div>
             <p class="dnote">The server trains on its own machine and sends the new network back. The Render view uses it at once. The save file is then optional.</p>
             <h2>Save every</h2>

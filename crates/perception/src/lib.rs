@@ -142,7 +142,7 @@ pub(crate) fn placement_text() -> String {
     format!(
         "places: {}\ndepth: {}\nsegmentation: {}\nthe rest (tracker, memory, drawing, painting) runs on the page's own thread",
         match (webgpu(), cpu_place()) {
-            _ if remote::wanted() => format!("remote compute server {}", remote::host()),
+            _ if remote::wanted() => format!("remote server {}", remote::host()),
             (true, true) => format!("card and CPU worker ({} threads)", cpu_worker::threads()),
             (true, false) => "card only".to_string(),
             _ => format!("CPU worker only ({} threads)", cpu_worker::threads()),
@@ -768,7 +768,7 @@ pub(crate) fn update_sbar() {
     let (glyph, label) = match settings::get("compute").as_str() {
         "cpu" => ("cpu", "Work runs on: processor only"),
         "gpu" => ("gpu-card", "Work runs on: graphics card only"),
-        "remote" => ("hdd-network", "Work runs on: rented server"),
+        "remote" => ("hdd-network", "Work runs on: remote server"),
         _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
     };
     match net::card_lost() {
@@ -1007,7 +1007,7 @@ fn bind_switches() {
     });
 }
 
-/// Text fields bound to a setting by `data-text="<key>"` (the compute server's address and token): the field shows the stored value
+/// Text fields bound to a setting by `data-text="<key>"` (the remote server's address and token): the field shows the stored value
 /// and a change is stored and applied.
 fn bind_texts() {
     each("input[data-text]", |e| {
@@ -1788,7 +1788,7 @@ async fn load() -> Result<(), JsValue> {
     r
 }
 
-/// The name the compute server knows the chosen depth network by: `outdoor-small-518`.
+/// The name the remote server knows the chosen depth network by: `outdoor-small-518`.
 fn depth_remote_name(tier: usize) -> String {
     format!(
         "{}-{}-{}",
@@ -1824,7 +1824,7 @@ async fn load_now() -> Result<(), JsValue> {
                 backend,
             })
         });
-        stats::with(|s| s.depth_load = format!("{:.0} ms (compute server)", now() - t0));
+        stats::with(|s| s.depth_load = format!("{:.0} ms (remote server)", now() - t0));
         out(&format!(
             "Depth runs on the server: {line}"
         ));
@@ -2567,7 +2567,7 @@ async fn live() -> Result<(), JsValue> {
         }
         .await;
         if let Err(e) = step {
-            // the connection to the compute server is gone: the run waits (a video stands still) and asks again; Stop ends it. A refusal
+            // the connection to the remote server is gone: the run waits (a video stands still) and asks again; Stop ends it. A refusal
             // (wrong token and so on) is not a lost connection and still ends the run with its message.
             if remote::wanted() && remote::is_connection_error(&e) {
                 if from_file {

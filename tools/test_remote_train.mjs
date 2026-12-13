@@ -1,13 +1,13 @@
-// Training the cleaning network on the compute server, end to end: the real page in headless Chromium (a video FILE in the Render view,
+// Training the cleaning network on the remote server, end to end: the real page in headless Chromium (a video FILE in the Render view,
 // the page's own networks on its CPU worker) against the real server process with FSD_TRAIN_DIR. Nothing on the server side is faked.
 // Needs the page built (tools/build_perception.sh) and the server built (cd crates/server && cargo build --release).
 //   node tools/test_remote_train.mjs <video> [out-dir]
 // A fake showSaveFilePicker (an in-memory file) stands in for the file chooser, as in tools/test_clean.mjs.
 // Limits written BEFORE the first run:
-//  1. "Train on: Compute server" with no server address: Start says there is no server address, nothing is running afterwards, no request
+//  1. "Train on: Remote server" with no server address: Start says there is no server address, nothing is running afterwards, no request
 //     goes anywhere, and no local training step happens (the page's step count stays 0);
 //  2. a wrong token: Start shows the server's refusal (401) and nothing trains, neither on the server nor on this page;
-//  3. with the right settings and NO save file chosen, Start works (server mode needs no file), the text says "training on the compute server"
+//  3. with the right settings and NO save file chosen, Start works (server mode needs no file), the text says "training on the remote server"
 //     and never "training on the CPU", and the server receives the pairs: its pair count is at least 16 within 5 minutes of the clip;
 //  4. the server trains: its step count (read by this script with the token) is at least 20 within 5 minutes of Start;
 //  5. the weights come back: within 20 s after the server passes 20 steps, the page shows a step count above 0, and it never shows a count
@@ -125,7 +125,7 @@ await tap(page, '#clean-run'); // no save file chosen on purpose
 const t1 = Date.now();
 await page.waitForTimeout(2000);
 let t = await text(page, 'clean-out');
-check(/training on the compute server/.test(t) && !/training on the CPU|training on the graphics card/.test(t), '3 text says training on the compute server: ' + t.split('\n')[0].slice(0, 150));
+check(/training on the remote server/.test(t) && !/training on the CPU|training on the graphics card/.test(t), '3 text says training on the remote server: ' + t.split('\n')[0].slice(0, 150));
 let sv = await sstatus();
 while (sv.pairs < 16 && Date.now() - t1 < 300000) { await page.waitForTimeout(2000); sv = await sstatus(); }
 check(sv.pairs >= 16, '3 server received pairs: ' + sv.pairs + ' (' + sv.received + ' received)');
@@ -162,7 +162,7 @@ fs.writeFileSync(path.join(outDir, 'server-trained.fsdclean'), w);
 // 8. kill the server while it trains
 await tap(page, '#clean-run');
 await page.waitForTimeout(3000);
-check(/training on the compute server/.test(await text(page, 'clean-out')), '8 trains again');
+check(/training on the remote server/.test(await text(page, 'clean-out')), '8 trains again');
 const before = await stepsOf(page);
 srv.removeAllListeners('exit');
 srv.kill('SIGKILL');
