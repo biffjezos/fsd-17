@@ -75,8 +75,6 @@ pub static DEFS: &[Def] = &[
     flag("show-cars", true),
     flag("show-people", true),
     flag("cleanfill", false),
-    // the cleaning network also corrects pixels that already have a surface
-    flag("cleanseen", false),
     // how many pictures the Render view keeps (what an older picture saw can show what a newer one has hidden)
     choice("keep", "8", &["8", "16", "32"]),
     text("fov-long", ""),

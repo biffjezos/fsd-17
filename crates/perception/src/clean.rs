@@ -202,14 +202,14 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
     let t0 = now();
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
     // a network without a depth output cannot make polygons, and holes are not painted flat: they stay open until a net with depth is trained
-    if layers.last().is_some_and(|l| l.cout < 4) && !crate::settings::on("cleanseen") {
+    if layers.last().is_some_and(|l| l.cout < 4) {
         return if NO_DEPTH_NOTE.with(|n| n.replace(true)) {
             Ok(None)
         } else {
             Err("The loaded cleaning network has no depth output, so it cannot fill holes with polygons. Holes stay open until a network with depth is trained.".into())
         };
     }
-    let geom = fill_with(px, zb, w, h, &layers, &params, crate::settings::on("cleanseen"));
+    let geom = fill_with(px, zb, w, h, &layers, &params);
     FILL_MS.with(|m| m.set(now() - t0));
     Ok(geom)
 }
@@ -267,8 +267,7 @@ fn outside(w: usize, h: usize, drawn: impl Fn(usize) -> bool) -> Vec<bool> {
 
 /// `fill_gaps` without the page: the net given, no timing.
 ///
-/// `seen`: the net's correction (its picture minus the render) is also added to pixels that already have a surface.
-fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32], seen: bool) -> Option<FillGeom> {
+fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32]) -> Option<FillGeom> {
     use birdseye_core::cleantrain::{alpha_of, group_of, CH_IN_V1, NGROUPS, WORK_W, WORK_W_V1};
     let fill_w = if layers[0].cin > CH_IN_V1 { WORK_W } else { WORK_W_V1 };
     let (lw, lh) = (fill_w, ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize);
@@ -323,41 +322,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
     // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
     let geom = fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, |o| px[o * 4 + 3] > 0, &open);
-    // Holes are NOT painted here: a 2D picture in a hole is a smooth stand-in, not the realistic surface the network is for. A hole is
-    // filled only as polygons (`geom`, drawn by the Render view) and only by a network that has a depth output; otherwise it stays open.
-    // `seen` (setting "cleanseen") only corrects pixels that already have a surface.
-    for y in 0..h {
-        if !seen {
-            break;
-        }
-        let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
-        let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
-        let y1 = (y0 + 1).min(lh - 1);
-        for x in 0..w {
-            let o = y * w + x;
-            if px[o * 4 + 3] == 0 {
-                continue;
-            }
-            let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
-            let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
-            let x1 = (x0 + 1).min(lw - 1);
-            // the net's correction of this picture: its colour minus the render's, over the cells that have a render
-            let corners = [(x0, y0, (1.0 - ax) * (1.0 - ay)), (x1, y0, ax * (1.0 - ay)), (x0, y1, (1.0 - ax) * ay), (x1, y1, ax * ay)];
-            let wsum: f32 = corners.iter().filter(|c| has[c.1 * lw + c.0]).map(|c| c.2).sum();
-            if wsum <= 1e-4 {
-                continue;
-            }
-            for c in 0..3 {
-                let d: f32 = corners
-                    .iter()
-                    .filter(|k| has[k.1 * lw + k.0])
-                    .map(|k| (out[(k.1 * lw + k.0) * 3 + c] as f32 - s.render[(k.1 * lw + k.0) * 4 + c] as f32) * k.2)
-                    .sum::<f32>()
-                    / wsum;
-                px[o * 4 + c] = (px[o * 4 + c] as f32 + d).clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
+    // Holes are NOT painted: a hole is closed only as polygons (`geom`, drawn by the Render view), by a network with a depth output.
     // the kind of surface was only the net's input: the picture is opaque
     for o in 0..w * h {
         if px[o * 4 + 3] > 0 {
@@ -1179,7 +1144,7 @@ mod fill_tests {
     }
 
     // Biff: the open space around the scene is not to be filled (it was a grey halo that shows nothing). Limit: with a blob in the open
-    // picture no pixel that was undrawn changes, and no drawn pixel changes either (`seen` is off).
+    // picture no pixel that was undrawn changes, and no drawn pixel changes either.
     #[test]
     fn the_open_space_around_the_scene_stays_empty() {
         let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
@@ -1188,7 +1153,7 @@ mod fill_tests {
         .expect("shipped model");
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
-        fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
+        fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
         assert_eq!(before, px, "something changed although the blob has no enclosed hole");
     }
 }
@@ -1254,7 +1219,7 @@ mod hole_tests {
         }
         let zb = vec![5.0f32; w * h];
         let before = px.clone();
-        let geom = fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
+        let geom = fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
         assert!(geom.is_none(), "a network without depth made geometry");
         assert_eq!(before, px, "a pixel changed: the hole must stay open");
     }
