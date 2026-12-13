@@ -22,7 +22,7 @@ The page has a client now (Development, Compute = Remote server; address and tok
 | `FSD_TUNNEL` | image only: `quick` starts a Cloudflare quick tunnel and prints its https address; stops the container when it cannot (see `scripts/start.sh`) |
 | `FSD_CONCURRENCY` | pictures at once, default 1 |
 | `FSD_TRAIN_DIR` | (optional) turns on training of the cleaning network on this machine; the folder where its weights (`cleaning-network.fsdclean`) are kept and read back at the next start. Without it the training routes answer 404 "training is not enabled" |
-| `FSD_TRAIN_DEVICE` | `gpu` (default) or `cpu`: where the cleaning-network steps run. `gpu` uses the page's WGSL kernels (`crates/gputrain`) through Vulkan on the same card as ONNX Runtime/CUDA; a machine without a Vulkan adapter stops at start with the reason, it never trains on the CPU instead |
+| `FSD_TRAIN_DEVICE` | `gpu` (default) or `cpu`: where the cleaning-network steps run. `gpu` uses the page's WGSL kernels (`crates/gputrain`) through Vulkan on the same card as ONNX Runtime/CUDA; a machine without a Vulkan adapter stops at start with the reason, it never trains on the CPU instead. On vast.ai the instance needs the environment variable `NVIDIA_DRIVER_CAPABILITIES=all` (the image sets `compute,utility,graphics`; the start script says if `libGLX_nvidia.so.0` is missing) |
 | `FSD_TRAIN_RING_MB` | memory for the training pairs, default 512 |
 | `FSD_ORT_STRICT` | `1` = an operator the card does not have is an error, not ONNX Runtime's own CPU code |
 

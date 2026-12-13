@@ -12,5 +12,6 @@ pub mod orient;
 pub mod report;
 pub mod resize;
 pub mod sched;
+pub mod sha256;
 pub mod vo;
 pub mod wire;

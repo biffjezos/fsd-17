@@ -26,6 +26,15 @@ case "${FSD_TUNNEL:-}" in
     ;;
   *) echo "START FAILED: FSD_TUNNEL is empty or 'quick', not '${FSD_TUNNEL}'" >&2; exit 1 ;;
 esac
+# Training on the card needs Vulkan, which the NVIDIA runtime mounts only with the "graphics" capability (libGLX_nvidia.so.0). Say what this
+# container got, and stop with the remedy when it is missing; nothing trains on the CPU instead (FSD_TRAIN_DEVICE=cpu is the user's choice).
+if [ -n "${FSD_TRAIN_DIR:-}" ] && [ "${FSD_TRAIN_DEVICE:-gpu}" = gpu ]; then
+  echo "card check: NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-unset}; $(nvidia-smi -L 2>&1 | head -1)"
+  if ! ldconfig -p | grep -q 'libGLX_nvidia.so.0'; then
+    echo "START FAILED: this container has no NVIDIA Vulkan library (libGLX_nvidia.so.0), so the card cannot train. The host mounts it only when the container is started with NVIDIA_DRIVER_CAPABILITIES=all (or compute,utility,graphics). Set that variable in the template's environment and create a NEW instance, or set FSD_TRAIN_DEVICE=cpu to train on the CPU on purpose." >&2
+    exit 1
+  fi
+fi
 fsd-server &
 srv=$!
 # whichever of the two ends first ends the container, with its code

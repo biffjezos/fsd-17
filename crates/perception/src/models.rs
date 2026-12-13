@@ -141,23 +141,34 @@ pub(crate) fn wire() {
     c.forget();
 }
 
+/// SHA-256 of `bytes` as hex, computed here over the bytes where they are (`birdseye_core::sha256`): the browser's `crypto.subtle.digest`
+/// needs a full second copy of the input, which for a 390 MB network is what filled the tab's memory. The work is cut into 8 MB steps with
+/// a pause between them, so the page stays alive while it runs.
 pub(crate) async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
-    let subtle = get(&get(&win().into(), "crypto"), "subtle");
-    if subtle.is_undefined() {
-        return Err("this page has no crypto.subtle (it needs a secure page)".into());
+    let mut h = birdseye_core::sha256::Sha256::new();
+    for piece in bytes.chunks(8 << 20) {
+        h.update(piece);
+        crate::sleep(0).await;
     }
-    let p: js_sys::Promise = call(
-        &subtle,
-        "digest",
-        &["SHA-256".into(), js_sys::Uint8Array::from(bytes).into()],
-    )?
-    .dyn_into()?;
-    let d = JsFuture::from(p).await?;
-    Ok(js_sys::Uint8Array::new(&d)
-        .to_vec()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(h.finish_hex())
+}
+
+/// The bytes of a file the user chose (or any Blob), read piece by piece into one buffer of the right size: `arrayBuffer()` would hold
+/// the whole file in JavaScript memory next to the copy in the page.
+pub(crate) async fn read_blob(blob: &JsValue) -> Result<Vec<u8>, JsValue> {
+    let mut buf = Vec::with_capacity(get(blob, "size").as_f64().unwrap_or(0.0) as usize);
+    let reader = call(&call(blob, "stream", &[])?, "getReader", &[])?;
+    loop {
+        let p: js_sys::Promise = call(&reader, "read", &[])?.dyn_into()?;
+        let chunk = JsFuture::from(p).await?;
+        if get(&chunk, "done").as_bool().unwrap_or(true) {
+            return Ok(buf);
+        }
+        let piece = js_sys::Uint8Array::new(&get(&chunk, "value"));
+        let at = buf.len();
+        buf.resize(at + piece.length() as usize, 0);
+        piece.copy_to(&mut buf[at..]);
+    }
 }
 
 /// The size of the file at the server in bytes, when the server says: a request for the first byte only, whose answer carries the total in
@@ -407,19 +418,27 @@ fn host_of(url: &str) -> String {
 
 /// Writes the bytes to a file the user chose (`handle`, from the save picker) or, where the browser has no picker (Android), as a download.
 async fn write_file(handle: &JsValue, name: &str, bytes: &[u8]) -> Result<(), JsValue> {
-    let arr = js_sys::Uint8Array::from(bytes);
+    // 4 MB pieces: one whole copy of the file in JavaScript memory next to the one in the page is what filled the tab
     if !handle.is_null() && !handle.is_undefined() {
         let p: js_sys::Promise = call(handle, "createWritable", &[])?.dyn_into()?;
         let w = JsFuture::from(p).await?;
-        let p: js_sys::Promise = call(&w, "write", &[arr.into()])?.dyn_into()?;
-        JsFuture::from(p).await?;
+        for piece in bytes.chunks(4 << 20) {
+            let p: js_sys::Promise =
+                call(&w, "write", &[js_sys::Uint8Array::from(piece).into()])?.dyn_into()?;
+            JsFuture::from(p).await?;
+        }
         let p: js_sys::Promise = call(&w, "close", &[])?.dyn_into()?;
         JsFuture::from(p).await?;
         return Ok(());
     }
+    // no file picker (Android): a Blob made of 4 MB pieces (the browser may keep a big Blob on disk)
+    let parts = Array::new();
+    for piece in bytes.chunks(4 << 20) {
+        parts.push(&js_sys::Uint8Array::from(piece));
+    }
     let blob = Reflect::construct(
         &get(&win().into(), "Blob").unchecked_into::<js_sys::Function>(),
-        &Array::of1(&Array::of1(&arr)),
+        &Array::of1(&parts),
     )?;
     let url = call(&get(&win().into(), "URL"), "createObjectURL", &[blob])?
         .as_string()
@@ -474,8 +493,7 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
         match kind.as_str() {
             "file" => {
                 message("Reading the file…", false);
-                let b: js_sys::Promise = call(&payload, "arrayBuffer", &[])?.dyn_into()?;
-                let bytes = js_sys::Uint8Array::new(&JsFuture::from(b).await?).to_vec();
+                let bytes = read_blob(&payload).await?;
                 let sha = sha256_hex(&bytes).await?;
                 if sha == want {
                     break Ok(bytes);

@@ -26,8 +26,56 @@ async fn cache() -> Result<JsValue, JsValue> {
     cache_named(CACHE).await
 }
 
-/// Stores bytes (a trained model) under `key` in the cache called `name`, with one short text `meta` next to them. The browser's
-/// settings storage (about 5 MB for everything) is not the place for data: a full one makes every setting fail to save.
+/// One cache entry holds at most this much: Chrome refuses a single `Cache.put` of about 400 MB ("Unexpected internal error", with
+/// 10 GB free; measured: 264 MB goes in, 400 MB does not), so a bigger file is kept as several parts.
+const PART: usize = 32 << 20;
+
+fn part_key(key: &str, i: usize) -> String {
+    format!("{key}~{i}")
+}
+
+async fn put_one(c: &JsValue, key: &str, bytes: &[u8], headers: &Object) -> Result<(), JsValue> {
+    let init = Object::new();
+    Reflect::set(&init, &"headers".into(), headers)?;
+    // a Blob of 4 MB pieces: the browser keeps it outside the page's memory (a stream body is refused by the cache)
+    let parts = Array::new();
+    for piece in bytes.chunks(4 << 20) {
+        parts.push(&js_sys::Uint8Array::from(piece));
+    }
+    let blob = Reflect::construct(&global("Blob"), &Array::of1(&parts))?;
+    drop(parts);
+    let response = Reflect::construct(&global("Response"), &Array::of2(&blob, &init))?;
+    let put: js_sys::Promise = call(c, "put", &[key.into(), response])?.dyn_into()?;
+    JsFuture::from(put).await?;
+    Ok(())
+}
+
+/// Removes an entry and its parts.
+async fn delete_entry(c: &JsValue, url: &str) -> Result<(), JsValue> {
+    let p: js_sys::Promise = call(c, "match", &[url.into()])?.dyn_into()?;
+    let r = JsFuture::from(p).await?;
+    let n = if r.is_undefined() || r.is_null() {
+        0
+    } else {
+        call(&get(&r, "headers"), "get", &["x-parts".into()])
+            .ok()
+            .and_then(|v| v.as_string())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0usize)
+    };
+    for i in 0..n {
+        let p: js_sys::Promise = call(c, "delete", &[part_key(url, i).into()])?.dyn_into()?;
+        JsFuture::from(p).await?;
+    }
+    let p: js_sys::Promise = call(c, "delete", &[url.into()])?.dyn_into()?;
+    JsFuture::from(p).await?;
+    Ok(())
+}
+
+/// Stores bytes (a trained model, a downloaded network) under `key` in the cache called `name`, with one short text `meta` next to them.
+/// The browser's settings storage (about 5 MB for everything) is not the place for data: a full one makes every setting fail to save.
+/// The bytes go in as Blobs of 4 MB pieces, so the page never holds a second whole copy of a 390 MB file; a file over `PART` is kept
+/// as parts of at most `PART` under `key~0`, `key~1`, ... and `key` itself holds only the text, the length and the number of parts.
 pub(crate) async fn put_bytes(
     name: &str,
     key: &str,
@@ -36,17 +84,31 @@ pub(crate) async fn put_bytes(
 ) -> Result<(), JsValue> {
     let headers = Object::new();
     Reflect::set(&headers, &"x-meta".into(), &meta.into())?;
-    let init = Object::new();
-    Reflect::set(&init, &"headers".into(), &headers)?;
-    let body = js_sys::Uint8Array::from(bytes);
-    let response = Reflect::construct(&global("Response"), &Array::of2(&body, &init))?;
+    Reflect::set(&headers, &"x-len".into(), &bytes.len().to_string().into())?;
     let c = cache_named(name).await?;
-    let p: js_sys::Promise = call(&c, "put", &[key.into(), response])?.dyn_into()?;
-    JsFuture::from(p).await?;
-    Ok(())
+    // an older copy goes first, so parts of a different length never mix
+    delete_entry(&c, key).await?;
+    if bytes.len() <= PART {
+        return put_one(&c, key, bytes, &headers).await;
+    }
+    let n = bytes.len().div_ceil(PART);
+    let plain = Object::new();
+    for (i, piece) in bytes.chunks(PART).enumerate() {
+        // a breath between parts lets the browser free the last one's pieces
+        crate::sleep(0).await;
+        if let Err(e) = put_one(&c, &part_key(key, i), piece, &plain).await {
+            for j in 0..=i {
+                let _ = call(&c, "delete", &[part_key(key, j).into()]);
+            }
+            return Err(e);
+        }
+    }
+    Reflect::set(&headers, &"x-parts".into(), &n.to_string().into())?;
+    put_one(&c, key, &[], &headers).await
 }
 
-/// The bytes and the text stored by `put_bytes`, if there are any.
+/// The bytes and the text stored by `put_bytes`, if there are any. Read piece by piece into one buffer (a 390 MB file is never in
+/// JavaScript memory as a whole as well).
 pub(crate) async fn get_bytes(name: &str, key: &str) -> Result<Option<(Vec<u8>, String)>, JsValue> {
     let c = cache_named(name).await?;
     let p: js_sys::Promise = call(&c, "match", &[key.into()])?.dyn_into()?;
@@ -54,12 +116,43 @@ pub(crate) async fn get_bytes(name: &str, key: &str) -> Result<Option<(Vec<u8>, 
     if response.is_undefined() || response.is_null() {
         return Ok(None);
     }
-    let meta = call(&get(&response, "headers"), "get", &["x-meta".into()])?
-        .as_string()
-        .unwrap_or_default();
-    let b: js_sys::Promise = call(&response, "arrayBuffer", &[])?.dyn_into()?;
-    let buf = JsFuture::from(b).await?;
-    Ok(Some((js_sys::Uint8Array::new(&buf).to_vec(), meta)))
+    let h = get(&response, "headers");
+    let header = |n: &str| {
+        call(&h, "get", &[n.into()])
+            .ok()
+            .and_then(|v| v.as_string())
+    };
+    let meta = header("x-meta").unwrap_or_default();
+    let mut buf = Vec::with_capacity(header("x-len").and_then(|l| l.parse().ok()).unwrap_or(0));
+    let n: usize = header("x-parts").and_then(|l| l.parse().ok()).unwrap_or(0);
+    if n == 0 {
+        read_into(&response, &mut buf).await?;
+    }
+    for i in 0..n {
+        let p: js_sys::Promise = call(&c, "match", &[part_key(key, i).into()])?.dyn_into()?;
+        let part = JsFuture::from(p).await?;
+        if part.is_undefined() || part.is_null() {
+            // a part is gone (storage cleaned by the browser): there is no file
+            return Ok(None);
+        }
+        read_into(&part, &mut buf).await?;
+    }
+    Ok(Some((buf, meta)))
+}
+
+async fn read_into(response: &JsValue, buf: &mut Vec<u8>) -> Result<(), JsValue> {
+    let reader = call(&get(response, "body"), "getReader", &[])?;
+    loop {
+        let p: js_sys::Promise = call(&reader, "read", &[])?.dyn_into()?;
+        let chunk = JsFuture::from(p).await?;
+        if get(&chunk, "done").as_bool().unwrap_or(true) {
+            return Ok(());
+        }
+        let piece = js_sys::Uint8Array::new(&get(&chunk, "value"));
+        let at = buf.len();
+        buf.resize(at + piece.length() as usize, 0);
+        piece.copy_to(&mut buf[at..]);
+    }
 }
 
 /// Keeps `file` (replacing the one before). The caller says so when this fails (a full disk, a private window).
@@ -126,7 +219,10 @@ async fn kept_names(name: &str) -> Result<Vec<String>, JsValue> {
     let c = cache_named(name).await?;
     let p: js_sys::Promise = call(&c, "keys", &[])?.dyn_into()?;
     let keys: Array = JsFuture::from(p).await?.dyn_into()?;
-    Ok(keys.iter().filter_map(|r| get(&r, "url").as_string()).collect())
+    Ok(keys
+        .iter()
+        .filter_map(|r| get(&r, "url").as_string())
+        .collect())
 }
 
 /// What the browser says about its storage for this site: (used, allowed) in bytes.
@@ -186,7 +282,9 @@ pub(crate) async fn put_making_room(
         let c = cache_named(name).await?;
         let mut kept: Vec<(String, f64)> = Vec::new();
         for url in kept_names(name).await? {
-            if url.rsplit('/').next() == Some(key) {
+            let last = url.rsplit('/').next().unwrap_or("");
+            // parts belong to their entry (removed with it); the new file's own entry is not a candidate
+            if last == key || last.contains('~') {
                 continue;
             }
             let p: js_sys::Promise = call(&c, "match", &[url.clone().into()])?.dyn_into()?;
@@ -194,9 +292,20 @@ pub(crate) async fn put_making_room(
             if r.is_undefined() || r.is_null() {
                 continue;
             }
-            let b: js_sys::Promise = call(&r, "blob", &[])?.dyn_into()?;
-            let blob = JsFuture::from(b).await?;
-            kept.push((url, get(&blob, "size").as_f64().unwrap_or(0.0)));
+            let len = call(&get(&r, "headers"), "get", &["x-len".into()])
+                .ok()
+                .and_then(|v| v.as_string())
+                .and_then(|v| v.parse::<f64>().ok());
+            let size = match len {
+                Some(n) => n,
+                None => {
+                    let b: js_sys::Promise = call(&r, "blob", &[])?.dyn_into()?;
+                    get(&JsFuture::from(b).await?, "size")
+                        .as_f64()
+                        .unwrap_or(0.0)
+                }
+            };
+            kept.push((url, size));
         }
         let need = bytes.len() as f64;
         let pick = kept
@@ -205,8 +314,7 @@ pub(crate) async fn put_making_room(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .or_else(|| kept.iter().max_by(|a, b| a.1.total_cmp(&b.1)));
         let Some((url, _)) = pick.cloned() else { break };
-        let p: js_sys::Promise = call(&c, "delete", &[url.clone().into()])?.dyn_into()?;
-        JsFuture::from(p).await?;
+        delete_entry(&c, &url).await?;
         removed.push(url.rsplit('/').next().unwrap_or(&url).to_string());
         match put_bytes(name, key, bytes, meta).await {
             Ok(()) => {
@@ -224,7 +332,10 @@ pub(crate) async fn put_making_room(
     let gone = if removed.is_empty() {
         String::new()
     } else {
-        format!(" Removed to make room, without success: {}.", removed.join(", "))
+        format!(
+            " Removed to make room, without success: {}.",
+            removed.join(", ")
+        )
     };
     Err(JsValue::from_str(&format!(
         "{}. The browser allows this site {}, the file is {:.0} MB.{gone}",
