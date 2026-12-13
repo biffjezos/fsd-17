@@ -1,15 +1,19 @@
 # Server settings
 
+**On Vast (the image) you set only `FSD_TOKEN` and `FSD_ORIGIN`** (plus `FSD_TUNNEL=quick` for an https address and `FSD_TRAIN_DIR` for training). Everything else has an image default, listed below.
+
 Every setting is an environment variable. A value that is not allowed stops the start with a message that names the setting. Nothing falls back to another value.
 
 ## fsd-server (the program)
+
+"Required" means the program itself refuses to start without it. The image sets `FSD_BACKEND`, `FSD_MODELS` and `FSD_TRAIN_DEVICE` for you.
 
 | variable | required | default | values |
 |---|---|---|---|
 | `FSD_TOKEN` | yes | – | any string of at least 32 characters (`openssl rand -hex 32`) |
 | `FSD_ORIGIN` | yes | – | the page's origin, e.g. `https://biffjezos.github.io`; several separated by commas. Any other origin is refused, with or without the token |
-| `FSD_BACKEND` | yes | – | what runs depth and segmentation: `own` (the app's CPU engine) or `ort:<provider>[,<provider>…]` (ONNX Runtime, needs `ORT_DYLIB_PATH`). Providers: `cuda`, `tensorrt` (NVIDIA), `rocm`, `migraphx` (AMD), `openvino` (Intel), `directml` (Windows), `coreml` (Apple), `cpu`. A list is an order inside one session. A provider that cannot start stops the server |
-| `FSD_MODELS` | yes | – | folder with the network files |
+| `FSD_BACKEND` | yes (image: `ort:cuda`) | – | what runs depth and segmentation: `own` (the app's CPU engine) or `ort:<provider>[,<provider>…]` (ONNX Runtime, needs `ORT_DYLIB_PATH`). Providers: `cuda`, `tensorrt` (NVIDIA), `rocm`, `migraphx` (AMD), `openvino` (Intel), `directml` (Windows), `coreml` (Apple), `cpu`. A list is an order inside one session. A provider that cannot start stops the server |
+| `FSD_MODELS` | yes (image: `/models`) | – | folder with the network files |
 | `ORT_DYLIB_PATH` | with `ort:` | – | path of the ONNX Runtime library (`libonnxruntime.so`; its GPU build for `cuda`) |
 | `FSD_ORT_STRICT` | no | off | `1`: an operator the provider lacks is an error instead of ONNX Runtime's own CPU code |
 | `FSD_ADDR` | no | `0.0.0.0:8080` | listen address `host:port` |
