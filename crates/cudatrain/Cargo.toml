@@ -1,0 +1,19 @@
+[package]
+name = "fsd-cudatrain"
+description = "Training of the small convolution nets on a CUDA card: the kernels of fsd-gputrain written in CUDA C, compiled by NVRTC at run time"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# own workspace like fsd-gputrain: only the compute server uses it
+[workspace]
+
+[dependencies]
+birdseye-core = { path = "../core" }
+# The CUDA driver and NVRTC are loaded at run time (libcuda.so.1, libnvrtc.so.12): one binary starts on a machine without CUDA and then
+# says so, instead of failing to link.
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12060"] }
+
+[dev-dependencies]
+# the host test compiles the kernels with c++ and loads them, so the kernels and their order are checked on a machine without a card
+libloading = "0.8"

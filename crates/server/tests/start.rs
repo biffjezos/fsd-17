@@ -131,3 +131,17 @@ fn ort_on_the_cpu_starts() {
     let _ = child.wait();
     assert!(listening, "{seen}");
 }
+
+/// `FSD_TRAIN_DEVICE=cuda` on a machine without CUDA stops the start and names it; a wrong value lists the three devices. Limits written
+/// before the run: exit 1, "cuda" and the way to the CPU in the text, never "listening", and the CPU is not used instead.
+#[test]
+fn cuda_trainer_without_cuda_stops() {
+    let dir = std::env::temp_dir().join("fsd-start-cuda-train");
+    let mut c = base();
+    c.env("FSD_TRAIN_DIR", &dir).env("FSD_TRAIN_DEVICE", "cuda");
+    let err = fails(c, &["FSD_TRAIN_DEVICE=cuda", "FSD_TRAIN_DEVICE=cpu"]);
+    assert!(err.to_lowercase().contains("cuda"), "{err}");
+    let mut c = base();
+    c.env("FSD_TRAIN_DIR", &dir).env("FSD_TRAIN_DEVICE", "tpu");
+    fails(c, &["gpu, cuda or cpu"]);
+}

@@ -6,10 +6,11 @@
 //! disk: after a restart the page sends them again.
 //!
 //! Where the steps run is `FSD_TRAIN_DEVICE`: `gpu` (the default; the hand-written kernels of `fsd-gputrain`, the same the page uses, through
-//! Vulkan) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` on a machine without a Vulkan adapter stops the start with the
-//! reason: it never trains on the CPU instead.
+//! Vulkan), `cuda` (the same kernels in CUDA C, `fsd-cudatrain`) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` or `cuda` on
+//! a machine without that card stops the start with the reason: it never trains on the CPU instead.
 use birdseye_core::cleantrain::{self, Net, Pairs, LR, RNG_START};
 use birdseye_core::cleanwire;
+use fsd_cudatrain::{Cuda, CudaNet};
 use fsd_gputrain::GpuNet;
 use std::future::Future;
 use std::path::PathBuf;
@@ -22,16 +23,71 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     Cpu,
+    /// Vulkan through wgpu
     Gpu,
+    /// CUDA
+    Cuda,
 }
 
 impl Device {
-    /// `FSD_TRAIN_DEVICE`: unset means the graphics card; anything but `gpu` and `cpu` is an error.
+    /// `FSD_TRAIN_DEVICE`: unset means the graphics card (Vulkan); anything but `gpu`, `cuda` and `cpu` is an error.
     pub fn from_setting(v: Option<&str>) -> Result<Self, String> {
         match v.map(str::trim).filter(|v| !v.is_empty()) {
             None | Some("gpu") => Ok(Self::Gpu),
+            Some("cuda") => Ok(Self::Cuda),
             Some("cpu") => Ok(Self::Cpu),
-            Some(o) => Err(format!("FSD_TRAIN_DEVICE '{o}': use gpu or cpu")),
+            Some(o) => Err(format!("FSD_TRAIN_DEVICE '{o}': use gpu, cuda or cpu")),
+        }
+    }
+
+    /// The steps run on a card.
+    pub fn on_card(self) -> bool {
+        self != Self::Cpu
+    }
+}
+
+/// The card the steps run on: the same calls for both kinds.
+enum Card {
+    Vulkan(Box<GpuNet>),
+    Cuda(Box<CudaNet<Cuda>>),
+}
+
+impl Card {
+    fn new(
+        device: Device,
+        layers: &[birdseye_core::convnet::Layer],
+        start: &[f32],
+    ) -> Result<Self, String> {
+        let (b, p) = (cleantrain::BATCH, cleantrain::P);
+        match device {
+            Device::Gpu => {
+                block_on(GpuNet::new(layers, b, p, start)).map(|g| Self::Vulkan(Box::new(g)))
+            }
+            Device::Cuda => CudaNet::on_card(layers, b, p, start).map(|g| Self::Cuda(Box::new(g))),
+            Device::Cpu => Err("the CPU is not a card".into()),
+        }
+    }
+    fn adapter(&self) -> String {
+        match self {
+            Self::Vulkan(g) => g.adapter.clone(),
+            Self::Cuda(g) => g.adapter().to_string(),
+        }
+    }
+    fn step(
+        &mut self,
+        data: (&[f32], &[f32], &[f32]),
+        kind: birdseye_core::convnet::Loss,
+        lr: f32,
+    ) -> Result<f32, String> {
+        match self {
+            Self::Vulkan(g) => block_on(g.step(data, kind, lr)),
+            Self::Cuda(g) => g.step(data, kind, lr),
+        }
+    }
+    fn weights(&self) -> Result<Vec<f32>, String> {
+        match self {
+            Self::Vulkan(g) => block_on(g.weights()),
+            Self::Cuda(g) => g.weights(),
         }
     }
 }
@@ -128,12 +184,14 @@ impl Trainer {
             card_busy: AtomicBool::new(false),
             adapter: Mutex::new(String::new()),
         });
-        if device == Device::Gpu {
+        if device.on_card() {
             // the card is asked for now, so a machine without one stops the start with the reason
             let n = lock(&t.net);
-            let g = block_on(GpuNet::new(&n.layers, cleantrain::BATCH, cleantrain::P, &n.params))
-                .map_err(|e| format!("FSD_TRAIN_DEVICE=gpu: no graphics card can train here: {e}. Set FSD_TRAIN_DEVICE=cpu to train on the CPU on purpose."))?;
-            *lock(&t.adapter) = g.adapter.clone();
+            let g = Card::new(device, &n.layers, &n.params).map_err(|e| {
+                let name = if device == Device::Cuda { "cuda" } else { "gpu" };
+                format!("FSD_TRAIN_DEVICE={name}: no card can train here: {e}. Set FSD_TRAIN_DEVICE=cpu to train on the CPU on purpose.")
+            })?;
+            *lock(&t.adapter) = g.adapter();
         }
         let worker = t.clone();
         std::thread::Builder::new()
@@ -165,6 +223,7 @@ impl Trainer {
         match self.device {
             Device::Cpu => "cpu".into(),
             Device::Gpu => format!("gpu ({})", lock(&self.adapter)),
+            Device::Cuda => format!("cuda ({})", lock(&self.adapter)),
         }
     }
 
@@ -246,7 +305,7 @@ impl Trainer {
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }
-            if self.device == Device::Gpu {
+            if self.device.on_card() {
                 self.gpu_run(&mut rng, &mut last_save);
                 continue;
             }
@@ -307,12 +366,7 @@ impl Trainer {
             let n = lock(&self.net);
             (n.layers.clone(), n.params.clone(), n.steps)
         };
-        let g = match block_on(GpuNet::new(
-            &layers,
-            cleantrain::BATCH,
-            cleantrain::P,
-            &start,
-        )) {
+        let mut g = match Card::new(self.device, &layers, &start) {
             Ok(g) => g,
             Err(e) => {
                 self.fail(&format!("the graphics card did not start: {e}"));
@@ -339,7 +393,7 @@ impl Trainer {
                 continue;
             };
             let t0 = Instant::now();
-            let loss = match block_on(g.step((&x, &t, &m), kind, LR)) {
+            let loss = match g.step((&x, &t, &m), kind, LR) {
                 Ok(l) => l,
                 Err(e) => {
                     self.fail(&format!("a training step on the card failed: {e}"));
@@ -389,8 +443,8 @@ impl Trainer {
     }
 
     /// Copies the card's weights into the network (and sets its step count).
-    fn pull(&self, g: &GpuNet, steps: u64) -> bool {
-        match block_on(g.weights()) {
+    fn pull(&self, g: &Card, steps: u64) -> bool {
+        match g.weights() {
             Ok(w) => {
                 let mut n = lock(&self.net);
                 n.params = w;

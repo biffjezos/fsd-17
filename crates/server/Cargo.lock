@@ -232,6 +232,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -308,6 +317,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsd-cudatrain"
+version = "0.1.0"
+dependencies = [
+ "birdseye-core",
+ "cudarc",
+]
+
+[[package]]
 name = "fsd-gputrain"
 version = "0.2.0"
 dependencies = [
@@ -328,6 +345,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "birdseye-core",
+ "fsd-cudatrain",
  "fsd-gputrain",
  "fsd-nn",
  "image",

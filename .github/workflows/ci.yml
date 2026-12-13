@@ -27,3 +27,6 @@ jobs:
       - run: cd crates/server && cargo fmt --check
       - run: cd crates/server && cargo clippy --all-targets -- -D warnings
       - run: cd crates/server && cargo test
+      - run: cd crates/cudatrain && cargo fmt --check
+      - run: cd crates/cudatrain && cargo clippy --all-targets -- -D warnings
+      - run: cd crates/cudatrain && cargo test --release
