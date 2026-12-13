@@ -2,6 +2,8 @@
 
 Read README.md first. This file has the context the README does not.
 
+Status 13 Dec 2026, depth choice (Biff: "if I press the big model it wants to download the outdoor model; if I click indoors it downloads the small indoor model. Crap workflow"): each press of Depth scene, Depth size, Segmentation size, Compute or the Remote fields started a network load for the pair of settings at that moment, so "indoor + Base" was unreachable (the first press asked for outdoor Base, its X put both settings back to the defaults). Now (`preload_after_change`, `PRELOAD_WAITS` in lib.rs) a change made while the settings window is OPEN waits and the load starts when it closes, once, for the final settings; with the window closed (scripted presses of the tests) it starts at once. `tools/test_depth_choice.mjs` (limits in its header): ALL PASSED; the old behaviour was not run for comparison.
+
 ## RULE (Biff, 13 Dec 2026, "never write verbose button text"): BUTTON, SWITCH AND LABEL TEXT IS SHORT: one to three words ("Fill holes", "Keep 8"). No explanations, conditions or brackets in a label. If something needs saying, it goes into the status message when it matters, not into the control.
 
 ## THE GOAL OF THE CLEANING NETWORK (Biff, 13 Dec 2026, in capitals, after I kept adding and removing things without knowing it) — READ BEFORE TOUCHING THE FILL OR THE PAIRS

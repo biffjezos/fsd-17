@@ -472,19 +472,19 @@ fn apply(key: &str) -> bool {
             // networks made for the other places are dropped and made again (no reload: both places live in the page)
             LOADED.with(|l| *l.borrow_mut() = None);
             seg::reset();
-            preload();
+            preload_after_change();
         }
         "depthsize" | "scene" => {
             LOADED.with(|l| *l.borrow_mut() = None);
-            preload();
+            preload_after_change();
         }
-        "segsize" => preload(),
+        "segsize" => preload_after_change(),
         "remote-url" | "remote-token" => {
             // a different server: the networks are asked for again (only when Remote is chosen: otherwise the fields are just stored)
             if remote::wanted() {
                 LOADED.with(|l| *l.borrow_mut() = None);
                 seg::reset();
-                preload();
+                preload_after_change();
             }
         }
         "motion" => status(
@@ -611,6 +611,10 @@ fn open_settings() {
 
 fn close_settings() {
     set_class("settings", "show", false);
+    // the network load the settings asked for while the window was open starts now, once, for the final choice
+    if PRELOAD_WAITS.with(|w| w.replace(false)) {
+        preload();
+    }
     for id in ["backdrop", "settings"] {
         let _ = el::<web_sys::HtmlElement>(id)
             .style()
@@ -1145,6 +1149,24 @@ thread_local! {
     static NET_STATE: Cell<u8> = const { Cell::new(0) };
     static PRELOADING: Cell<bool> = const { Cell::new(false) };
     static PRELOAD_AGAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
+    /// a setting that needs other networks changed while the settings window was open: the load waits for the window to close
+    static PRELOAD_WAITS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// After a setting that needs other networks: loads them now, or, while the settings window is open, when it closes. So a scene and a size
+/// chosen one after the other are ONE request for the final pair, not a download for the pair after the first button (Biff: the big indoor
+/// network could not be reached, the first press asked for the outdoor one).
+fn preload_after_change() {
+    let open = el::<web_sys::HtmlElement>("settings").class_list().contains("show");
+    if open {
+        PRELOAD_WAITS.with(|w| w.set(true));
+        mirror_in_settings("Loads when closed.", false);
+    } else {
+        preload();
+    }
 }
 
 /// Loads the networks the settings name (the depth network of the chosen scene and size, the segmentation weights) in the background.
