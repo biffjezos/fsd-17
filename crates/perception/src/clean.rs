@@ -88,7 +88,7 @@ pub(crate) fn gpu_reserved() -> bool {
     crate::webgpu() && (GPU_BUSY.with(Cell::get) || with(|c| c.running && !c.remote))
 }
 
-/// Called by the Render view for every picture: keeps the pair for training. `w` x `h`, render RGBA, depth bytes, truth RGB.
+/// Called by the Render view for every picture: keeps the pair for training. `w` x `h`, render RGBA, depth bytes, truth RGBD.
 pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8], far: bool) {
     // too small for a crop (a very wide picture): not kept, the Training pairs view still shows it
     with(|c| c.pairs.add((w, h), render, depth, truth, far));
@@ -394,7 +394,7 @@ fn preview(c: &Clean, params: &[f32]) {
             let (base, _) = base_of(s, i);
             a.extend_from_slice(&[base[0] as u8, base[1] as u8, base[2] as u8, 255]);
             b.extend_from_slice(&[cleaned[i * 3], cleaned[i * 3 + 1], cleaned[i * 3 + 2], 255]);
-            t.extend_from_slice(&[s.truth[i * 3], s.truth[i * 3 + 1], s.truth[i * 3 + 2], 255]);
+            t.extend_from_slice(&[s.truth[i * 4], s.truth[i * 4 + 1], s.truth[i * 4 + 2], 255]);
         }
         for (k, px) in [a, b, t].iter().enumerate() {
             if let Ok(img) = crate::image_data(px, w as u32, h as u32) {
@@ -600,6 +600,13 @@ async fn server_run() {
         let info = js_sys::JSON::parse(&body_text(info).await?).map_err(|_| "the server's /v1/info is not JSON".to_string())?;
         let inputs = js_sys::Reflect::get(&info, &"clean_inputs".into()).ok().map(|v| js_sys::Array::from(&v)).map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
         let build = js_sys::Reflect::get(&info, &"build".into()).ok().and_then(|v| v.as_string()).unwrap_or_else(|| "unknown".into());
+        let wire = js_sys::Reflect::get(&info, &"clean_wire".into()).ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
+        if wire != f64::from(birdseye_core::cleanwire::VERSION) {
+            return Err(format!(
+                "this server (build {build}) takes training pairs in format {wire}, this page sends format {}: start a new instance from the newest image",
+                birdseye_core::cleanwire::VERSION
+            ));
+        }
         if !inputs.contains(&(cin as f64)) {
             return Err(format!(
                 "this server (build {build}) is too old for the network loaded here ({cin} inputs): start a new instance from the newest image (ghcr.io/<owner>/fsd-server:latest, tags are the commit ids)"
@@ -730,7 +737,7 @@ async fn gpu_pull(g: &Rc<GpuNet>) -> Result<(), String> {
 
 async fn one_step() -> Result<bool, String> {
     let Some((x, t, m)) = with(|c| {
-        let cin = c.net.cin();
+        let cin = (c.net.cin(), c.net.layers.last().map_or(3, |l| l.cout));
         next_batch(&c.pairs, &mut c.rng, cin)
     }) else {
         return Ok(false);

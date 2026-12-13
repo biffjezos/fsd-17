@@ -1,8 +1,8 @@
 //! `FSDT`: one training pair of the cleaning network on its way from the page to the compute server (`crates/server`), the same code on
 //! both sides.
 //!
-//! Layout (little endian): `FSDT`, version (1), far (0 or 1: made from the two oldest pictures only), width (u16), height (u16), length of
-//! the compressed body (u32), then the body: eight planes (render R, G, B, alpha, depth, truth R, G, B), each as MED prediction residuals
+//! Layout (little endian): `FSDT`, version (2), far (0 or 1: made from the two oldest pictures only), width (u16), height (u16), length of
+//! the compressed body (u32), then the body: nine planes (render R, G, B, alpha, depth, truth R, G, B, truth depth), each as MED prediction residuals
 //! (the same predictor as `fsdp`), deflated together. Lossless: the server trains on exactly the bytes the page had. A request is one or
 //! more pairs one after the other.
 use crate::cleantrain::P;
@@ -11,12 +11,12 @@ use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 
 const MAGIC: &[u8; 4] = b"FSDT";
-const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 const HEAD: usize = 4 + 1 + 1 + 2 + 2 + 4;
 const LEVEL: u8 = 3;
 /// Largest side accepted (the page's pairs are 128 px wide).
 pub const MAX_SIDE: usize = 512;
-const PLANES: usize = 8;
+const PLANES: usize = 9;
 
 #[derive(Debug)]
 pub struct Pair {
@@ -26,7 +26,7 @@ pub struct Pair {
     /// RGBA, alpha 0 where nothing landed
     pub render: Vec<u8>,
     pub depth: Vec<u8>,
-    /// RGB
+    /// RGBD (4 bytes a pixel): the real picture and its depth
     pub truth: Vec<u8>,
 }
 
@@ -43,7 +43,7 @@ pub fn encode(
         ));
     }
     let n = w * h;
-    if render.len() != n * 4 || depth.len() != n || truth.len() != n * 3 {
+    if render.len() != n * 4 || depth.len() != n || truth.len() != n * 4 {
         return Err(format!(
             "the pair's planes have {} / {} / {} bytes, {} / {} / {} expected for {w} x {h}",
             render.len(),
@@ -51,7 +51,7 @@ pub fn encode(
             truth.len(),
             n * 4,
             n,
-            n * 3
+            n * 4
         ));
     }
     let mut res = Vec::with_capacity(PLANES * n);
@@ -66,8 +66,8 @@ pub fn encode(
         put(&|i| render[i * 4 + c]);
     }
     put(&|i| depth[i]);
-    for c in 0..3 {
-        put(&|i| truth[i * 3 + c]);
+    for c in 0..4 {
+        put(&|i| truth[i * 4 + c]);
     }
     let body = compress_to_vec(&res, LEVEL);
     let mut out = Vec::with_capacity(HEAD + body.len());
@@ -125,13 +125,13 @@ pub fn decode_one(b: &[u8]) -> Result<(Pair, usize), String> {
         .map(|k| restore(w, h, &res[k * px..(k + 1) * px]))
         .collect();
     let mut render = vec![0u8; px * 4];
-    let mut truth = vec![0u8; px * 3];
+    let mut truth = vec![0u8; px * 4];
     for i in 0..px {
         for c in 0..4 {
             render[i * 4 + c] = planes[c][i];
         }
-        for c in 0..3 {
-            truth[i * 3 + c] = planes[5 + c][i];
+        for c in 0..4 {
+            truth[i * 4 + c] = planes[5 + c][i];
         }
     }
     Ok((
@@ -169,7 +169,7 @@ mod tests {
         let n = w * h;
         let render: Vec<u8> = (0..n * 4).map(|i| ((i * 7 + k * 13) % 251) as u8).collect();
         let depth: Vec<u8> = (0..n).map(|i| ((i / w + k) % 256) as u8).collect();
-        let truth: Vec<u8> = (0..n * 3).map(|i| ((i * 3 + k) % 253) as u8).collect();
+        let truth: Vec<u8> = (0..n * 4).map(|i| ((i * 3 + k) % 253) as u8).collect();
         (render, depth, truth)
     }
 
@@ -197,10 +197,10 @@ mod tests {
             .collect();
         let depth = vec![120u8; w * h];
         let truth: Vec<u8> = (0..w * h)
-            .flat_map(|i| [(i % w) as u8 / 2, 90, 40])
+            .flat_map(|i| [(i % w) as u8 / 2, 90, 40, 120])
             .collect();
         let body = encode(false, (w, h), &render, &depth, &truth).unwrap();
-        assert!(body.len() * 20 < w * h * 8, "{} bytes", body.len());
+        assert!(body.len() * 20 < w * h * 9, "{} bytes", body.len());
     }
 
     #[test]

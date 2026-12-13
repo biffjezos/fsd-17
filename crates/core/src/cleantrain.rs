@@ -56,7 +56,7 @@ pub struct Sample {
     pub render: Vec<u8>,
     /// 255 / (1 + z / 8), 0 where there is no patch
     pub depth: Vec<u8>,
-    /// RGB, what the camera saw
+    /// RGBD, 4 bytes a pixel: what the camera saw (RGB) and the depth of it (same coding as `depth`: 255 / (1 + z / 8), 0 = unknown)
     pub truth: Vec<u8>,
 }
 
@@ -81,7 +81,8 @@ pub fn layers_for(cin: usize) -> Vec<Layer> {
         if cin == CH_IN_V1 { WIDTH_V1 } else { WIDTH },
         DILATIONS.len() - 1,
     ));
-    chans.push(3);
+    // the first shape gives three colours; the later ones also give the depth of every pixel
+    chans.push(if cin == CH_IN_V1 { 3 } else { 4 });
     chans
         .windows(2)
         .zip(DILATIONS)
@@ -193,10 +194,10 @@ impl Net {
                 || l.cout == 0
                 || l.cout > MAX_CHANNELS
                 || l.dil > MAX_DIL
-                || (last && (l.cout != 3 || l.relu))
+                || (last && (!(3..=4).contains(&l.cout) || l.relu))
             {
                 return Err(format!(
-                    "layer {} ({} -> {} channels, dilation {}, relu {}) is not a valid layer of a cleaning network (channels chain, at most {MAX_CHANNELS}, dilation at most {MAX_DIL}, the last layer gives 3 colours without relu)",
+                    "layer {} ({} -> {} channels, dilation {}, relu {}) is not a valid layer of a cleaning network (channels chain, at most {MAX_CHANNELS}, dilation at most {MAX_DIL}, the last layer gives 3 colours, or 3 colours and a depth, without relu)",
                     i + 1,
                     l.cin,
                     l.cout,
@@ -275,7 +276,7 @@ impl Pairs {
         }
     }
 
-    /// Keeps one pair; false when it is too small for a crop. `w` x `h`, render RGBA, depth bytes, truth RGB.
+    /// Keeps one pair; false when it is too small for a crop. `w` x `h`, render RGBA, depth bytes, truth RGBD.
     pub fn add(
         &mut self,
         (w, h): (usize, usize),
@@ -288,13 +289,13 @@ impl Pairs {
             || w < P
             || render.len() != w * h * 4
             || depth.len() != w * h
-            || truth.len() != w * h * 3
+            || truth.len() != w * h * 4
         {
             return false;
         }
         let seq = self.seq;
         self.seq += 1;
-        self.bytes += w * h * 8;
+        self.bytes += w * h * 9;
         self.samples.push_back(Sample {
             seq,
             far,
@@ -306,7 +307,7 @@ impl Pairs {
         });
         while self.bytes > self.budget {
             if let Some(s) = self.samples.pop_front() {
-                self.bytes -= s.w * s.h * 8;
+                self.bytes -= s.w * s.h * 9;
             } else {
                 break;
             }
@@ -358,13 +359,15 @@ pub fn pixel_input(s: &Sample, i: usize) -> [f32; CH_IN] {
     v
 }
 
-/// Writes the crop at (`cx`, `cy`) of `s` into slot `slot` of a batch (input: `cin` x P x P, target: 3 x P x P), mirrored when `flip`.
+/// Writes the crop at (`cx`, `cy`) of `s` into slot `slot` of a batch (input: `cin` x P x P, target: `co` x P x P: the colour change and,
+/// for `co` = 4, the change of the inverse depth), mirrored when `flip`.
+#[allow(clippy::too_many_arguments)]
 pub fn put_crop(
     s: &Sample,
     (cx, cy): (usize, usize),
     flip: bool,
     slot: usize,
-    cin: usize,
+    (cin, co): (usize, usize),
     x: &mut [f32],
     t: &mut [f32],
 ) {
@@ -375,7 +378,16 @@ pub fn put_crop(
             let (base, _) = base_of(s, i);
             let o = yy * P + xx;
             for c in 0..3 {
-                t[((slot * 3 + c) * P * P) + o] = (s.truth[i * 3 + c] as f32 - base[c]) / 255.0;
+                t[((slot * co + c) * P * P) + o] = (s.truth[i * 4 + c] as f32 - base[c]) / 255.0;
+            }
+            if co > 3 {
+                // where the real picture has no depth the target is "no change", so nothing is learned from it
+                let known = s.truth[i * 4 + 3] > 0;
+                t[((slot * co + 3) * P * P) + o] = if known {
+                    (s.truth[i * 4 + 3] as f32 - s.depth[i] as f32) / 255.0
+                } else {
+                    0.0
+                };
             }
             let v = pixel_input(s, i);
             for (c, val) in v.iter().take(cin).enumerate() {
@@ -402,7 +414,7 @@ pub const RNG_START: u64 = 0x9e37_79b9_7f4a_7c15;
 pub fn next_batch(
     pairs: &Pairs,
     rng: &mut u64,
-    cin: usize,
+    (cin, co): (usize, usize),
 ) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
     let train: Vec<usize> = pairs
         .samples
@@ -415,13 +427,13 @@ pub fn next_batch(
         return None;
     }
     let mut x = vec![0.0; BATCH * cin * P * P];
-    let mut t = vec![0.0; BATCH * 3 * P * P];
+    let mut t = vec![0.0; BATCH * co * P * P];
     for slot in 0..BATCH {
         let s = &pairs.samples[train[(rand(rng) % train.len() as u64) as usize]];
         let cx = (rand(rng) % (s.w - P + 1) as u64) as usize;
         let cy = (rand(rng) % (s.h - P + 1) as u64) as usize;
         let flip = rand(rng) & 1 == 1;
-        put_crop(s, (cx, cy), flip, slot, cin, &mut x, &mut t);
+        put_crop(s, (cx, cy), flip, slot, (cin, co), &mut x, &mut t);
     }
     Some((x, t, vec![1.0; BATCH * P * P]))
 }
@@ -452,6 +464,7 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
         return None;
     }
     let cin = layers[0].cin;
+    let co = layers.last().map_or(3, |l| l.cout);
     let n = SCORE_CROPS.min(test.len() * 2);
     let pick = |k: usize| -> (&Sample, (usize, usize)) {
         let s = test[(k * 7919) % test.len()];
@@ -468,10 +481,10 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
     while k0 < n {
         let b = 10.min(n - k0);
         let mut x = vec![0.0; b * cin * P * P];
-        let mut t = vec![0.0; b * 3 * P * P];
+        let mut t = vec![0.0; b * co * P * P];
         for slot in 0..b {
             let (s, pos) = pick(k0 + slot);
-            put_crop(s, pos, false, slot, cin, &mut x, &mut t);
+            put_crop(s, pos, false, slot, (cin, co), &mut x, &mut t);
         }
         let y = fast::infer(layers, params, &x, b, P);
         for slot in 0..b {
@@ -483,9 +496,9 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
                 hl[o] = x[(slot * cin + 3) * P * P + o] < 0.5;
                 for ch in 0..3 {
                     let base = (x[(slot * cin + ch) * P * P + o] + 0.5) * 255.0;
-                    let truth = base + t[(slot * 3 + ch) * P * P + o] * 255.0;
+                    let truth = base + t[(slot * co + ch) * P * P + o] * 255.0;
                     pr[ch * P * P + o] =
-                        (base + y[(slot * 3 + ch) * P * P + o] * 255.0).clamp(0.0, 255.0);
+                        (base + y[(slot * co + ch) * P * P + o] * 255.0).clamp(0.0, 255.0);
                     tr[ch * P * P + o] = truth;
                     rw[ch * P * P + o] = base;
                 }
@@ -585,7 +598,13 @@ pub fn report(pairs: &Pairs, net: &Net) -> String {
 
 /// The whole pair, padded to a square, through the net: the cleaned RGB (w x h x 3).
 pub fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
+    clean_whole_rgbd(layers, params, s).0
+}
+
+/// The same, and the depth the net gives every pixel (`w` x `h` bytes in the coding of `Sample::depth`; empty for a net without a depth output).
+pub fn clean_whole_rgbd(layers: &[Layer], params: &[f32], s: &Sample) -> (Vec<u8>, Vec<u8>) {
     let p = s.w.max(s.h);
+    let co = layers.last().map_or(3, |l| l.cout);
     let cin = layers[0].cin;
     let mut x = vec![0.0f32; cin * p * p];
     for yy in 0..s.h {
@@ -599,6 +618,7 @@ pub fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
     }
     let y = fast::infer(layers, params, &x, 1, p);
     let mut out = vec![0u8; s.w * s.h * 3];
+    let mut depth = if co > 3 { vec![0u8; s.w * s.h] } else { Vec::new() };
     for yy in 0..s.h {
         for xx in 0..s.w {
             let i = yy * s.w + xx;
@@ -607,9 +627,13 @@ pub fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
                 out[i * 3 + c] =
                     (base[c] + y[c * p * p + yy * p + xx] * 255.0).clamp(0.0, 255.0) as u8;
             }
+            if co > 3 {
+                depth[i] = (s.depth[i] as f32 + y[3 * p * p + yy * p + xx] * 255.0).clamp(0.0, 255.0)
+                    as u8;
+            }
         }
     }
-    out
+    (out, depth)
 }
 
 #[cfg(test)]
@@ -633,7 +657,7 @@ mod tests {
     fn the_new_shape_reads_the_kind_of_surface_and_the_old_files_still_load() {
         let n = Net::fresh();
         assert_eq!((n.cin(), n.work_w()), (CH_IN, WORK_W));
-        assert_eq!(n.params.len(), 129_939);
+        assert_eq!(n.params.len(), 130_372);
         // a file of the first shape (the one that ships with the page) still loads, with its own input and width
         let old = Net::from_bytes(include_bytes!(
             "../../../web/trained/fsd-cleaning-network.fsdclean"
@@ -729,7 +753,7 @@ mod tests {
     pub fn synthetic_pair(k: usize) -> (usize, usize, Vec<u8>, Vec<u8>, Vec<u8>) {
         let (w, h) = (64usize, 64usize);
         let mut render = vec![0u8; w * h * 4];
-        let mut truth = vec![0u8; w * h * 3];
+        let mut truth = vec![0u8; w * h * 4];
         let depth = vec![100u8; w * h];
         for i in 0..w * h {
             let (x, y) = (i % w, i / w);
@@ -738,7 +762,8 @@ mod tests {
             if !hole {
                 render[i * 4..i * 4 + 4].copy_from_slice(&[v, v / 2, 40, 255]);
             }
-            truth[i * 3..i * 3 + 3].copy_from_slice(&[v.saturating_add(30), v / 2, 70]);
+            // the real picture is a little nearer than the render says everywhere (inverse depth 100 -> 130)
+            truth[i * 4..i * 4 + 4].copy_from_slice(&[v.saturating_add(30), v / 2, 70, 130]);
         }
         (w, h, render, depth, truth)
     }
@@ -754,7 +779,7 @@ mod tests {
         let before = score(&pairs, &net.layers, &net.params, false).expect("held-out pairs exist");
         let mut rng = RNG_START;
         for _ in 0..40 {
-            let (x, t, m) = next_batch(&pairs, &mut rng, CH_IN).expect("enough pairs");
+            let (x, t, m) = next_batch(&pairs, &mut rng, (CH_IN, 4)).expect("enough pairs");
             net.train_step((&x, &t, &m), 3e-3);
         }
         assert_eq!(net.steps, 40);
@@ -767,10 +792,34 @@ mod tests {
         );
     }
 
+    // The depth output learns too. Limit written before: after 150 steps the net's depth is within 10 of the true 130 on average
+    // (it starts near the render's 100).
+    #[test]
+    fn the_depth_output_learns_the_depth_of_the_real_picture() {
+        let mut pairs = Pairs::new(usize::MAX);
+        for k in 0..110 {
+            let (w, h, r, d, t) = synthetic_pair(k);
+            assert!(pairs.add((w, h), &r, &d, &t, false));
+        }
+        let mut net = Net::fresh();
+        let mut rng = RNG_START;
+        for _ in 0..150 {
+            let (x, t, m) = next_batch(&pairs, &mut rng, (CH_IN, 4)).expect("enough pairs");
+            net.train_step((&x, &t, &m), 3e-3);
+        }
+        let (w, h, r, d, t) = synthetic_pair(3);
+        let s = Sample { seq: 0, far: false, w, h, render: r, depth: d, truth: t };
+        let (_, depth) = clean_whole_rgbd(&net.layers, &net.params, &s);
+        assert_eq!(depth.len(), w * h);
+        let mean_err =
+            depth.iter().map(|&v| (v as f32 - 130.0).abs()).sum::<f32>() / depth.len() as f32;
+        assert!(mean_err < 10.0, "the depth is {mean_err} away from the true 130 on average");
+    }
+
     #[test]
     fn the_ring_drops_the_oldest_and_refuses_pairs_that_do_not_fit() {
         let (w, h, r, d, t) = synthetic_pair(0);
-        let mut pairs = Pairs::new(3 * w * h * 8);
+        let mut pairs = Pairs::new(3 * w * h * 9);
         for _ in 0..5 {
             assert!(pairs.add((w, h), &r, &d, &t, false));
         }

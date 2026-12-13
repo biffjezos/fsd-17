@@ -31,7 +31,7 @@ async fn call(addr: &str, method: &str, path: &str, body: &[u8]) -> Reply {
 fn pair(k: usize) -> Vec<u8> {
     let (w, h) = (64usize, 64usize);
     let mut render = vec![0u8; w * h * 4];
-    let mut truth = vec![0u8; w * h * 3];
+    let mut truth = vec![0u8; w * h * 4];
     let depth = vec![100u8; w * h];
     for i in 0..w * h {
         let (x, y) = (i % w, i / w);
@@ -40,7 +40,7 @@ fn pair(k: usize) -> Vec<u8> {
         if !hole {
             render[i * 4..i * 4 + 4].copy_from_slice(&[v, v / 2, 40, 255]);
         }
-        truth[i * 3..i * 3 + 3].copy_from_slice(&[v.saturating_add(30), v / 2, 70]);
+        truth[i * 4..i * 4 + 4].copy_from_slice(&[v.saturating_add(30), v / 2, 70, 130]);
     }
     cleanwire::encode(false, (w, h), &render, &depth, &truth).unwrap()
 }

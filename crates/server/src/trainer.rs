@@ -250,8 +250,11 @@ impl Trainer {
                 self.gpu_run(&mut rng, &mut last_save);
                 continue;
             }
-            let net_cin = lock(&self.net).cin();
-            let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng, net_cin);
+            let (net_cin, net_co) = {
+                let n = lock(&self.net);
+                (n.cin(), n.layers.last().map_or(3, |l| l.cout))
+            };
+            let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng, (net_cin, net_co));
             let Some((x, t, m)) = batch else {
                 let (_, _, train) = lock(&self.pairs).counts();
                 lock(&self.stats).note = format!(
@@ -318,7 +321,7 @@ impl Trainer {
         };
         self.card_busy.store(true, Relaxed);
         let mut done = 0u64;
-        let cin = layers[0].cin;
+        let cin = (layers[0].cin, layers.last().map_or(3, |l| l.cout));
         while self.run.load(Relaxed) && !self.quit.load(Relaxed) {
             let batch = cleantrain::next_batch(&lock(&self.pairs), rng, cin);
             let Some((x, t, m)) = batch else {

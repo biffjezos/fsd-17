@@ -57,7 +57,8 @@ struct Frame {
 }
 
 /// A training pair (development mode): the earlier pictures' patches seen from where the camera is now (`render`, RGBA, alpha 0 where no
-/// patch landed), and the picture the camera really took there (`truth`, RGB). The same size, the network's working width wide.
+/// patch landed), and the picture the camera really took there (`truth`, RGBD: its colours and the depth the depth network gave it). The same
+/// size, the network's working width wide.
 struct Pair {
     w: usize,
     h: usize,
@@ -309,12 +310,12 @@ pub fn integrate(
             // the same picture again from the two OLDEST kept pictures only: a long way from where they stood, so slanted surfaces,
             // gaps and stretched edges show up much more than in the near pair (what the cleaning network is meant to repair)
             if all.len() >= FAR_MIN_FRAMES {
-                if let Some(far) = make_pair(&all[..2], hfov_deg, pic, &r, &ps, hires) {
+                if let Some(far) = make_pair(&all[..2], hfov_deg, pic, &r, &ps, hires, &d) {
                     crate::clean::add(far.w, far.h, &far.render, &far.depth, &far.truth, true);
                 }
             }
             if let (Some(pair), true) = (
-                make_pair(&all, hfov_deg, pic, &r, &ps, hires),
+                make_pair(&all, hfov_deg, pic, &r, &ps, hires, &d),
                 !mem.frames.is_empty(),
             ) {
                 if all.len() >= PAIR_MIN_FRAMES {
@@ -663,6 +664,7 @@ fn make_pair(
     r: &M3,
     p: &V3,
     hires: Option<(&[u8], usize, usize)>,
+    real: &Depth,
 ) -> Option<Pair> {
     let (buf, pw, ph) = hires.filter(|(b, w, h)| *w > 0 && *h > 0 && b.len() >= w * h * 3)?;
     let w = crate::clean::work_w();
@@ -705,7 +707,7 @@ fn make_pair(
         })
         .collect();
     // the real picture at the same size: the mean of 3 x 3 points inside every pixel
-    let mut truth = vec![0u8; w * h * 3];
+    let mut truth = vec![0u8; w * h * 4];
     for y in 0..h {
         for x in 0..w {
             let mut sum = [0u32; 3];
@@ -718,8 +720,13 @@ fn make_pair(
                 }
             }
             for c in 0..3 {
-                truth[(y * w + x) * 3 + c] = (sum[c] / 9) as u8;
+                truth[(y * w + x) * 4 + c] = (sum[c] / 9) as u8;
             }
+            // the depth of the real picture at this pixel (0 = unknown, the same coding as the render's depth)
+            truth[(y * w + x) * 4 + 3] = real
+                .at((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)
+                .filter(|z| z.is_finite() && *z > 0.0)
+                .map_or(0, |z| (255.0 / (1.0 + z / 8.0)) as u8);
         }
     }
     Some(Pair {
@@ -759,7 +766,7 @@ fn show_pairs() {
                 px[3] = 255; // holes show black
             }
             let mut right = Vec::with_capacity(w * h * 4);
-            for px in pair.truth.chunks_exact(3) {
+            for px in pair.truth.chunks_exact(4) {
                 right.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             for (i, px) in [left, right].iter().enumerate() {
