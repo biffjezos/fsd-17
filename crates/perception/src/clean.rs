@@ -1128,12 +1128,10 @@ mod fill_tests {
         (px, zb, w, h)
     }
 
-    // Biff: the fill's outline is stair-stepped (blocks of the 128 px working picture). Limits written BEFORE the change:
-    // the distance from the outer fringe of the filled pixels to the nearest drawn pixel has a standard deviation <= 1.0 px
-    // (the old block outline: expected several px), the mean of that distance stays within +-15 % of FILL_REACH * w / birdseye_core::cleantrain::WORK_W_V1
-    // (the reach is not changed), and no pixel that had a surface is touched.
+    // Biff: the open space around the scene is not to be filled (it was a grey halo that shows nothing). Limit: with a blob in the open
+    // picture no pixel that was undrawn changes, and no drawn pixel changes either (`seen` is off).
     #[test]
-    fn the_fill_outline_is_smooth_and_the_reach_is_the_same() {
+    fn the_open_space_around_the_scene_stays_empty() {
         let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
             "../../../web/trained/fsd-cleaning-network.fsdclean"
         ))
@@ -1141,45 +1139,7 @@ mod fill_tests {
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
         fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
-        for i in 0..w * h {
-            if before[i * 4 + 3] > 0 {
-                assert_eq!(&before[i * 4..i * 4 + 4], &px[i * 4..i * 4 + 4], "a drawn pixel changed");
-            }
-        }
-        // drawn boundary points
-        let drawn = |x: usize, y: usize| before[(y * w + x) * 4 + 3] > 0;
-        let mut edge = Vec::new();
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                if drawn(x, y) && !(drawn(x - 1, y) && drawn(x + 1, y) && drawn(x, y - 1) && drawn(x, y + 1)) {
-                    edge.push((x as f32, y as f32));
-                }
-            }
-        }
-        let filled = |x: usize, y: usize| before[(y * w + x) * 4 + 3] == 0 && px[(y * w + x) * 4 + 3] > 0;
-        let mut d = Vec::new();
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                if filled(x, y) && !(filled(x - 1, y) && filled(x + 1, y) && filled(x, y - 1) && filled(x, y + 1)) {
-                    // outer fringe: has a neighbour that is neither drawn nor filled
-                    let open = |xx: usize, yy: usize| !drawn(xx, yy) && !filled(xx, yy);
-                    if open(x - 1, y) || open(x + 1, y) || open(x, y - 1) || open(x, y + 1) {
-                        let m = edge
-                            .iter()
-                            .map(|e| ((e.0 - x as f32).powi(2) + (e.1 - y as f32).powi(2)).sqrt())
-                            .fold(f32::INFINITY, f32::min);
-                        d.push(m);
-                    }
-                }
-            }
-        }
-        assert!(d.len() > 500, "no outer fringe found: {}", d.len());
-        let mean = d.iter().sum::<f32>() / d.len() as f32;
-        let sd = (d.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / d.len() as f32).sqrt();
-        let reach = (FILL_REACH * w / birdseye_core::cleantrain::WORK_W_V1) as f32;
-        eprintln!("fringe pixels {}, mean distance {mean:.1} px (reach {reach}), std {sd:.2} px", d.len());
-        assert!((mean / reach - 1.0).abs() <= 0.15, "reach changed: {mean} against {reach}");
-        assert!(sd <= 1.0, "the outline is not smooth: std {sd}");
+        assert_eq!(before, px, "something changed although the blob has no enclosed hole");
     }
 }
 

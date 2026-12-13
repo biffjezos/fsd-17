@@ -14,7 +14,7 @@ pub struct Vtx {
 }
 
 /// A picture's samples as a grid with the edges that must not be joined (a depth jump between the two samples).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Mesh {
     pub nx: usize,
     pub ny: usize,
