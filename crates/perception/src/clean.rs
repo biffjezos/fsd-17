@@ -853,7 +853,11 @@ fn load_file(bytes: &[u8]) {
                 c.net = n;
                 c.gpu = None;
                 c.loss = 0.0;
-                c.report.clear();
+                // the loaded model scored on the held-out pairs collected so far (so two files can be compared on the same pairs)
+                c.report = format!(
+                    "Loaded model, trained for {steps} steps, on the held-out pairs collected so far:\n{}",
+                    report(&c.pairs, &c.net)
+                );
             });
             if server_mode() {
                 set_note(&format!("Model loaded (trained for {steps} steps). Sending it to the server…"));
@@ -865,6 +869,7 @@ fn load_file(bytes: &[u8]) {
             set_note(&format!(
                 "Model loaded (trained for {steps} steps). The optimizer's memory starts fresh. Choose the save file (the same one to keep going, or a new one), then Start training."
             ));
+            show_counts();
         }
         Err(e) => set_note(&format!("The file was not loaded: {e}")),
     }
