@@ -179,7 +179,6 @@ const DEF_DIST: f64 = 8.0;
 const MIN_DIST: f64 = 3.0;
 const MAX_DIST: f64 = 45.0;
 /// How far the viewing axis may turn: straight down to almost straight up (the tall walls and the sky above the street).
-const TILT_MIN: f64 = -85.0;
 const TILT_MAX: f64 = 89.0;
 
 impl Default for View {
@@ -784,6 +783,7 @@ pub fn init() {
         VIEW.with(|v| {
             let mut v = v.borrow_mut();
             v.dist = (v.dist * (e.delta_y() * 0.0015).exp()).clamp(MIN_DIST, MAX_DIST);
+            v.tilt = v.tilt.max(-up_limit_now(v.yaw_off, v.dist));
         });
         schedule();
     });
@@ -834,6 +834,38 @@ fn pointer_up(e: &web_sys::PointerEvent) {
     VIEW.with(|v| v.borrow_mut().pointers.retain(|p| p.0 != e.pointer_id()));
 }
 
+/// How far the view axis may turn up: exactly as far as the highest thing in the memory needs to be in the middle of the screen (the
+/// elevation of the highest point seen from the camera, which stays where the level view puts it). No fixed angle: a memory with
+/// nothing above the camera lets the axis go no higher than level, a tall wall nearby lets it go nearly straight up.
+fn up_limit_now(yaw_off: f64, dist: f64) -> f64 {
+    MEM.with(|m| {
+        let m = m.borrow();
+        let Some(mem) = m.as_ref() else { return 0.0 };
+        let (s, c) = (mem.yaw_deg + yaw_off).to_radians().sin_cos();
+        let fh = [s, c];
+        let eye = [mem.pos[0] - dist * fh[0], EYE_M, mem.pos[2] - dist * fh[1]];
+        let gy = mem.grid.ground_y as f64;
+        up_limit(
+            mem.frames.iter().flat_map(|f| f.mesh.v.iter()).filter(|v| v.ok).map(|v| [v.p[0] as f64, v.p[1] as f64 - gy, v.p[2] as f64]),
+            eye,
+            fh,
+        )
+    })
+}
+
+/// The largest elevation (degrees above level) of `points` seen from `eye` along the horizontal direction `fh`; 0 when nothing is
+/// above the eye in front of it.
+fn up_limit(points: impl Iterator<Item = [f64; 3]>, eye: [f64; 3], fh: [f64; 2]) -> f64 {
+    let mut best = 0.0f64;
+    for p in points {
+        let fwd = (p[0] - eye[0]) * fh[0] + (p[2] - eye[2]) * fh[1];
+        if fwd > 0.3 {
+            best = best.max((p[1] - eye[1]).atan2(fwd));
+        }
+    }
+    best.to_degrees().min(89.0)
+}
+
 /// One finger: sideways turns the view around the rider, up and down tilts it. Two fingers: spreading zooms, twisting turns.
 fn pointer_move(e: &web_sys::PointerEvent) {
     let (x, y) = (e.client_x() as f64, e.client_y() as f64);
@@ -847,7 +879,7 @@ fn pointer_move(e: &web_sys::PointerEvent) {
         match (old.len(), now.len()) {
             (1, 1) => {
                 v.yaw_off -= (x - old[0].1) * 0.4;
-                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(TILT_MIN, TILT_MAX);
+                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(-up_limit_now(v.yaw_off, v.dist), TILT_MAX);
             }
             (n, k) if n >= 2 && k >= 2 => {
                 let (a0, b0, a1, b1) = (old[0], old[1], now[0], now[1]);
@@ -1518,23 +1550,29 @@ mod cam_tests {
             .is_some_and(|(x, y, _)| x >= 0.0 && x <= w && y >= 0.0 && y <= h)
     }
 
-    // Biff: "I must be able to rotate the view axis so far that I can see all the rendered patches up into the sky".
-    // Limits written before the change: a point on a wall 15 m up and 10 m ahead of the rider is on the screen at some tilt in the
-    // allowed range, and is NOT at any tilt the old range (15..89) allowed; the camera never goes lower than EYE_M; the default
-    // orbit (tilt 22, 8 m) is where it was.
+    // Biff (13 Dec 2026): "tilt as much as needed to see the entire render, not more, not a fixed degree".
+    // Limits written before: the limit is the elevation of the highest point from the camera (a point 15 m up, 10 m ahead, eye 1.4 m:
+    // atan2(13.6, 10) = 53.7 deg within 0.1), at exactly that tilt the point is on the screen row of the view axis (cy) within 1 px and
+    // at a tilt of the old range (15..89 below the horizon) it is not on the screen; points behind the camera or below the eye give 0;
+    // no constant: a point 40 m up gives a different, larger value.
     #[test]
-    fn the_view_can_look_up_at_a_tall_wall_and_the_old_range_could_not() {
+    fn the_up_limit_is_what_the_highest_point_needs() {
         let (w, h) = (1453.0, 669.0);
-        let wall = [0.0, 15.0, 10.0]; // yaw 0 looks along +z
-        let seen = |t: f64| on_screen(&Cam::new([0.0, 0.0], 0.0, t, 8.0, w, h), wall, w, h);
+        let eye = [0.0, EYE_M, -8.0];
+        let wall = [0.0, 15.0, 10.0];
+        let lim = up_limit([wall, [0.0, 3.0, 5.0], [0.0, 50.0, -30.0]].into_iter(), eye, [0.0, 1.0]);
+        let want = ((15.0 - EYE_M) / (10.0 + 8.0f64)).atan().to_degrees();
+        assert!((lim - want).abs() < 0.1, "limit {lim}, wanted {want}");
+        let cam = Cam::new([0.0, 0.0], 0.0, -lim, 8.0, w, h);
+        let (_, sy, _) = cam.project(wall[0], wall[1], wall[2]).expect("in front");
+        assert!((sy - cam.cy).abs() < 1.0, "row {sy} against the axis row {}", cam.cy);
         assert!(
-            (0..=104).any(|i| seen(TILT_MIN + i as f64 * 1.67)),
-            "no tilt in the new range shows the wall top"
+            (15..=89).all(|t| !on_screen(&Cam::new([0.0, 0.0], 0.0, t as f64, 8.0, w, h), wall, w, h)),
+            "the old range already showed it"
         );
-        assert!(
-            (15..=89).all(|t| !seen(t as f64)),
-            "the old range already showed it, so the test proves nothing"
-        );
+        assert_eq!(up_limit([[0.0, 0.5, 10.0], [0.0, 20.0, -20.0]].into_iter(), eye, [0.0, 1.0]), 0.0);
+        let taller = up_limit([[0.0, 40.0, 10.0]].into_iter(), eye, [0.0, 1.0]);
+        assert!(taller > lim + 5.0, "{taller} against {lim}");
     }
 
     #[test]
