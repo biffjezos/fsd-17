@@ -33,32 +33,6 @@ Sizes (lossless, test frames): about 220-240 KB for the 518 px depth picture and
     FSD_GRAPHS=../../web/models crates/server/scripts/fetch-models.sh outdoor-small segformer
     cd crates/server && cargo run --release
 
-## On vast.ai (vast.ai's own docs, read through a web search; the whole chain is NOT tried yet)
+## On vast.ai
 
-1. **The image.** It is built by the workflow `Compute server image` (it runs on every push of `crates/server`, `crates/core`, `crates/nn` or the workflow itself on the working branch, or by hand) and published as `ghcr.io/biffjezos/fsd-server:latest`. A new package on ghcr is private: GitHub, your profile, Packages, `fsd-server`, Package settings, Change visibility, Public (the API cannot do this). The image does not run `docker` anywhere else, so the first build is the first test of the Dockerfile.
-2. **The machine.** Vast.ai, Search: sort by price, any NVIDIA offer with at least 5 GB VRAM and "Max CUDA 12.x or more" (the image needs CUDA 12). Look at the offer's card name: Pascal cards (GTX 10xx, Quadro P) are the oldest ONNX Runtime's CUDA build may still support; if it does not, the server stops with that message at start and does NOT serve from the CPU. That is the point of the first test.
-3. **The template** (Templates, New, or Edit image and config when you rent):
-   - Image: `ghcr.io/biffjezos/fsd-server:latest`, launch mode **Docker ENTRYPOINT** (the image's own start script runs; the other two modes replace it with Vast's own start and the script would have to be copied into "On-start script").
-   - Docker options: `-p 8080:8080 -e FSD_TOKEN=<64 random hex characters> -e FSD_ORIGIN=https://biffjezos.github.io -e FSD_TUNNEL=quick -e FSD_PRELOAD=outdoor-small-196,192x384`. Vast only passes `-e` and `-p` here. `openssl rand -hex 32` makes a token.
-   - Disk: 20 GB is plenty (the networks are 100 MB and 15 MB).
-4. **Rent, then open the instance's log.** The container prints `FSD ADDRESS: https://....trycloudflare.com` (the https address from a Cloudflare quick tunnel that the container itself starts, because Vast's Instance Portal only exists in Vast's own base images, not in ours) and later `backend ort:cuda` and `built ... in N s`. Any `START FAILED` line says why it stopped.
-5. **Check on the phone:** open `<that address>/health`: it says `ok`. Then in the app: Development, Compute, Remote server, address = that https address, token = the token, press "Test the server". The address changes with every rental (quick tunnels are random); a stable address needs a named tunnel and a domain of your own.
-6. **Destroy the instance** when done (stopping still bills the disk).
-Pictures the server reads: JPEG, PNG, WebP (lossy and lossless) on `/v1/infer` (one picture of any size, the server resizes for each network), and the app's own `FSDP` pictures on `/v1/frame`. NOT accepted yet: AVIF (needs a native decoder) and H.264 video (needs a stream connection, not one request per picture).
-
-## Training the cleaning network on the server (12 Dec 2026)
-
-The page's Development, Cleaning network training, "Train on: Compute server" sends the training pairs here, the server trains the network and keeps it, and the page takes the new weights and uses them in the Render view. It is the same code as the local training (`birdseye_core::cleantrain`), so a network trained here is the file format the page loads. Address and token are the Compute settings' (Server address, Token); Compute itself can stay Auto or CPU, the depth and segmentation passes do not have to be remote.
-
-Routes (all need the token; all answer 404 `training is not enabled on this server (FSD_TRAIN_DIR is not set)` without `FSD_TRAIN_DIR`):
-
-| route | |
-|---|---|
-| `POST /v1/train/pairs` | body = one or more pairs in `birdseye_core::cleanwire` (`FSDT`: render RGBA, depth byte, truth RGB at 64..512 px, lossless, deflated MED residuals). A body that is cut or not pairs is 400 with the reason and nothing of it is kept. The answer is the status JSON. |
-| `POST /v1/train/control?run=1` or `?run=0` | start or stop. Stopping writes the weights. Training needs 16 trainable pairs; with fewer the status note says how many. |
-| `GET /v1/train/status` | JSON: `running`, `steps`, `pairs`, `trainable`, `held_out`, `ring_mb`, `received`, `loss`, `ms_step`, `report` (held-out score every 200 steps), `note`, `saved`, `dir` |
-| `GET /v1/train/weights[?have=<steps>]` | the network file (`FSDCLN1`); with `have`, 204 when the server has nothing newer |
-| `PUT /v1/train/weights` | replaces the server's network with a file (the page sends one when you "Load model file" in server mode); refused (400) while the training runs |
-
-**What it is NOT:** with `FSD_TRAIN_DEVICE=cpu` the server trains on its CPU (all cores through rayon) and shares them with inference; the default `gpu` trains on the card. The GPU path is checked only by the browser self-test and a native build here (no Vulkan adapter in the sandbox): its first real run is on a rented card. The pairs are kept in memory only (after a restart the page sends them again; the weights survive in `FSD_TRAIN_DIR`). One network, one trainer: two pages sending pairs to the same server mix their pairs and train the same network. Weights written every 500 steps and on stop.
-
+What to enter in the template: [VAST.md](VAST.md).

@@ -1,5 +1,7 @@
 # Server settings
 
+What to enter in the Vast template: [VAST.md](VAST.md).
+
 **On Vast (the image) you set only `FSD_TOKEN` and `FSD_ORIGIN`** (plus `FSD_TUNNEL=quick` for an https address and `FSD_TRAIN_DIR` for training). Everything else has an image default, listed below.
 
 Every setting is an environment variable. A value that is not allowed stops the start with a message that names the setting. Nothing falls back to another value.
