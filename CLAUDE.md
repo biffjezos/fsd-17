@@ -2,6 +2,8 @@
 
 Read README.md first. This file has the context the README does not.
 
+## RULE (Biff, 13 Dec 2026, "never write verbose button text"): BUTTON, SWITCH AND LABEL TEXT IS SHORT: one to three words ("Fill holes", "Keep 8"). No explanations, conditions or brackets in a label. If something needs saying, it goes into the status message when it matters, not into the control.
+
 ## THE GOAL OF THE CLEANING NETWORK (Biff, 13 Dec 2026, in capitals, after I kept adding and removing things without knowing it) — READ BEFORE TOUCHING THE FILL OR THE PAIRS
 0. **THE PURPOSE (Biff, 13 Dec 2026, in capitals, "DO NOT FUCKING CHANGE THIS NEVER"): the cleaning network exists to TEXTURE the holes, so that the ENTIRE 3D render is a REALISTIC render of the camera's world, as if a camera were there.** A smooth grey or averaged colour in a hole is a FAILURE, not an acceptable fill. This was the idea from the beginning (Tesla Reality View: a generative model redraws the scene). Therefore the objective must be GENERATIVE (diffusion or adversarial; a plain L1 regression only paints the average and cannot be the final training goal), at a resolution where texture exists, trained on many pairs. Never replace this goal with "fill holes plausibly" or a classical shortcut.
 1. **Any object obstructs the camera's view, and that leaves a HOLE in the render** (a person, car, pole, tree: ALL objects, not only vehicles). Either the camera gets a view of that place later or it does not. **In both cases the hole must be closed.** Every hole INSIDE the scene is filled, however large. The open space AROUND the scene is NOT filled (a grey halo there was useless: "WHAT IS THE OUTSIDE BLUR FOR?").
