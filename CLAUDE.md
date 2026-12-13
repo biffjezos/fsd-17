@@ -9,6 +9,8 @@ Read README.md first. This file has the context the README does not.
 3. Before changing the fill, the pairs or the network: state in one line how the change serves 1 or 2. Do not add something and remove it again the next message. Do not guess what a message means: work out the goal first, and if it is unclear say what you understood in one line.
 Status 13 Dec 2026: (1) is built (`clean::fill_with` fills every enclosed hole, `outside` marks the open space; tests `hole_tests`, `fill_tests`, `outside_tests`), the network is the same 2D screen-space network (v2, 48 channels, kind of surface as input), still untrained on the new pairs. (2) is NOT solved: nothing yet predicts the unseen side of an object; the pairs for it are collected (any object, earlier pictures kept with their objects), nothing is trained on them, and a screen-space net may be the wrong shape for it (it needs the object's 3D extent). Next step proposed, not done: measure on held-out pairs whether the net's fill of object-shaped holes beats the grey/average fill.
 
+## RULE (Biff, 13 Dec 2026, in capitals): NEVER MENTION THE COLOUR-SHIFT BASELINE (gain + offset, "S", the simple baseline) AGAIN, in answers or as a yardstick. It is irrelevant to the goal of the cleaning network (realistic texture in the holes). Do not compare the network against it or bring it up.
+
 ## What Biff wants (9 Dec 2026)
 - **NO FALLBACKS, EVER** (11 Dec 2026, in capitals): when something fails, show the error; never silently use another backend, setting, path or default instead.
 - "The same as Tesla's FSD v15 Reality View, scaled down": a phone camera on a **bike** (also walking) → live top-down 3D view.
