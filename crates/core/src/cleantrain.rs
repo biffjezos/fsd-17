@@ -25,8 +25,9 @@ pub const CH_IN: usize = CH_IN_V1 + NGROUPS;
 /// hole from noise and denoises it in a few passes, guided by the render around it, so the hole gets TEXTURE, not an average colour.
 pub const CH_DIFF: usize = 5;
 pub const CH_IN_DIFF: usize = CH_IN + CH_DIFF;
-/// The correction (in 0..1 units of the picture) is multiplied by this before it is diffused, so it spans about -1..1.
-const RES: f32 = 2.0;
+/// The correction (in 0..1 units of the picture) is multiplied by this before it is diffused: the colours by 2 (they change by about
+/// half the range at most), the depth (255 / (1 + z / 8), which in a hole is the whole value) by 1, so both span about -1..1.
+const RES: [f32; 4] = [2.0, 2.0, 2.0, 1.0];
 /// Noise levels used in training (the cosine schedule: alpha_bar = cos^2(t pi / 2)) and the number of denoising passes at use.
 const T_MIN: f32 = 0.02;
 const T_MAX: f32 = 0.98;
@@ -558,7 +559,7 @@ fn add_noise(x: &mut [f32], t: &mut [f32], b: usize, rng: &mut u64) {
         for c in 0..4 {
             for o in 0..pp {
                 let at = (slot * 4 + c) * pp + o;
-                let x0 = (t[at] * RES).clamp(-1.0, 1.0);
+                let x0 = (t[at] * RES[c]).clamp(-1.0, 1.0);
                 t[at] = x0;
                 let eps = gauss_at(rand(rng));
                 x[(slot * cin + CH_IN + c) * pp + o] = sa * x0 + sn * eps;
@@ -607,7 +608,10 @@ pub fn infer_any(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize
             xt[k] = ab2.sqrt() * x0[k] + (1.0 - ab2).sqrt() * eps;
         }
     }
-    x0.iter().map(|v| v / RES).collect()
+    x0.iter()
+        .enumerate()
+        .map(|(k, v)| v / RES[k / pp % 4])
+        .collect()
 }
 
 pub struct Score {

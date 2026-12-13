@@ -85,6 +85,9 @@ struct Memory {
     raw: V3,
     /// the last pictures as patches
     frames: std::collections::VecDeque<Frame>,
+    /// Polygons the cleaning network made for holes (the filled places and the surfaces beside them, joined), drawn behind every real picture.
+    /// Never used for training pairs.
+    fills: std::collections::VecDeque<Frame>,
     /// recent positions (seconds, x, z) in memory metres, for the speed check against GPS
     trail: std::collections::VecDeque<(f32, f64, f64)>,
 }
@@ -267,6 +270,7 @@ pub fn integrate(
             scale: HeightScale::new(cam_h.max(0.1)),
             raw: p,
             frames: std::collections::VecDeque::new(),
+            fills: std::collections::VecDeque::new(),
             trail: std::collections::VecDeque::new(),
         });
         let mut d = Depth {
@@ -1098,6 +1102,19 @@ impl Cam {
             cy: h * 0.58,
         }
     }
+    /// The world point (x, y up, z) that the screen position (`sx`, `sy`) shows at the depth `fwd` (the inverse of `project`).
+    fn unproject(&self, sx: f64, sy: f64, fwd: f64) -> [f64; 3] {
+        let right = (sx - self.cx) * fwd / self.f;
+        let up = (self.cy - sy) * fwd / self.f;
+        let along = fwd * self.cos_t + up * self.sin_t;
+        let dy = -fwd * self.sin_t + up * self.cos_t;
+        [
+            self.c[0] + along * self.fh[0] + right * self.rh[0],
+            self.c[1] + dy,
+            self.c[2] + along * self.fh[1] + right * self.rh[1],
+        ]
+    }
+
     /// World point (x, y up, z) to screen (x, y, depth); None when it is in front of the camera plane by less than half a metre.
     fn project(&self, x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
         let (dx, dy, dz) = (x - self.c[0], y - self.c[1], z - self.c[2]);
@@ -1251,11 +1268,91 @@ fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: 
         let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
         Some([sx as f32, sy as f32, fwd as f32])
     };
+    // the cleaning network's polygons first: a real picture wins over them wherever both are within half a metre
+    let nf = mem.fills.len();
+    for (j, fr) in mem.fills.iter().enumerate() {
+        ras.mesh(j as u8, FILL_SHADE, &fr.mesh, &proj);
+    }
     for (k, fr) in mem.frames.iter().enumerate() {
         let shade = shade_of(k);
-        ras.mesh(k as u8, shade, &fr.mesh, &proj);
+        ras.mesh((nf + k) as u8, shade, &fr.mesh, &proj);
     }
     ras
+}
+
+/// Polygons of the cleaning network are drawn a little darker than the newest real picture.
+const FILL_SHADE: f32 = 0.85;
+/// How many fill meshes are kept (each is one view's filled holes).
+const FILLS_KEPT: usize = 16;
+
+/// Turns what the cleaning network filled in one drawing into polygons in the world: one vertex per cell of the network's working grid
+/// (the filled cells and the drawn cells beside them), two triangles per square that has a filled corner and no depth jump on its edges,
+/// so the filled surface hangs together with the surfaces around the hole.
+fn fill_mesh(g: &crate::clean::FillGeom, cam: &Cam, gy: f64) -> Mesh {
+    let (nx, ny) = (g.lw, g.lh);
+    let mut mesh = Mesh {
+        nx,
+        ny,
+        v: vec![Vtx::default(); nx * ny],
+        cut_r: vec![false; nx * ny],
+        cut_d: vec![false; nx * ny],
+        skip: vec![true; nx * ny],
+    };
+    for j in 0..ny {
+        for i in 0..nx {
+            let k = j * nx + i;
+            if i + 1 < nx {
+                mesh.cut_r[k] = edge_cut(&g.z, nx, ny, i, j, 1, 0);
+            }
+            if j + 1 < ny {
+                mesh.cut_d[k] = edge_cut(&g.z, nx, ny, i, j, 0, 1);
+            }
+            let z = g.z[k];
+            if !z.is_finite() {
+                continue;
+            }
+            let (sx, sy) = ((i as f64 + 0.5) * g.w as f64 / nx as f64, (j as f64 + 0.5) * g.h as f64 / ny as f64);
+            let p = cam.unproject(sx, sy, z as f64);
+            mesh.v[k] = Vtx {
+                p: [p[0] as f32, (p[1] + gy) as f32, p[2] as f32],
+                col: g.col[k],
+                g: 3,
+                ok: true,
+            };
+        }
+    }
+    // only squares that hold something the network made are drawn (the others are the real pictures' own surfaces)
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let at = |a: usize, b: usize| b * nx + a;
+            let any = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)].iter().any(|&c| g.filled[c]);
+            mesh.skip[at(i, j)] = !any;
+        }
+    }
+    mesh
+}
+
+/// Keeps the polygons of one drawing's fill (see `fill_mesh`), seen from `cam`.
+fn store_fill(geom: Option<crate::clean::FillGeom>, cam: &Cam) {
+    let Some(g) = geom else { return };
+    MEM.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some(mem) = m.as_mut() else { return };
+        let mesh = fill_mesh(&g, cam, mem.grid.ground_y as f64);
+        if mesh.is_empty() {
+            return;
+        }
+        mem.fills.push_back(Frame {
+            mesh,
+            veh_pack: None,
+            pair_v: None,
+            #[cfg(feature = "gpu")]
+            gpu: RefCell::new(None),
+        });
+        while mem.fills.len() > FILLS_KEPT {
+            mem.fills.pop_front();
+        }
+    });
 }
 
 /// The patches of the last pictures seen from the user's camera, drawn with a depth test (the nearest surface wins; a newer picture wins
@@ -1320,13 +1417,15 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
             }
         }
         let mut ras = cpu_raster(mem, &cam, gy, wi, hi, &shade_of);
+        let mut geom = None;
         if fill {
-            if let Err(e) = crate::clean::fill_gaps(&mut ras.px, &ras.zb, wi, hi) {
-                crate::status(&e, true);
+            match crate::clean::fill_gaps(&mut ras.px, &ras.zb, wi, hi) {
+                Ok(g) => geom = g,
+                Err(e) => crate::status(&e, true),
             }
         }
         let (px, count) = (ras.px, ras.tris);
-        Some((Drawn::Cpu(px), mem.pos, mem.yaw_deg, cam, count, n))
+        Some((Drawn::Cpu(px, geom), mem.pos, mem.yaw_deg, cam, count, n))
     });
     let Some((out, pos, rider_yaw, cam, count, frames)) = drawn else {
         let _ = gpu_canvas.class_list().remove_1("used");
@@ -1334,7 +1433,8 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
     };
     match out {
         Drawn::Skip => return true,
-        Drawn::Cpu(px) => {
+        Drawn::Cpu(px, geom) => {
+            store_fill(geom, &cam);
             let _ = gpu_canvas.class_list().remove_1("used");
             if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
                 let _ = ctx.put_image_data(&img, 0.0, 0.0);
@@ -1356,8 +1456,9 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
                 };
                 match read.await {
                     Ok((mut px, zb)) => {
-                        if let Err(e) = crate::clean::fill_gaps(&mut px, &zb, wi, hi) {
-                            crate::status(&e, true);
+                        match crate::clean::fill_gaps(&mut px, &zb, wi, hi) {
+                            Ok(g) => store_fill(g, &cam),
+                            Err(e) => crate::status(&e, true),
                         }
                         if ON.with(Cell::get) {
                             let _ = canvas.class_list().remove_1("used");
@@ -1384,7 +1485,7 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
 /// What one drawing of the memory produced.
 enum Drawn {
     /// RGBA of the software rasteriser (gaps already filled when that is on)
-    Cpu(Vec<u8>),
+    Cpu(Vec<u8>, Option<crate::clean::FillGeom>),
     /// the card drew to its canvas
     Card,
     /// the card drew into a texture: colours and depth wait to be read, the gaps are filled afterwards
@@ -1469,21 +1570,29 @@ fn with_card_scene<R>(
         }
         let view = v.as_mut().expect("view");
         let n = mem.frames.len();
-        for fr in &mem.frames {
+        for fr in mem.frames.iter().chain(&mem.fills) {
             if fr.gpu.borrow().is_none() {
                 *fr.gpu.borrow_mut() = Some(view.upload(&fr.mesh));
             }
         }
         let guards: Vec<_> = mem.frames.iter().map(|f| f.gpu.borrow()).collect();
-        let pics: Vec<(&crate::gpu_mesh::MeshGpu, f32, f32)> = guards
+        let fill_guards: Vec<_> = mem.fills.iter().map(|f| f.gpu.borrow()).collect();
+        let nf = fill_guards.len();
+        // the cleaning network's polygons are older than every real picture (a real surface wins within half a metre)
+        let mut pics: Vec<(&crate::gpu_mesh::MeshGpu, f32, f32)> = fill_guards
             .iter()
             .enumerate()
-            .filter_map(|(k, g)| {
+            .filter_map(|(j, g)| {
                 g.as_ref()
                     .and_then(|x| x.as_ref())
-                    .map(|m| (m, shade_of(k), 0.5 * (n - 1 - k) as f32))
+                    .map(|m| (m, FILL_SHADE, 0.5 * (n + nf - j) as f32))
             })
             .collect();
+        pics.extend(guards.iter().enumerate().filter_map(|(k, g)| {
+            g.as_ref()
+                .and_then(|x| x.as_ref())
+                .map(|m| (m, shade_of(k), 0.5 * (n - 1 - k) as f32))
+        }));
         let cu = CamUniform {
             c: [cam.c[0] as f32, cam.c[1] as f32, cam.c[2] as f32],
             f: cam.f as f32,
@@ -1590,6 +1699,48 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
 #[cfg(test)]
 mod cam_tests {
     use super::*;
+
+    // Biff: fill the holes with polygons that connect to the existing ones. Limits written before: unproject undoes project to 1e-6 m;
+    // a hole of 2 x 2 cells inside a drawn wall (cells at 5 m, the hole's depth 5.2 m from the net) becomes the 9 grid squares that touch
+    // it, all of them triangles (no cut between the net's surface and the wall); seen from the camera that made it, the polygons cover
+    // every pixel of the hole's middle.
+    #[test]
+    fn a_filled_hole_becomes_polygons_that_join_the_surface_around_it() {
+        let cam = Cam::new([0.0, 0.0], 30.0, 20.0, 8.0, 400.0, 300.0);
+        let p = [1.3, 2.1, 5.2];
+        let (sx, sy, fwd) = cam.project(p[0], p[1], p[2]).expect("in front");
+        let q = cam.unproject(sx, sy, fwd);
+        assert!(p.iter().zip(&q).all(|(a, b)| (a - b).abs() < 1e-6), "{p:?} {q:?}");
+
+        let (lw, lh) = (6usize, 6usize);
+        let mut z = vec![f32::NAN; lw * lh];
+        let mut filled = vec![false; lw * lh];
+        for j in 1..5 {
+            for i in 1..5 {
+                let inner = (2..4).contains(&i) && (2..4).contains(&j);
+                z[j * lw + i] = if inner { 5.2 } else { 5.0 };
+                filled[j * lw + i] = inner;
+            }
+        }
+        let g = crate::clean::FillGeom { w: 400, h: 300, lw, lh, z, col: vec![[90, 80, 70]; lw * lh], filled };
+        let mesh = fill_mesh(&g, &cam, 0.0);
+        let ok = (0..lh - 1).flat_map(|j| (0..lw - 1).map(move |i| (i, j))).filter(|&(i, j)| mesh.cell_ok(i, j)).count();
+        assert_eq!(ok, 9, "squares with triangles");
+        let mut ras = crate::mesh::Raster::new(400, 300);
+        let proj = |q: [f32; 3]| cam.project(q[0] as f64, q[1] as f64, q[2] as f64).map(|(x, y, d)| [x as f32, y as f32, d as f32]);
+        ras.mesh(0, 1.0, &mesh, &proj);
+        // the middle of the hole: the screen area of cells (2..4) x (2..4), shrunk by a quarter of a cell
+        let (cw, ch) = (400.0 / lw as f32, 300.0 / lh as f32);
+        let mut missing = 0;
+        for y in ((2.0 * ch + ch / 4.0) as usize)..((4.0 * ch - ch / 4.0) as usize) {
+            for x in ((2.0 * cw + cw / 4.0) as usize)..((4.0 * cw - cw / 4.0) as usize) {
+                if ras.px[(y * 400 + x) * 4 + 3] == 0 {
+                    missing += 1;
+                }
+            }
+        }
+        assert_eq!(missing, 0, "pixels of the hole not covered");
+    }
 
     fn on_screen(cam: &Cam, p: [f64; 3], w: f64, h: f64) -> bool {
         cam.project(p[0], p[1], p[2])

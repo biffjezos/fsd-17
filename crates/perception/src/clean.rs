@@ -181,13 +181,16 @@ pub(crate) fn ensure_model() {
 
 /// Fills the gaps of a software-rendered picture (`px` RGBA, alpha 0 = nothing drawn; `zb` the view distance of each pixel) with the
 /// cleaning network's picture, close to what was drawn. Pixels that have a surface are never changed.
-pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result<(), String> {
+///
+/// Returns the filled places as geometry too (a network with a depth output): the Render view makes polygons of them, joined to the
+/// surfaces around, so the hole stays closed when the camera moves.
+pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result<Option<FillGeom>, String> {
     if !has_model() {
         ensure_model();
         // a network the user loaded that has no training yet is not "loading": say so once, not at every drawing
         if with(|c| c.chosen || c.running) {
             return if FILL_NOTE.with(|n| n.replace(true)) {
-                Ok(())
+                Ok(None)
             } else {
                 Err("The loaded cleaning network has 0 steps: the fill starts when it is trained.".into())
             };
@@ -196,9 +199,22 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
     }
     let t0 = now();
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
-    fill_with(px, zb, w, h, &layers, &params, crate::settings::on("cleanseen"));
+    let geom = fill_with(px, zb, w, h, &layers, &params, crate::settings::on("cleanseen"));
     FILL_MS.with(|m| m.set(now() - t0));
-    Ok(())
+    Ok(geom)
+}
+
+/// What the network filled, as a grid of samples over the picture (`lw` x `lh`, the network's working size): the view distance and the
+/// colour of every filled cell, and of the drawn cells next to them (so the polygons join the surfaces around the hole).
+pub(crate) struct FillGeom {
+    pub w: usize,
+    pub h: usize,
+    pub lw: usize,
+    pub lh: usize,
+    /// view distance (metres) of each cell, NaN where the cell is neither filled nor next to a filled one
+    pub z: Vec<f32>,
+    pub col: Vec<[u8; 3]>,
+    pub filled: Vec<bool>,
 }
 
 /// The undrawn pixels that connect to the picture's border through undrawn pixels: the open space around the scene, which is not filled
@@ -242,7 +258,7 @@ fn outside(w: usize, h: usize, drawn: impl Fn(usize) -> bool) -> Vec<bool> {
 /// `fill_gaps` without the page: the net given, no timing.
 ///
 /// `seen`: the net's correction (its picture minus the render) is also added to pixels that already have a surface.
-fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32], seen: bool) {
+fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32], seen: bool) -> Option<FillGeom> {
     use birdseye_core::cleantrain::{alpha_of, group_of, CH_IN_V1, NGROUPS, WORK_W, WORK_W_V1};
     let fill_w = if layers[0].cin > CH_IN_V1 { WORK_W } else { WORK_W_V1 };
     let (lw, lh) = (fill_w, ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize);
@@ -256,6 +272,7 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
         truth: vec![],
     };
     let mut has = vec![false; lw * lh];
+    let mut zc = vec![f32::NAN; lw * lh];
     for ly in 0..lh {
         for lx in 0..lw {
             let (x0, x1) = (lx * w / lw, ((lx + 1) * w / lw).max(lx * w / lw + 1).min(w));
@@ -288,12 +305,14 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
                 let top = (0..NGROUPS).max_by_key(|&g| kinds[g]).unwrap_or(0);
                 s.render[i * 4 + 3] = if kinds[top] > 0 { alpha_of(top) } else { 255 };
                 s.depth[i] = (255.0 / (1.0 + zmin.max(0.0) / 8.0)) as u8;
+                zc[i] = zmin;
             }
         }
     }
-    let out = clean_whole(layers, params, &s);
+    let (out, dout) = birdseye_core::cleantrain::clean_whole_rgbd(layers, params, &s);
     // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
+    let geom = fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, |o| px[o * 4 + 3] > 0, &open);
     for y in 0..h {
         let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
         let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
@@ -343,6 +362,83 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
             px[o * 4 + 3] = 255;
         }
     }
+    geom
+}
+
+/// The filled cells of the working grid and the drawn cells beside them, with the depth the network gave the filled ones (None without a
+/// depth output or when nothing was filled). A cell is filled when the network's picture is used there (inside the scene, no surface
+/// drawn at its centre).
+#[allow(clippy::too_many_arguments)]
+fn fill_geometry(
+    (w, h): (usize, usize),
+    (lw, lh): (usize, usize),
+    has: &[bool],
+    zc: &[f32],
+    out: &[u8],
+    dout: &[u8],
+    drawn: impl Fn(usize) -> bool,
+    open: &[bool],
+) -> Option<FillGeom> {
+    if dout.len() != lw * lh {
+        return None;
+    }
+    let mut filled = vec![false; lw * lh];
+    let mut z = vec![f32::NAN; lw * lh];
+    let mut col = vec![[0u8; 3]; lw * lh];
+    for ly in 0..lh {
+        for lx in 0..lw {
+            let i = ly * lw + lx;
+            let (px_, py_) = (((lx * 2 + 1) * w / (2 * lw)).min(w - 1), ((ly * 2 + 1) * h / (2 * lh)).min(h - 1));
+            let o = py_ * w + px_;
+            let b = dout[i];
+            // 255 / (1 + z / 8): a byte under 4 is farther than 500 m, i.e. the network did not say
+            if !has[i] && !drawn(o) && !open[o] && b >= 4 {
+                filled[i] = true;
+                z[i] = (8.0 * (255.0 / b as f32 - 1.0)).clamp(0.5, 120.0);
+                col[i] = [out[i * 3], out[i * 3 + 1], out[i * 3 + 2]];
+            }
+        }
+    }
+    if !filled.iter().any(|f| *f) {
+        return None;
+    }
+    // the drawn cells beside a filled one keep their own depth and colour: the polygons join there
+    let mut ring = vec![false; lw * lh];
+    for ly in 0..lh {
+        for lx in 0..lw {
+            if !filled[ly * lw + lx] {
+                continue;
+            }
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (nx, ny) = (lx as i32 + dx, ly as i32 + dy);
+                    if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
+                        continue;
+                    }
+                    let n = ny as usize * lw + nx as usize;
+                    if has[n] && zc[n].is_finite() {
+                        ring[n] = true;
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..lw * lh {
+        if ring[i] {
+            z[i] = zc[i];
+            // the colour of the picture where the cell is drawn: the net's picture there is its own copy of it
+            col[i] = [out[i * 3], out[i * 3 + 1], out[i * 3 + 2]];
+        }
+    }
+    Some(FillGeom {
+        w,
+        h,
+        lw,
+        lh,
+        z,
+        col,
+        filled,
+    })
 }
 
 /// Draws render | cleaned | truth of the newest held-out pair and the newest training pair.
@@ -1098,6 +1194,43 @@ mod fill_tests {
 #[cfg(test)]
 mod hole_tests {
     use super::fill_with;
+
+    // The fill's geometry: the cells of a hole inside the scene get the network's depth and colour and the drawn cells beside them keep
+    // their own (the join); cells of the open space around the scene are not filled; a network without a depth gives none.
+    #[test]
+    fn the_geometry_has_the_hole_and_a_ring_of_drawn_cells() {
+        let (w, h, lw, lh) = (40usize, 24usize, 20usize, 12usize);
+        let drawn = |o: usize| {
+            let (x, y) = (o % w, o / w);
+            // drawn everywhere except a hole (x 14..26, y 8..16) and the outside strip at the top (y < 3)
+            y >= 3 && !((14..26).contains(&x) && (8..16).contains(&y))
+        };
+        let open = super::outside(w, h, drawn);
+        let mut has = vec![false; lw * lh];
+        let mut zc = vec![f32::NAN; lw * lh];
+        for ly in 0..lh {
+            for lx in 0..lw {
+                if drawn(((ly * 2 + 1) * h / (2 * lh)) * w + (lx * 2 + 1) * w / (2 * lw)) {
+                    has[ly * lw + lx] = true;
+                    zc[ly * lw + lx] = 6.0;
+                }
+            }
+        }
+        let out = vec![100u8; lw * lh * 3];
+        let dout = vec![255u8 / 2; lw * lh]; // 255 / (1 + z / 8) = 127: z = 8 m
+        let g = super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, drawn, &open).expect("a hole was filled");
+        let filled = g.filled.iter().filter(|f| **f).count();
+        assert_eq!(filled, 6 * 4, "hole cells x 7..13, y 4..8");
+        assert!(g.filled.iter().zip(&g.z).all(|(f, z)| !*f || (7.9..8.2).contains(z)));
+        // ring cells are drawn ones with their own depth, none of the far corner
+        let ring = g.z.iter().zip(&g.filled).filter(|(z, f)| z.is_finite() && !**f).count();
+        assert!(ring > 20 && ring < 60, "ring {ring}");
+        assert!(g.z[0].is_nan() && g.z[lw * lh - 1].is_nan());
+        // the outside strip is not filled
+        assert!(!g.filled[..lw * 2].iter().any(|f| *f));
+        // no depth output: no geometry
+        assert!(super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &[], drawn, &open).is_none());
+    }
 
     // Biff: every hole inside the scene is closed, however large. Limit: a drawn picture with a 70 x 50 pixel hole in the middle has no
     // undrawn pixel left afterwards, and the picture's border region is unchanged.
