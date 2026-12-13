@@ -1679,7 +1679,9 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
             let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
             let mut ras = cpu_raster(mem, &cam, gy, w as usize, h as usize, &shade_of);
             if fill {
-                crate::clean::fill_gaps(&mut ras.px, &ras.zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))?;
+                if let Some(g) = crate::clean::fill_gaps(&mut ras.px, &ras.zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))? {
+                    paint_fill(&mut ras.px, &mut ras.zb, (w as usize, h as usize), &g, &cam);
+                }
             }
             Ok(ras.px)
         });
@@ -1702,8 +1704,13 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
                 })
                 .map_err(|e| JsValue::from_str(&e))?;
             let mut px = c.read().await.map_err(|e| JsValue::from_str(&e))?;
-            let zb = d.read().await.map_err(|e| JsValue::from_str(&e))?;
-            crate::clean::fill_gaps(&mut px, &zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))?;
+            let mut zb = d.read().await.map_err(|e| JsValue::from_str(&e))?;
+            if let Some(g) = crate::clean::fill_gaps(&mut px, &zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))? {
+                let cam = MEM
+                    .with(|m| m.borrow().as_ref().map(|mem| scene(mem).0))
+                    .ok_or_else(|| JsValue::from_str("no memory yet"))?;
+                paint_fill(&mut px, &mut zb, (w as usize, h as usize), &g, &cam);
+            }
             return Ok(px);
         }
         let rb = MEM
