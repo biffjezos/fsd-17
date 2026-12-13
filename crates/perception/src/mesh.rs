@@ -8,6 +8,8 @@
 pub struct Vtx {
     pub p: [f32; 3],
     pub col: [u8; 3],
+    /// the kind of surface (0..4, see `render::surface_group`), for the cleaning network
+    pub g: u8,
     pub ok: bool,
 }
 
@@ -54,6 +56,7 @@ struct Pv {
     y: f32,
     iz: f32,
     col: [f32; 3],
+    g: u8,
 }
 
 /// The pixel buffer (RGBA, alpha 0 where nothing was drawn), the depth buffer and which picture wrote each pixel.
@@ -64,6 +67,8 @@ pub struct Raster {
     pub zb: Vec<f32>,
     who: Vec<u8>,
     pub tris: usize,
+    /// alpha says which kind of surface was drawn (`cleantrain::alpha_of`) instead of 255 (the cleaning network's input)
+    pub classes: bool,
 }
 
 impl Raster {
@@ -75,15 +80,21 @@ impl Raster {
             zb: vec![f32::INFINITY; w * h],
             who: vec![0; w * h],
             tris: 0,
+            classes: false,
         }
     }
 
     #[inline]
-    fn put(&mut self, o: usize, k: u8, fz: f32, col: [u8; 3]) {
+    fn put(&mut self, o: usize, k: u8, fz: f32, col: [u8; 3], g: u8) {
         if fz < self.zb[o] || (self.who[o] != k && fz <= self.zb[o] + 0.5) {
             self.zb[o] = fz;
             self.who[o] = k;
-            self.px[o * 4..o * 4 + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+            let a = if self.classes {
+                birdseye_core::cleantrain::alpha_of(g as usize)
+            } else {
+                255
+            };
+            self.px[o * 4..o * 4 + 4].copy_from_slice(&[col[0], col[1], col[2], a]);
         }
     }
 
@@ -111,6 +122,7 @@ impl Raster {
                         y: s[1],
                         iz: 1.0 / s[2],
                         col: v.col.map(|c| c as f32 * shade),
+                        g: v.g,
                     })
                 })
                 .collect();
@@ -165,7 +177,7 @@ impl Raster {
                     let col = [0, 1, 2].map(|i| {
                         (w0 * a.col[i] + w1 * b.col[i] + w2 * c.col[i]).clamp(0.0, 255.0) as u8
                     });
-                    self.put(o, k, fz, col);
+                    self.put(o, k, fz, col, a.g);
                 }
             }
         }
@@ -196,6 +208,7 @@ mod tests {
                 m.v[j * nx + i] = Vtx {
                     p: [i as f32 * 0.5, 0.0, 2.0 + j as f32 * 0.5],
                     col: [200, 100, 50],
+                    g: 0,
                     ok: true,
                 };
             }

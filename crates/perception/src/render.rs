@@ -53,7 +53,7 @@ struct Frame {
 }
 
 /// A training pair (development mode): the earlier pictures' patches seen from where the camera is now (`render`, RGBA, alpha 0 where no
-/// patch landed), and the picture the camera really took there (`truth`, RGB). The same size, `PAIR_W` wide.
+/// patch landed), and the picture the camera really took there (`truth`, RGB). The same size, the network's working width wide.
 struct Pair {
     w: usize,
     h: usize,
@@ -63,7 +63,6 @@ struct Pair {
     truth: Vec<u8>,
 }
 
-const PAIR_W: usize = 128;
 /// The far pair needs this many kept pictures (it uses the two oldest).
 const FAR_MIN_FRAMES: usize = 5;
 /// A pair goes to the cleaning network's training data only when this many earlier pictures are in the memory.
@@ -212,6 +211,17 @@ pub fn integrations() -> u32 {
 /// People, riders, motorcycles and bicycles (Cityscapes 11, 12, 17, 18) are not baked into the static memory. Cars, trucks and buses are:
 /// most of them stand parked at the kerb and belong in the picture; one that drives on leaves nothing behind because old votes in a
 /// cell fade (`Grid::vote_half_life`). Tracking moving objects separately (plan step 4) is not built yet.
+/// The kind of surface the cleaning network is told about (`birdseye_core::cleantrain::NGROUPS`): 0 ground (road, sidewalk, terrain),
+/// 1 buildings (building, wall, fence), 2 vegetation, 3 anything else.
+fn surface_group(class: u8) -> u8 {
+    match class {
+        0 | 1 | 9 => 0,
+        2..=4 => 1,
+        8 => 2,
+        _ => 3,
+    }
+}
+
 fn static_labels(label: &[u8]) -> Vec<u8> {
     label
         .iter()
@@ -529,10 +539,9 @@ fn make_frame(
                 continue;
             }
             let (un, vn) = ((i as f64 + 0.5) / nx as f64, (j as f64 + 0.5) / ny as f64);
-            if label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
-                + ((un * lw as f64) as usize).min(lw - 1)]
-                == SKY
-            {
+            let cls = label[(((vn * lh as f64) as usize).min(lh - 1)) * lw
+                + ((un * lw as f64) as usize).min(lw - 1)];
+            if cls == SKY {
                 continue;
             }
             let zd = z as f64;
@@ -551,6 +560,7 @@ fn make_frame(
             let v = Vtx {
                 p: pos,
                 col,
+                g: surface_group(cls),
                 ok: true,
             };
             if vehicle[j * nx + i] {
@@ -641,10 +651,11 @@ fn make_pair(
     hires: Option<(&[u8], usize, usize)>,
 ) -> Option<Pair> {
     let (buf, pw, ph) = hires.filter(|(b, w, h)| *w > 0 && *h > 0 && b.len() >= w * h * 3)?;
-    let w = PAIR_W;
+    let w = crate::clean::work_w();
     let h = ((w as f64 * pic.1 / pic.0).round() as usize).max(8);
     let f = (w as f64 / 2.0) / (hfov_deg / 2.0).to_radians().tan();
     let mut ras = Raster::new(w, h);
+    ras.classes = true; // the kind of surface rides in alpha (the new network shape reads it; the old one ignores it)
     let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
         let d = [q[0] as f64 - p[0], q[1] as f64 - p[1], q[2] as f64 - p[2]];
         // camera coordinates: the transpose of the pose rotation
@@ -1206,6 +1217,7 @@ fn wants_card() -> bool {
 /// The software rasteriser's picture of the memory from the user's camera.
 fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: &dyn Fn(usize) -> f32) -> Raster {
     let mut ras = Raster::new(wi, hi);
+    ras.classes = crate::settings::on("cleanfill") && crate::clean::needs_classes();
     let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
         let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
         Some([sx as f32, sy as f32, fwd as f32])
@@ -1250,7 +1262,10 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
                     }
                     let r = with_card_scene(&gpu_canvas, mem, &cam, gy, (w, h), &shade_of, |v, cu, pics| {
                         let tris = pics.iter().map(|p| p.0.tris()).sum::<usize>();
-                        v.draw_offscreen_with_depth(cu, pics).map(|r| (r, tris))
+                        {
+                            let cu = crate::gpu_mesh::CamUniform { classes: crate::clean::needs_classes(), ..*cu };
+                            v.draw_offscreen_with_depth(&cu, pics).map(|r| (r, tris))
+                        }
                     });
                     return Some(match r {
                         Ok(((c, d), tris)) => (Drawn::Fill(c, d), mem.pos, mem.yaw_deg, cam, tris, n),
@@ -1452,6 +1467,7 @@ fn with_card_scene<R>(
             w: w as f32,
             h: h as f32,
             ground_y: gy as f32,
+            classes: false,
         };
         f(view, &cu, &pics)
     })
@@ -1514,7 +1530,8 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
                     let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
                     let canvas: HtmlCanvasElement = el("fsd-render-gpu");
                     with_card_scene(&canvas, mem, &cam, gy, (wf, hf), &shade_of, |v, cu, pics| {
-                        v.draw_offscreen_with_depth(cu, pics)
+                        let cu = crate::gpu_mesh::CamUniform { classes: crate::clean::needs_classes(), ..*cu };
+                        v.draw_offscreen_with_depth(&cu, pics)
                     })
                 })
                 .map_err(|e| JsValue::from_str(&e))?;

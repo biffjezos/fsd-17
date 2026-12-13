@@ -179,7 +179,8 @@ impl Trainer {
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }
-            let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng);
+            let net_cin = lock(&self.net).cin();
+            let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng, net_cin);
             let Some((x, t, m)) = batch else {
                 let (_, _, train) = lock(&self.pairs).counts();
                 lock(&self.stats).note = format!(

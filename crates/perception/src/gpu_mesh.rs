@@ -18,7 +18,7 @@ struct U {
   b: vec4<f32>,   // forward (x, z), right (x, z) on the ground
   c: vec4<f32>,   // sin tilt, cos tilt, cx, cy
   d: vec4<f32>,   // width, height, ground y, shade
-  e: vec4<f32>,   // age bias in metres, unused
+  e: vec4<f32>,   // age bias in metres, 1 = write the kind of surface into alpha (for the cleaning network)
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -51,6 +51,7 @@ struct MOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) col: vec3<f32>,
   @location(1) fwd: f32,
+  @location(2) @interpolate(flat) kind: f32,
 };
 
 @vertex fn vs_mesh(i: MIn) -> MOut {
@@ -59,6 +60,7 @@ struct MOut {
   o.pos = q.clip;
   o.col = unpack(i.col) * u.d.w;
   o.fwd = q.fwd;
+  o.kind = f32(i.col >> 24u);
   return o;
 }
 
@@ -66,7 +68,9 @@ struct FOut { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 };
 
 @fragment fn fs_mesh(i: MOut) -> FOut {
   var o: FOut;
-  o.color = vec4<f32>(i.col, 1.0);
+  var a = 1.0;
+  if (u.e.y > 0.5) { a = i.kind * 32.0 / 255.0; }
+  o.color = vec4<f32>(i.col, a);
   o.depth = clamp((i.fwd + u.e.x) / 256.0, 0.0, 1.0);
   return o;
 }
@@ -87,6 +91,8 @@ pub struct CamUniform {
     pub w: f32,
     pub h: f32,
     pub ground_y: f32,
+    /// Write the kind of surface (1..4 times 32 / 255) into alpha instead of 1: the cleaning network's extra input.
+    pub classes: bool,
 }
 
 impl CamUniform {
@@ -109,7 +115,7 @@ impl CamUniform {
             self.ground_y,
             shade,
             bias,
-            0.0,
+            if self.classes { 1.0 } else { 0.0 },
             0.0,
             0.0,
         ];
@@ -295,7 +301,7 @@ impl View {
             for x in v.p {
                 verts.extend_from_slice(&x.to_le_bytes());
             }
-            let c = v.col[0] as u32 | (v.col[1] as u32) << 8 | (v.col[2] as u32) << 16;
+            let c = v.col[0] as u32 | (v.col[1] as u32) << 8 | (v.col[2] as u32) << 16 | (v.g.min(3) as u32 + 1) << 24;
             verts.extend_from_slice(&c.to_le_bytes());
         }
         let mut idx: Vec<u32> = Vec::new();

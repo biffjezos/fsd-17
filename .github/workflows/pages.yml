@@ -62,6 +62,7 @@ jobs:
           cp -r web/pkg web/pkg-perception web/pkg-mt web/pkg-sw web/vendor _site/web/
           # every file the page fetches by name must be in the site: a missing one is a 404 for the user, not a build error
           test -f _site/web/pkg-perception/fsd-cleaning-network.fsdclean
+          test -f _site/web/pkg-perception/fsd-cleaning-network-random.fsdclean
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

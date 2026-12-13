@@ -14,9 +14,19 @@ use std::collections::VecDeque;
 /// Crop size (pixels) and batch of one training step.
 pub const P: usize = 64;
 pub const BATCH: usize = 8;
-/// Input channels: colour (3), hole mask, inverse depth.
-pub const CH_IN: usize = 5;
-pub const WIDTH: usize = 24;
+/// Input channels of the first network shape: colour (3), hole mask, inverse depth.
+pub const CH_IN_V1: usize = 5;
+/// Kinds of surface the render tells the network about (alpha of the render carries them): ground (road, sidewalk, terrain), buildings
+/// (building, wall, fence), vegetation, anything else.
+pub const NGROUPS: usize = 4;
+/// Input channels of the current shape: the first five and one per kind of surface.
+pub const CH_IN: usize = CH_IN_V1 + NGROUPS;
+/// Width (pixels) of the pictures a network works on: the first shape 128, the current one 192.
+pub const WORK_W_V1: usize = 128;
+pub const WORK_W: usize = 192;
+/// Channels of the hidden layers: 24 in the first network shape, 48 in the new one.
+pub const WIDTH_V1: usize = 24;
+pub const WIDTH: usize = 48;
 pub const DILATIONS: [usize; 8] = [1, 2, 4, 8, 4, 2, 1, 1];
 pub const LR: f32 = 1e-3;
 pub const NET_SEED: u64 = 0x00c1_ea17;
@@ -46,9 +56,27 @@ pub struct Sample {
     pub truth: Vec<u8>,
 }
 
+/// Which kind of surface a render pixel is, from its alpha: `32 * (kind + 1)` (alpha 255 and 0 say nothing, as in the first shape's data).
+pub fn group_of(alpha: u8) -> Option<usize> {
+    let g = (alpha / 32) as usize;
+    (alpha.is_multiple_of(32) && (1..=NGROUPS).contains(&g)).then(|| g - 1)
+}
+
+/// The alpha that says "a surface of this kind was drawn here".
+pub fn alpha_of(group: usize) -> u8 {
+    (32 * (group.min(NGROUPS - 1) + 1)) as u8
+}
+
 pub fn layers() -> Vec<Layer> {
-    let mut chans = vec![CH_IN];
-    chans.extend(std::iter::repeat_n(WIDTH, DILATIONS.len() - 1));
+    layers_for(CH_IN)
+}
+
+pub fn layers_for(cin: usize) -> Vec<Layer> {
+    let mut chans = vec![cin];
+    chans.extend(std::iter::repeat_n(
+        if cin == CH_IN_V1 { WIDTH_V1 } else { WIDTH },
+        DILATIONS.len() - 1,
+    ));
     chans.push(3);
     chans
         .windows(2)
@@ -105,6 +133,20 @@ impl Net {
         b
     }
 
+    /// Input channels of this network.
+    pub fn cin(&self) -> usize {
+        self.layers[0].cin
+    }
+
+    /// Width of the pictures this network was made for (its training pairs and the gap fill use it).
+    pub fn work_w(&self) -> usize {
+        if self.cin() == CH_IN_V1 {
+            WORK_W_V1
+        } else {
+            WORK_W
+        }
+    }
+
     pub fn from_bytes(b: &[u8]) -> Result<Self, String> {
         if b.len() < 20 || &b[..8] != MAGIC {
             return Err("this is not a cleaning-network file".into());
@@ -127,14 +169,17 @@ impl Net {
             });
             o += 16;
         }
-        let expect = self::layers();
-        if layers.len() != expect.len()
-            || layers
-                .iter()
-                .zip(&expect)
-                .any(|(a, b)| (a.cin, a.cout, a.relu, a.dil) != (b.cin, b.cout, b.relu, b.dil))
-        {
-            return Err("the file has another network shape than this build's".into());
+        // the two shapes this build knows: 5 inputs (128 px pictures) and 9 inputs (with the kind of surface, 192 px pictures)
+        let known = [CH_IN_V1, CH_IN].iter().any(|&cin| {
+            let expect = layers_for(cin);
+            layers.len() == expect.len()
+                && layers
+                    .iter()
+                    .zip(&expect)
+                    .all(|(a, b)| (a.cin, a.cout, a.relu, a.dil) == (b.cin, b.cout, b.relu, b.dil))
+        });
+        if !known {
+            return Err("the file has another network shape than this build knows".into());
         }
         let count = param_count(&layers);
         if b.len() != o + count * 4 {
@@ -273,12 +318,29 @@ pub fn base_of(s: &Sample, i: usize) -> ([f32; 3], bool) {
     }
 }
 
-/// Writes the crop at (`cx`, `cy`) of `s` into slot `slot` of a batch (input: CH_IN x P x P, target: 3 x P x P), mirrored when `flip`.
+/// The network's input at pixel `i` of `s`: colour (grey where none), hole mask, inverse depth, and the kind of surface (one-hot, all
+/// zero where the render says nothing). A network of the first shape reads only the first five.
+pub fn pixel_input(s: &Sample, i: usize) -> [f32; CH_IN] {
+    let (base, has) = base_of(s, i);
+    let mut v = [0.0; CH_IN];
+    for c in 0..3 {
+        v[c] = base[c] / 255.0 - 0.5;
+    }
+    v[3] = if has { 1.0 } else { 0.0 };
+    v[4] = s.depth[i] as f32 / 255.0;
+    if let Some(g) = group_of(s.render[i * 4 + 3]) {
+        v[CH_IN_V1 + g] = 1.0;
+    }
+    v
+}
+
+/// Writes the crop at (`cx`, `cy`) of `s` into slot `slot` of a batch (input: `cin` x P x P, target: 3 x P x P), mirrored when `flip`.
 pub fn put_crop(
     s: &Sample,
     (cx, cy): (usize, usize),
     flip: bool,
     slot: usize,
+    cin: usize,
     x: &mut [f32],
     t: &mut [f32],
 ) {
@@ -286,14 +348,15 @@ pub fn put_crop(
         for xx in 0..P {
             let sx = cx + if flip { P - 1 - xx } else { xx };
             let i = (cy + yy) * s.w + sx;
-            let (base, has) = base_of(s, i);
+            let (base, _) = base_of(s, i);
             let o = yy * P + xx;
             for c in 0..3 {
-                x[((slot * CH_IN + c) * P * P) + o] = base[c] / 255.0 - 0.5;
                 t[((slot * 3 + c) * P * P) + o] = (s.truth[i * 3 + c] as f32 - base[c]) / 255.0;
             }
-            x[((slot * CH_IN + 3) * P * P) + o] = if has { 1.0 } else { 0.0 };
-            x[((slot * CH_IN + 4) * P * P) + o] = s.depth[i] as f32 / 255.0;
+            let v = pixel_input(s, i);
+            for (c, val) in v.iter().take(cin).enumerate() {
+                x[((slot * cin + c) * P * P) + o] = *val;
+            }
         }
     }
 }
@@ -312,7 +375,11 @@ pub const RNG_START: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// The next training batch (input, target, mask): random training pairs, random crops, mirrored at random. None while there are too few
 /// training pairs.
-pub fn next_batch(pairs: &Pairs, rng: &mut u64) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+pub fn next_batch(
+    pairs: &Pairs,
+    rng: &mut u64,
+    cin: usize,
+) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
     let train: Vec<usize> = pairs
         .samples
         .iter()
@@ -323,14 +390,14 @@ pub fn next_batch(pairs: &Pairs, rng: &mut u64) -> Option<(Vec<f32>, Vec<f32>, V
     if train.len() < MIN_TRAIN {
         return None;
     }
-    let mut x = vec![0.0; BATCH * CH_IN * P * P];
+    let mut x = vec![0.0; BATCH * cin * P * P];
     let mut t = vec![0.0; BATCH * 3 * P * P];
     for slot in 0..BATCH {
         let s = &pairs.samples[train[(rand(rng) % train.len() as u64) as usize]];
         let cx = (rand(rng) % (s.w - P + 1) as u64) as usize;
         let cy = (rand(rng) % (s.h - P + 1) as u64) as usize;
         let flip = rand(rng) & 1 == 1;
-        put_crop(s, (cx, cy), flip, slot, &mut x, &mut t);
+        put_crop(s, (cx, cy), flip, slot, cin, &mut x, &mut t);
     }
     Some((x, t, vec![1.0; BATCH * P * P]))
 }
@@ -360,6 +427,7 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
     if test.len() < 4 {
         return None;
     }
+    let cin = layers[0].cin;
     let n = SCORE_CROPS.min(test.len() * 2);
     let pick = |k: usize| -> (&Sample, (usize, usize)) {
         let s = test[(k * 7919) % test.len()];
@@ -375,11 +443,11 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
     let mut k0 = 0;
     while k0 < n {
         let b = 10.min(n - k0);
-        let mut x = vec![0.0; b * CH_IN * P * P];
+        let mut x = vec![0.0; b * cin * P * P];
         let mut t = vec![0.0; b * 3 * P * P];
         for slot in 0..b {
             let (s, pos) = pick(k0 + slot);
-            put_crop(s, pos, false, slot, &mut x, &mut t);
+            put_crop(s, pos, false, slot, cin, &mut x, &mut t);
         }
         let y = fast::infer(layers, params, &x, b, P);
         for slot in 0..b {
@@ -388,9 +456,9 @@ pub fn score(pairs: &Pairs, layers: &[Layer], params: &[f32], far: bool) -> Opti
             let mut rw = vec![0.0; 3 * P * P];
             let mut hl = vec![false; P * P];
             for o in 0..P * P {
-                hl[o] = x[(slot * CH_IN + 3) * P * P + o] < 0.5;
+                hl[o] = x[(slot * cin + 3) * P * P + o] < 0.5;
                 for ch in 0..3 {
-                    let base = (x[(slot * CH_IN + ch) * P * P + o] + 0.5) * 255.0;
+                    let base = (x[(slot * cin + ch) * P * P + o] + 0.5) * 255.0;
                     let truth = base + t[(slot * 3 + ch) * P * P + o] * 255.0;
                     pr[ch * P * P + o] =
                         (base + y[(slot * 3 + ch) * P * P + o] * 255.0).clamp(0.0, 255.0);
@@ -494,17 +562,15 @@ pub fn report(pairs: &Pairs, net: &Net) -> String {
 /// The whole pair, padded to a square, through the net: the cleaned RGB (w x h x 3).
 pub fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
     let p = s.w.max(s.h);
-    let mut x = vec![0.0f32; CH_IN * p * p];
+    let cin = layers[0].cin;
+    let mut x = vec![0.0f32; cin * p * p];
     for yy in 0..s.h {
         for xx in 0..s.w {
             let i = yy * s.w + xx;
             let o = yy * p + xx;
-            let (base, has) = base_of(s, i);
-            for c in 0..3 {
-                x[c * p * p + o] = base[c] / 255.0 - 0.5;
+            for (c, val) in pixel_input(s, i).iter().take(cin).enumerate() {
+                x[c * p * p + o] = *val;
             }
-            x[3 * p * p + o] = if has { 1.0 } else { 0.0 };
-            x[4 * p * p + o] = s.depth[i] as f32 / 255.0;
         }
     }
     let y = fast::infer(layers, params, &x, 1, p);
@@ -537,6 +603,46 @@ mod tests {
         assert!(Net::from_bytes(&b[..b.len() - 4]).is_err());
         assert!(Net::from_bytes(b"nonsense nonsense nonsense").is_err());
         assert_eq!(param_count(&n.layers), n.params.len());
+    }
+
+    #[test]
+    fn the_new_shape_reads_the_kind_of_surface_and_the_old_files_still_load() {
+        let n = Net::fresh();
+        assert_eq!((n.cin(), n.work_w()), (CH_IN, WORK_W));
+        assert_eq!(n.params.len(), 129_939);
+        // a file of the first shape (the one that ships with the page) still loads, with its own input and width
+        let old = Net::from_bytes(include_bytes!(
+            "../../../web/trained/fsd-cleaning-network.fsdclean"
+        ))
+        .expect("v1 loads");
+        assert_eq!(
+            (old.cin(), old.work_w(), old.params.len()),
+            (CH_IN_V1, WORK_W_V1, 33_003)
+        );
+        // the kind of surface: one-hot from alpha, nothing where the alpha says nothing
+        let mut s = Sample {
+            seq: 0,
+            far: false,
+            w: 2,
+            h: 1,
+            render: vec![10, 20, 30, alpha_of(2), 1, 2, 3, 255],
+            depth: vec![40, 50],
+            truth: vec![],
+        };
+        let a = pixel_input(&s, 0);
+        assert_eq!(&a[CH_IN_V1..], &[0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(a[3], 1.0);
+        let b = pixel_input(&s, 1);
+        assert!(b[CH_IN_V1..].iter().all(|v| *v == 0.0) && b[3] == 1.0);
+        s.render[3] = 0;
+        let c = pixel_input(&s, 0);
+        assert!(c[CH_IN_V1..].iter().all(|v| *v == 0.0) && c[3] == 0.0);
+        for g in 0..NGROUPS {
+            assert_eq!(group_of(alpha_of(g)), Some(g));
+        }
+        assert_eq!((group_of(0), group_of(255)), (None, None));
+        // the new shape trains and runs end to end on the synthetic pairs (class alpha 255 = unknown kind)
+        assert!(Net::from_bytes(&n.to_bytes()).is_ok());
     }
 
     #[test]
@@ -585,7 +691,7 @@ mod tests {
         let before = score(&pairs, &net.layers, &net.params, false).expect("held-out pairs exist");
         let mut rng = RNG_START;
         for _ in 0..40 {
-            let (x, t, m) = next_batch(&pairs, &mut rng).expect("enough pairs");
+            let (x, t, m) = next_batch(&pairs, &mut rng, CH_IN).expect("enough pairs");
             net.train_step((&x, &t, &m), 3e-3);
         }
         assert_eq!(net.steps, 40);

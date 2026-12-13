@@ -98,9 +98,17 @@ pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8], far: b
 // ---------------------------------------------------------------------------------------------------------------------------------
 // live use in the Render view (setting "cleanfill")
 
-/// Width the net works at when it fills the Render view's gaps (the width of its training pairs).
-const FILL_W: usize = 128;
-/// Gaps are filled only this close (pixels at `FILL_W`) to something that was drawn: the net completes the picture, it does not invent a
+/// Width the net works at when it fills the Render view's gaps and the width of its training pairs: 128 px for the first network shape,
+/// 192 px for the one that also reads the kind of surface.
+pub(crate) fn work_w() -> usize {
+    with(|c| c.net.work_w())
+}
+
+/// True when a loaded network reads the kind of surface (a drawing for the fill then carries it in alpha: `fill_gaps` makes it opaque again), so the drawing writes it into alpha (`cleantrain::alpha_of`).
+pub(crate) fn needs_classes() -> bool {
+    with(|c| c.net.steps > 0 && c.net.cin() > birdseye_core::cleantrain::CH_IN_V1)
+}
+/// Gaps are filled only this close (pixels at the working width) to something that was drawn: the net completes the picture, it does not invent a
 /// world around it.
 const FILL_REACH: usize = 10;
 /// The cleaning network we trained, served and kept like the depth graphs (manifest, sha256, kept in the browser): `fetch_weights`.
@@ -174,7 +182,7 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
     }
     let t0 = now();
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
-    fill_with(px, zb, w, h, &layers, &params);
+    fill_with(px, zb, w, h, &layers, &params, crate::settings::on("cleanseen"));
     FILL_MS.with(|m| m.set(now() - t0));
     Ok(())
 }
@@ -230,8 +238,12 @@ fn distance_sq(w: usize, h: usize, on: impl Fn(usize) -> bool) -> Vec<f32> {
 }
 
 /// `fill_gaps` without the page: the net given, no timing.
-fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32]) {
-    let (lw, lh) = (FILL_W, ((h * FILL_W) as f64 / w as f64).round().max(8.0) as usize);
+///
+/// `seen`: the net's correction (its picture minus the render) is also added to pixels that already have a surface.
+fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32], seen: bool) {
+    use birdseye_core::cleantrain::{alpha_of, group_of, CH_IN_V1, NGROUPS, WORK_W, WORK_W_V1};
+    let fill_w = if layers[0].cin > CH_IN_V1 { WORK_W } else { WORK_W_V1 };
+    let (lw, lh) = (fill_w, ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize);
     let mut s = Sample {
         seq: 0,
         far: false,
@@ -247,12 +259,16 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
             let (x0, x1) = (lx * w / lw, ((lx + 1) * w / lw).max(lx * w / lw + 1).min(w));
             let (y0, y1) = (ly * h / lh, ((ly + 1) * h / lh).max(ly * h / lh + 1).min(h));
             let (mut n, mut tot, mut sum, mut zmin) = (0u32, 0u32, [0u32; 3], f32::INFINITY);
+            let mut kinds = [0u32; NGROUPS];
             for y in y0..y1 {
                 for x in x0..x1 {
                     tot += 1;
                     let o = y * w + x;
                     if px[o * 4 + 3] > 0 {
                         n += 1;
+                        if let Some(g) = group_of(px[o * 4 + 3]) {
+                            kinds[g] += 1;
+                        }
                         for (c, t) in sum.iter_mut().enumerate() {
                             *t += px[o * 4 + c] as u32;
                         }
@@ -266,7 +282,9 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
                 for (c, t) in sum.iter().enumerate() {
                     s.render[i * 4 + c] = (t / n) as u8;
                 }
-                s.render[i * 4 + 3] = 255;
+                // the kind of surface most of the block shows (255 = the drawing did not say)
+                let top = (0..NGROUPS).max_by_key(|&g| kinds[g]).unwrap_or(0);
+                s.render[i * 4 + 3] = if kinds[top] > 0 { alpha_of(top) } else { 255 };
                 s.depth[i] = (255.0 / (1.0 + zmin.max(0.0) / 8.0)) as u8;
             }
         }
@@ -283,13 +301,32 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
         let y1 = (y0 + 1).min(lh - 1);
         for x in 0..w {
             let o = y * w + x;
-            if px[o * 4 + 3] > 0 {
+            let drawn = px[o * 4 + 3] > 0;
+            if drawn && !seen {
                 continue;
             }
             let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
             let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(lw - 1);
-            if dist2[o] > reach2 {
+            if !drawn && dist2[o] > reach2 {
+                continue;
+            }
+            if drawn {
+                // the net's correction of this picture: its colour minus the render's, over the cells that have a render
+                let corners = [(x0, y0, (1.0 - ax) * (1.0 - ay)), (x1, y0, ax * (1.0 - ay)), (x0, y1, (1.0 - ax) * ay), (x1, y1, ax * ay)];
+                let wsum: f32 = corners.iter().filter(|c| has[c.1 * lw + c.0]).map(|c| c.2).sum();
+                if wsum <= 1e-4 {
+                    continue;
+                }
+                for c in 0..3 {
+                    let d: f32 = corners
+                        .iter()
+                        .filter(|k| has[k.1 * lw + k.0])
+                        .map(|k| (out[(k.1 * lw + k.0) * 3 + c] as f32 - s.render[(k.1 * lw + k.0) * 4 + c] as f32) * k.2)
+                        .sum::<f32>()
+                        / wsum;
+                    px[o * 4 + c] = (px[o * 4 + c] as f32 + d).clamp(0.0, 255.0) as u8;
+                }
                 continue;
             }
             for c in 0..3 {
@@ -298,6 +335,12 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
                 let bot = v(x0, y1) * (1.0 - ax) + v(x1, y1) * ax;
                 px[o * 4 + c] = (top * (1.0 - ay) + bot * ay) as u8;
             }
+            px[o * 4 + 3] = 255;
+        }
+    }
+    // the kind of surface was only the net's input: the picture is opaque
+    for o in 0..w * h {
+        if px[o * 4 + 3] > 0 {
             px[o * 4 + 3] = 255;
         }
     }
@@ -668,7 +711,10 @@ async fn gpu_pull(g: &Rc<GpuNet>) -> Result<(), String> {
 }
 
 async fn one_step() -> Result<bool, String> {
-    let Some((x, t, m)) = with(|c| next_batch(&c.pairs, &mut c.rng)) else {
+    let Some((x, t, m)) = with(|c| {
+        let cin = c.net.cin();
+        next_batch(&c.pairs, &mut c.rng, cin)
+    }) else {
         return Ok(false);
     };
     let t0 = now();
@@ -1009,7 +1055,7 @@ mod fill_tests {
 
     // Biff: the fill's outline is stair-stepped (blocks of the 128 px working picture). Limits written BEFORE the change:
     // the distance from the outer fringe of the filled pixels to the nearest drawn pixel has a standard deviation <= 1.0 px
-    // (the old block outline: expected several px), the mean of that distance stays within +-15 % of FILL_REACH * w / FILL_W
+    // (the old block outline: expected several px), the mean of that distance stays within +-15 % of FILL_REACH * w / birdseye_core::cleantrain::WORK_W_V1
     // (the reach is not changed), and no pixel that had a surface is touched.
     #[test]
     fn the_fill_outline_is_smooth_and_the_reach_is_the_same() {
@@ -1019,7 +1065,7 @@ mod fill_tests {
         .expect("shipped model");
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
-        fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
+        fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
         for i in 0..w * h {
             if before[i * 4 + 3] > 0 {
                 assert_eq!(&before[i * 4..i * 4 + 4], &px[i * 4..i * 4 + 4], "a drawn pixel changed");
@@ -1055,7 +1101,7 @@ mod fill_tests {
         assert!(d.len() > 500, "no outer fringe found: {}", d.len());
         let mean = d.iter().sum::<f32>() / d.len() as f32;
         let sd = (d.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / d.len() as f32).sqrt();
-        let reach = (FILL_REACH * w / FILL_W) as f32;
+        let reach = (FILL_REACH * w / birdseye_core::cleantrain::WORK_W_V1) as f32;
         eprintln!("fringe pixels {}, mean distance {mean:.1} px (reach {reach}), std {sd:.2} px", d.len());
         assert!((mean / reach - 1.0).abs() <= 0.15, "reach changed: {mean} against {reach}");
         assert!(sd <= 1.0, "the outline is not smooth: std {sd}");

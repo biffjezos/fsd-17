@@ -71,6 +71,8 @@ cp ../../web/models/depth_*.onnx "$OUT/"
 # The cleaning network we trained (the one file in git is web/trained/): it goes through the same channel as the depth graphs, the manifest
 # below and the page's fetch_weights, so it is checked, kept in the browser and used offline like them.
 cp ../../web/trained/fsd-cleaning-network.fsdclean "$OUT/"
+# an untrained network of the current shape, to download by hand (not in the manifest: the page never fetches it)
+cp ../../web/trained/fsd-cleaning-network-random.fsdclean "$OUT/"
 # The depth networks' weights are NOT stored with the page either: the graph files above name the published checkpoint they need
 # (`fsd.weights`), and the manifest says where that file is (Hugging Face, pinned revision) and which sha256 to expect. The Base weights are
 # CC-BY-NC (not for commercial use): the page downloads them only when the user chooses that size, and nothing of them is in this repository.
