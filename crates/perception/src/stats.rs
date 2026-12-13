@@ -222,6 +222,11 @@ fn rows() -> Vec<(&'static str, String)> {
     r
 }
 
+/// One fact per line, one paragraph per part: " | " separates the parts of a row, " · " the facts inside a part.
+fn spaced(v: &str) -> String {
+    v.replace(" | ", "\n\n").replace(" · ", "\n")
+}
+
 /// Rewrites the statistics list when the settings dialog is open.
 pub fn refresh() {
     let open = doc()
@@ -233,7 +238,7 @@ pub fn refresh() {
     let mut html = String::new();
     for (k, v) in rows() {
         // all values are numbers and fixed words made here, never page or user text
-        html += &format!("<dt>{k}</dt><dd>{}</dd>", v.replace('\n', "<br>"));
+        html += &format!("<dt>{k}</dt><dd>{}</dd>", spaced(&v).replace('\n', "<br>"));
     }
     el::<web_sys::Element>("stats").set_inner_html(&html);
 }
@@ -242,7 +247,7 @@ pub fn refresh() {
 pub fn text() -> String {
     rows()
         .iter()
-        .map(|(k, v)| format!("{k}: {}", v.replace('\n', " | ")))
+        .map(|(k, v)| format!("{k}\n{}", spaced(v)))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n\n")
 }

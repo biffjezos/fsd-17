@@ -203,8 +203,17 @@ fn set_class(id: &str, class: &str, on: bool) {
 
 /// The small pill at the bottom left.
 fn status(text: &str, bad: bool) {
+    status_line(text, bad);
+    mirror_in_settings(text, bad);
+}
+
+/// Only the pill on the screen (the live numbers of every picture: they mean nothing while the settings are open).
+fn status_line(text: &str, bad: bool) {
     el::<web_sys::HtmlElement>("fsd-status-t").set_text_content(Some(text));
     set_class("fsd-status", "bad", bad);
+}
+
+fn mirror_in_settings(text: &str, bad: bool) {
     // the settings window covers the status line: the same message shows inside it. An error stays for a while, so that the progress
     // messages of a network that loads in the background do not wipe it before it was read.
     if bad {
@@ -381,21 +390,21 @@ fn choose(group: &str, value: &str) {
     let model_change = matches!(group, "compute" | "depthsize" | "segsize" | "scene");
     if model_change && BUSY.with(Cell::get) {
         status(
-            "Stop the camera or wait for the run to end before changing the model",
+            "Stop the camera first",
             true,
         );
         return;
     }
     if reload_needed(group, value) && LIVE.with(Cell::get) {
         status(
-            &format!("Stop the camera first: changing {group} reloads the page"),
+            &format!("Stop the camera first: {group} reloads the page"),
             true,
         );
         return;
     }
     if group == "source" && LIVE.with(Cell::get) {
         status(
-            "Turn the camera or the video off before changing the source",
+            "Turn the camera off first",
             true,
         );
         return;
@@ -407,7 +416,7 @@ fn choose(group: &str, value: &str) {
                 return;
             };
             if !view_allowed(v) {
-                status("Depth, Segmentation and Map need development mode", true);
+                status("Needs developer tools", true);
                 return;
             }
             if group == "view" {
@@ -456,7 +465,7 @@ fn apply(key: &str) -> bool {
         }
         "motion" => status(
             if settings::is("motion", "on") {
-                "Motion on: it starts with the next Live (it needs the depth network)"
+                "Motion on"
             } else {
                 "Motion off"
             },
@@ -464,9 +473,9 @@ fn apply(key: &str) -> bool {
         ),
         "camheight" => status(
             if settings::is("camheight", "0") {
-                "Scale correction off: the map keeps the depth network's own scale"
+                "Scale correction off"
             } else {
-                "Camera height set: the next Live (or the next picture) uses it"
+                "Camera height set"
             },
             false,
         ),
@@ -479,18 +488,18 @@ fn apply(key: &str) -> bool {
             let stopped = if was { " The running training was stopped: press Start training again." } else { "" };
             if settings::is("cleanwhere", "server") {
                 status(
-                    &format!("Cleaning network: the training runs on the compute server (address and token under Compute). Start training sends the pairs there and takes the weights back.{stopped}"),
+                    &format!("Training runs on the server.{stopped}"),
                     false,
                 );
             } else {
-                status(&format!("Cleaning network: the training runs on this device.{stopped}"), false);
+                status(&format!("Training runs on this device.{stopped}"), false);
             }
         }
         "cleanfill" => {
             if settings::on("cleanfill") {
                 clean::ensure_model();
                 status(
-                    "Cleaning network on: the Render view is drawn on the CPU and the gaps are filled (slower).",
+                    "Gap fill on (slower).",
                     false,
                 );
             }
@@ -521,7 +530,7 @@ fn copy_text(id: &str, btn: &web_sys::Element) {
         call(&clip, "writeText", &[text.into()]).and_then(|p| p.dyn_into::<js_sys::Promise>());
     let Ok(promise) = promise else {
         status(
-            "Copy is not available in this browser (it needs https)",
+            "Copy not available here",
             true,
         );
         return;
@@ -668,13 +677,13 @@ fn toggle_fullscreen() {
             if let Ok(p) = p.dyn_into::<js_sys::Promise>() {
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Err(e) = JsFuture::from(p).await {
-                        status(&format!("Full screen was refused: {}", err_text(&e)), true);
+                        status(&format!("Full screen refused: {}", err_text(&e)), true);
                     }
                 });
             }
         }
         Err(e) => status(
-            &format!("Full screen is not available: {}", err_text(&e)),
+            &format!("No full screen: {}", err_text(&e)),
             true,
         ),
     }
@@ -757,9 +766,9 @@ pub(crate) fn update_sbar() {
     };
     icon("sb-src", if file { "film" } else { "camera-video" }, if live { "ok" } else { "off" }, what);
     let (glyph, label) = match settings::get("compute").as_str() {
-        "cpu" => ("cpu", "Compute: CPU only"),
-        "gpu" => ("gpu-card", "Compute: WebGPU only"),
-        "remote" => ("hdd-network", "Compute: remote server"),
+        "cpu" => ("cpu", "Work runs on: processor only"),
+        "gpu" => ("gpu-card", "Work runs on: graphics card only"),
+        "remote" => ("hdd-network", "Work runs on: rented server"),
         _ => ("lightning-charge-fill", "Compute: automatic (card and CPU, whichever is faster)"),
     };
     match net::card_lost() {
@@ -800,7 +809,7 @@ pub(crate) async fn card_lost_notice() {
     update_sbar();
     if let Some(why) = net::card_lost() {
         status(
-            &format!("The graphics card was lost: {why}. Auto uses the CPU worker until the card is started again (change Compute or a network size, or reload)."),
+            &format!("Graphics card lost: {why}. Auto now uses the processor."),
             true,
         );
     }
@@ -1074,19 +1083,19 @@ fn reload_with_notice(key: &str) {
         if let Err(e) = s.set_item("fsd-notice", what) {
             status(
                 &format!(
-                    "Could not leave a note for after the reload: {}",
+                    "Note not saved: {}",
                     err_text(&e)
                 ),
                 true,
             );
         }
     }
-    status("Switching the build: the page reloads in a moment…", false);
+    status("Reloading…", false);
     wasm_bindgen_futures::spawn_local(async {
         sleep(900).await;
         if let Err(e) = win().location().reload() {
             status(
-                &format!("The page could not reload: {}", err_text(&e)),
+                &format!("Reload failed: {}", err_text(&e)),
                 true,
             );
         }
@@ -1131,14 +1140,14 @@ fn preload() {
                 while !ISOLATION_DONE.with(Cell::get) {
                     sleep(50).await;
                 }
-                status("Starting the compute places…", false);
+                status("Starting…", false);
                 ensure_engines().await?;
                 if LOADED.with(|l| l.borrow().is_none()) {
-                    status("Loading the depth network…", false);
+                    status("Loading depth…", false);
                     load().await?;
                 }
                 if !seg::loaded() {
-                    status("Loading the segmentation network…", false);
+                    status("Loading objects…", false);
                     seg::ready().await?;
                 }
                 // the segmentation network of the screen's orientation is built now, not at the first picture
@@ -1195,13 +1204,13 @@ fn cancelled_download(name: &str) {
         }
         sync_groups();
         status(
-            "Download cancelled: the depth setting is back to the default.",
+            "Download cancelled. Default depth restored.",
             false,
         );
         PRELOAD_AGAIN.with(|a| a.set(true));
     } else {
         status(
-            &format!("Download of {name} cancelled: that network is not loaded."),
+            &format!("{name}: download cancelled"),
             true,
         );
     }
@@ -1213,10 +1222,10 @@ async fn need_networks(depth: bool, seg_net: bool) -> Result<(), JsValue> {
         sleep(100).await;
     }
     if depth && LOADED.with(|l| l.borrow().is_none()) {
-        return Err("The depth network is not loaded. Change Depth scene or size in Settings to load it again.".into());
+        return Err("Depth network not loaded".into());
     }
     if seg_net && !seg::loaded() {
-        return Err("The segmentation network is not loaded. Change Segmentation size in Settings to load it again.".into());
+        return Err("Object network not loaded".into());
     }
     Ok(())
 }
@@ -1332,7 +1341,7 @@ pub fn main() {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = keep::save(&f).await {
                     status(
-                        &format!("The file was not kept for the next visit: {}", err_text(&e)),
+                        &format!("File not kept: {}", err_text(&e)),
                         true,
                     );
                 }
@@ -1349,7 +1358,7 @@ pub fn main() {
                 if input.files().is_none_or(|l| l.length() == 0) {
                     if let Err(e) = keep::fill(&input, &f) {
                         status(
-                            &format!("The kept file could not be put back: {}", err_text(&e)),
+                            &format!("Kept file not restored: {}", err_text(&e)),
                             true,
                         );
                     }
@@ -1357,7 +1366,7 @@ pub fn main() {
             }
             Ok(None) => {}
             Err(e) => status(
-                &format!("The kept file could not be read: {}", err_text(&e)),
+                &format!("Kept file unreadable: {}", err_text(&e)),
                 true,
             ),
         }
@@ -1437,7 +1446,7 @@ pub fn main() {
 
 fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
     if BUSY.with(Cell::get) {
-        status("Busy: wait for the current run, or stop the camera", true);
+        status("Busy", true);
         return;
     }
     BUSY.with(|b| b.set(true));
@@ -1488,10 +1497,10 @@ pub(crate) fn no_connection(url: &str, e: &JsValue) -> JsValue {
 fn wire_online() {
     let cb = Closure::<dyn FnMut()>::new(|| {
         if NET_STATE.with(Cell::get) == 3 && CONN_LOST.with(|c| c.replace(false)) {
-            status("The connection is back: loading the networks again…", false);
+            status("Back online. Loading…", false);
             preload();
         } else if kept_copy().is_some() {
-            status("The connection is back. This page runs from the copy kept in this browser: reload it to get the newest build.", false);
+            status("Back online. Reload for the newest build.", false);
         }
         map::connection_back();
     });
@@ -1530,7 +1539,7 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
         let date = header("date").unwrap_or_else(|| "an earlier visit".into());
         KEPT_COPY.with(|k| *k.borrow_mut() = Some(date.clone()));
         status(
-            &format!("No connection: the app runs from the copy kept in this browser (files of {date}). Networks kept here load without a check against the server."),
+            &format!("Offline: running the copy kept here ({date})."),
             false,
         );
         update_sbar();
@@ -1570,7 +1579,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         Ok(Some((bytes, sha))) if sha == want => {
             out(&if kept_copy().is_some() {
                 format!(
-                    "{name}: the copy kept in this browser is used ({:.0} MB); there is no connection, so it was not checked against the server.",
+                    "{name}: offline, kept copy used ({:.0} MB), not verified.",
                     bytes.len() as f64 / 1e6
                 )
             } else {
@@ -1584,7 +1593,7 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         Ok(_) => {}
         Err(e) => status(
             &format!(
-                "The kept copy of {name} could not be read: {}",
+                "{name}: kept copy unreadable: {}",
                 err_text(&e)
             ),
             true,
@@ -1681,7 +1690,7 @@ async fn gpu_probe() -> Result<(), JsValue> {
     gpu_matrix_probe(&mut report).await?;
     out(&report);
     status(
-        "WebGPU test finished (see Diagnostics: latest message)",
+        "WebGPU test done",
         false,
     );
     Ok(())
@@ -1774,7 +1783,7 @@ async fn load() -> Result<(), JsValue> {
     });
     if r.is_ok() && stale {
         LOADED.with(|l| *l.borrow_mut() = None);
-        return Err("A setting changed while the network was loading: it loads again".into());
+        return Err("Setting changed: loading again".into());
     }
     r
 }
@@ -1796,7 +1805,7 @@ async fn load_now() -> Result<(), JsValue> {
     let backend = backend_name();
     let t0 = now();
     if remote::wanted() {
-        out("Contacting the compute server…");
+        out("Contacting the server…");
         let line = remote::check().await?;
         let size = DEPTH_TIERS[tier].1;
         let net = net::Net::remote(
@@ -1817,12 +1826,12 @@ async fn load_now() -> Result<(), JsValue> {
         });
         stats::with(|s| s.depth_load = format!("{:.0} ms (compute server)", now() - t0));
         out(&format!(
-            "Depth runs on the compute server: {line}\nNow pick an image or a video and press Run."
+            "Depth runs on the server: {line}"
         ));
         return Ok(());
     }
     out(&format!(
-        "Getting the depth network (from this browser, or you choose how) for {}…",
+        "Getting the depth network for {}…",
         backend
     ));
     let weights = net::fetch_model(DEPTH_TIERS[tier].2).await?;
@@ -1851,7 +1860,7 @@ async fn load_now() -> Result<(), JsValue> {
         )
     });
     out(&format!(
-        "Network loaded on {}.\ndownload and read {:.0} ms, plan and build {:.0} ms\nNow pick an image or a video and press Run.",
+        "Network loaded on {}.\ndownload and read {:.0} ms, plan and build {:.0} ms",
         backend,
         t1 - t0,
         t2 - t1
@@ -1922,7 +1931,7 @@ async fn load_picture(
         let dur = v.duration();
         if !dur.is_finite() || v.video_width() == 0 {
             return Err(
-                "the browser could not decode this video (H.264 works, H.265 usually does not)"
+                "Cannot decode this video (use H.264)"
                     .into(),
             );
         }
@@ -2187,7 +2196,7 @@ async fn find_video_bars(v: &web_sys::HtmlVideoElement) -> Result<String, JsValu
     let dur = v.duration();
     let (w, h) = (v.video_width(), v.video_height());
     if !dur.is_finite() || w == 0 || h == 0 {
-        return Err("the video has no length or size, so black bars cannot be looked for".into());
+        return Err("Video has no size".into());
     }
     let target: web_sys::EventTarget = v.clone().into();
     let (dw, dh) = shown_size(w, h, 320.0);
@@ -2226,7 +2235,7 @@ async fn find_video_bars(v: &web_sys::HtmlVideoElement) -> Result<String, JsValu
 async fn start_camera() -> Result<JsValue, JsValue> {
     let devices = get(&win().navigator().into(), "mediaDevices");
     if devices.is_undefined() || devices.is_null() {
-        return Err("This browser has no camera access here (it needs https).".into());
+        return Err("No camera access (needs https).".into());
     }
     let video = js_sys::Object::new();
     js_sys::Reflect::set(&video, &"facingMode".into(), &"environment".into())?;
@@ -2283,7 +2292,7 @@ async fn start_video() -> Result<JsValue, JsValue> {
         sleep(50).await;
     }
     web_sys::Url::revoke_object_url(&url).ok();
-    Err("the browser could not decode this video (H.264 works, H.265 usually does not)".into())
+    Err("Cannot decode this video (use H.264)".into())
 }
 
 fn stop_source(token: &JsValue, from_file: bool) {
@@ -2549,9 +2558,9 @@ async fn live() -> Result<(), JsValue> {
             );
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&last_text));
             if settings::on("dev") {
-                status(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
+                status_line(&format!("{} · {:.1} fps", compact.join(" · "), fps), false);
             } else {
-                status("", false);
+                status_line("", false);
             }
             show_speed();
             Ok(())

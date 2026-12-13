@@ -220,7 +220,7 @@ pub fn set(key: &str, value: &str) -> bool {
             if let Err(e) = st.set_item(&storage_key(key), value) {
                 crate::status(
                     &format!(
-                        "NOT SAVED: the browser refused to store the setting {key} ({}). It is lost when the page reloads.",
+                        "NOT SAVED: {key} ({}).",
                         crate::err_text(&e)
                     ),
                     true,
@@ -228,7 +228,7 @@ pub fn set(key: &str, value: &str) -> bool {
             }
         }
         None => crate::status(
-            &format!("NOT SAVED: this browser gives the page no storage, so {key} is lost when the page reloads."),
+            &format!("NOT SAVED: no storage for {key}."),
             true,
         ),
     }

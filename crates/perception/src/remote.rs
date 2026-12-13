@@ -21,10 +21,10 @@ fn conf() -> Result<(String, String), JsValue> {
     let url = settings::get("remote-url").trim().to_string();
     let token = settings::get("remote-token").trim().to_string();
     if url.is_empty() {
-        return Err("Compute is Remote but no server address is set (Settings, Development, Compute, Server address).".into());
+        return Err("No server address set (Settings, Development, Where the work runs).".into());
     }
     if token.is_empty() {
-        return Err("Compute is Remote but no token is set (Settings, Development, Compute, Token).".into());
+        return Err("No server token set (Settings, Development, Where the work runs).".into());
     }
     let local = url.strip_prefix("http://").is_some_and(|r| {
         ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| {
@@ -89,8 +89,8 @@ async fn refusal(base: &str, r: &web_sys::Response) -> JsValue {
         Err(_) => String::new(),
     };
     let hint = match r.status() {
-        401 => " (check the token in Settings)",
-        403 => " (the server's FSD_ORIGIN must contain this page's origin)",
+        401 => " (check the token)",
+        403 => " (FSD_ORIGIN must list this page)",
         _ => "",
     };
     JsValue::from_str(&format!(
@@ -197,7 +197,7 @@ pub(crate) struct Counters {
 /// A pass that takes longer than this is cancelled and asked again (the server's own time is 20-150 ms; passes take 1-3 s through the tunnel).
 const PASS_TIMEOUT_MS: i32 = 8000;
 /// The first pass of a network on the server (kernels are built on the card).
-const FIRST_TIMEOUT_MS: i32 = 30000;
+const FIRST_TIMEOUT_MS: i32 = 15000;
 const TRIES: u32 = 3;
 
 enum Stall {
@@ -313,10 +313,10 @@ pub(crate) fn describe(spec: &Spec, c: &Counters) -> String {
 /// The Test button: what the server says, or why it does not.
 pub(crate) fn test_button() {
     wasm_bindgen_futures::spawn_local(async {
-        status("Contacting the compute server…", false);
+        status("Contacting the server…", false);
         match check().await {
             Ok(line) => {
-                let m = format!("Compute server reachable: {line}");
+                let m = format!("Server reachable: {line}");
                 out(&m);
                 status(&m, false);
             }

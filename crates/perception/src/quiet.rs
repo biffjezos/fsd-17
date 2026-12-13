@@ -151,7 +151,7 @@ fn ensure_player() -> bool {
     }
     let Some(list) = saved_playlist() else {
         status(
-            "Enter a YouTube playlist in Settings, Views, Quiet first",
+            "Set a playlist first (Settings, Views, Quiet)",
             true,
         );
         crate::open_settings();
@@ -306,9 +306,9 @@ pub fn init() {
                     settings::set("quiet-list", &id);
                     el::<HtmlInputElement>("q-list").set_value(&id);
                     drop_player();
-                    status("Playlist saved. Press play in the Quiet view", false);
+                    status("Playlist saved", false);
                 }
-                None => status("That is not a playlist ID or a link with list=…", true),
+                None => status("Not a playlist ID or link", true),
             }
         }),
     );

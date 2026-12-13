@@ -113,7 +113,7 @@ pub(crate) fn schedule() {
     }
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = run(dev).await {
-            status(&format!("The speed test for a bigger network failed: {}", err_text(&e)), true);
+            status(&format!("Speed test failed: {}", err_text(&e)), true);
         }
     });
 }

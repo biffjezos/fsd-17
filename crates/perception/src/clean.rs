@@ -139,7 +139,7 @@ pub(crate) fn ensure_model() {
         match res {
             Ok(Some(b)) => match Net::from_bytes(&b) {
                 Ok(n) if server && n.steps == 0 => crate::status(
-                    "The compute server's cleaning network has not been trained yet (step 0): start the training first.",
+                    "Server network not trained yet. Start training.",
                     true,
                 ),
                 Ok(n) => {
@@ -149,16 +149,16 @@ pub(crate) fn ensure_model() {
                         c.gpu = None;
                     });
                     crate::status(
-                        &format!("Cleaning network loaded from {from} (trained for {steps} steps)."),
+                        &format!("Cleaning network: {steps} steps, from {from}."),
                         false,
                     );
                     crate::render::redraw();
                 }
-                Err(e) => crate::status(&format!("The cleaning network file is not usable: {e}"), true),
+                Err(e) => crate::status(&format!("Cleaning file unusable: {e}"), true),
             },
             Ok(None) => {}
             Err(e) => crate::status(
-                &format!("The cleaning network could not be downloaded from {from}: {e}"),
+                &format!("Cleaning network not loaded from {from}: {e}"),
                 true,
             ),
         }
@@ -518,7 +518,7 @@ async fn server_run() {
             c.alive = false;
             c.note = format!("The server did not start the training: {e}");
         });
-        crate::status(&format!("Cleaning network: the server did not start the training: {e}"), true);
+        crate::status(&format!("Server did not start training: {e}"), true);
         set_button();
         show_counts();
         return;
@@ -727,7 +727,7 @@ async fn run() {
             c.running = false;
             c.note = e.clone();
         });
-        crate::status(&format!("Cleaning network stopped: {e}"), true);
+        crate::status(&format!("Training stopped: {e}"), true);
     } else if let Err(e) = checkpoint("stopped").await {
         with(|c| c.note = e.clone());
         crate::status(&e, true);

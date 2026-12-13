@@ -129,7 +129,7 @@ async fn load_weights() -> Result<(), JsValue> {
 async fn load_weights_now() -> Result<(), JsValue> {
     let t0 = now();
     if crate::remote::wanted() {
-        segout("Contacting the compute server…");
+        segout("Contacting the server…");
         let line = crate::remote::check().await?;
         stats::with(|s| s.seg_load = format!("{:.0} ms (compute server)", now() - t0));
         segout(&format!("Segmentation runs on the compute server: {line}"));
