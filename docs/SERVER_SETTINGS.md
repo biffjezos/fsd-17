@@ -4,9 +4,9 @@
 
 Every setting is an environment variable. A value that is not allowed stops the start with a message that names the setting. Nothing falls back to another value.
 
-## fsd-server (the program)
+## fsd-server
 
-"Required" means the program itself refuses to start without it. The image sets `FSD_BACKEND`, `FSD_MODELS` and `FSD_TRAIN_DEVICE` for you.
+"Required" means fsd-server refuses to start without it. The image sets `FSD_BACKEND`, `FSD_MODELS` and `FSD_TRAIN_DEVICE` for you.
 
 | variable | required | default | values |
 |---|---|---|---|
