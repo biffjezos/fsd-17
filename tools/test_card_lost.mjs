@@ -76,10 +76,10 @@ console.log('devices destroyed:', n);
 await page.waitForFunction(() => /\bbad\b/.test(document.getElementById('sb-comp').className), null, { timeout: 5000 }).catch(() => {});
 const ic = await icon();
 console.log('icon:', ic.cls, '|', ic.title.slice(0, 200));
-check(/\bbad\b/.test(ic.cls) && /lost/.test(ic.title), '1. the Compute icon turns bad and says the card was lost');
+check(/\bbad\b/.test(ic.cls) && /lost/i.test(ic.title), '1. the Compute icon turns bad and says the card was lost');
 const st = await text('fsd-status-t');
 console.log('status line:', st.slice(0, 220));
-check(/graphics card was lost/.test(st), '1b. the status line says the card was lost');
+check(/card lost/i.test(st), '1b. the status line says the card was lost');
 
 // 2
 await tap('[data-group=view][data-value=depth]');

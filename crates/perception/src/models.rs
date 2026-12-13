@@ -464,7 +464,7 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
     text(
         "md-text",
         &format!(
-            "This network is not in this browser yet{}. Download it from {} (it is kept in this browser), download it and also save a copy to a file, or load a copy you saved before.",
+            "Not in this browser yet{} · {}",
             size.map(|s| format!(" ({})", mb(s))).unwrap_or_default(),
             host_of(url)
         ),
@@ -500,7 +500,7 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                 }
                 message(
                     &format!(
-                        "That file is not the one the server publishes for {name} (its sha256 starts {}, expected {}). Choose another file or download it.",
+                        "Wrong file for {name} (sha256 {}, expected {})",
                         &sha[..12],
                         &want[..12]
                     ),

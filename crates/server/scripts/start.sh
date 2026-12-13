@@ -6,7 +6,7 @@
 # The server's own settings (FSD_TOKEN, FSD_ORIGIN, ...) have no defaults and the server refuses to start without them.
 set -u
 port="${FSD_ADDR:-0.0.0.0:8080}"; port="${port##*:}"
-"${FSD_SCRIPTS:-/opt/fsd/scripts}/fetch-models.sh" ${FSD_FETCH:-outdoor-small segformer} || { echo "START FAILED: the networks could not be fetched" >&2; exit 1; }
+"${FSD_SCRIPTS:-/opt/fsd/scripts}/fetch-models.sh" ${FSD_FETCH:-outdoor-small indoor-small segformer} || { echo "START FAILED: the networks could not be fetched" >&2; exit 1; }
 tun=""
 case "${FSD_TUNNEL:-}" in
   "") ;;

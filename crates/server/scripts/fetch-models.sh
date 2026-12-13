@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts the network files into $FSD_MODELS: the graph files from $FSD_GRAPHS (they are in this repository, web/models/) and the weights from
 # their original source, each checked against its sha256 in models.txt. A file that is already there with the right sha256 is not fetched again.
-#   fetch-models.sh outdoor-small segformer          (the default)
+#   fetch-models.sh outdoor-small indoor-small segformer   (the container's default: every size of both scenes except Base)
 #   fetch-models.sh outdoor-small indoor-small outdoor-base indoor-base segformer
 # Any failure stops the script (and so the container): a wrong sha256 or a refused download is never skipped.
 set -eu

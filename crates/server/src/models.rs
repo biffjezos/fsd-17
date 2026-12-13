@@ -77,8 +77,8 @@ impl Seg {
 fn read(dir: &Path, file: &str) -> Result<Vec<u8>, String> {
     std::fs::read(dir.join(file)).map_err(|e| {
         format!(
-            "{}: {e} (scripts/fetch-models.sh puts the network files into FSD_MODELS)",
-            dir.join(file).display()
+            "Server lacks {file}: {e}",
+            file = file
         )
     })
 }

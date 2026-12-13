@@ -379,18 +379,16 @@
           <section class="pane" id="pane-dev">
             <div class="setting"><h2>Developer tools</h2>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="dev" role="switch" id="sw-dev"><label class="form-check-label" for="sw-dev">Show developer tools</label></div>
-            <p class="dnote">Adds the Depth, Segmentation and Map views and the sections below. For testing, not for riding.</p></div>
+</div>
             <div id="dev-body" class="d-none">
 
             <details class="dsec" open><summary>Picture source</summary>
-            <p class="dnote">Where the app gets its pictures. A video file lets you test the same ride again and again.</p>
             <div class="setting">
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="source" data-value="cam"><i class="bi bi-camera-video me-1"></i>Camera</button>
               <button class="btn btn-outline-primary" data-group="source" data-value="file"><i class="bi bi-film me-1"></i>Video file</button>
             </div></div>
             <div class="setting"><h2>Test one file</h2>
-            <p class="dnote">Pick a picture or video from this device, then run one network on it. The result shows on the screen.</p>
             <input class="form-control mb-2" type="file" id="pc-file" accept="image/*,video/*">
             <div class="d-flex gap-2">
               <button id="pc-run" class="btn btn-outline-primary flex-fill"><i class="bi bi-rulers me-1"></i>Measure depth</button>
@@ -399,7 +397,6 @@
             </details>
 
             <details class="dsec"><summary>Recognition networks</summary>
-            <p class="dnote">How the app understands a picture: how far things are (depth) and what they are (road, car, building). Bigger is more accurate and slower. "px" is the size of the picture the network sees.</p>
             <div class="setting"><h2>Where you film</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="scene" data-value="outdoor">Outdoors</button>
@@ -407,18 +404,17 @@
             </div></div>
             <div class="setting"><h2>Depth detail</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">196 px · fastest</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="0">196 px</button>
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">266 px</button>
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="2">518 px · sharp</button>
-              <button class="btn btn-outline-primary" data-group="depthsize" data-value="3" title="The larger network (390 MB download, licence CC-BY-NC: not for commercial use)">518 px Base · best, 390 MB</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="2">518 px</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="3">518 Base</button>
             </div></div>
             <div class="setting"><h2>Object detail</h2>
             <div class="seg" role="group">
-              <button class="btn btn-outline-primary" data-group="segsize" data-value="0">192×384 · fast</button>
-              <button class="btn btn-outline-primary" data-group="segsize" data-value="1">384×768 · accurate</button>
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="0">192×384</button>
+              <button class="btn btn-outline-primary" data-group="segsize" data-value="1">384×768</button>
             </div></div>
             <div class="setting"><h2>Camera motion tracking (experimental)</h2>
-            <p class="dnote">Follows how the camera moves between pictures. Needs the depth network.</p>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="motion" data-value="off">Off</button>
               <button class="btn btn-outline-primary" data-group="motion" data-value="on">On</button>
@@ -426,7 +422,6 @@
             </details>
 
             <details class="dsec"><summary>Where the work runs</summary>
-            <p class="dnote">On this device's processor, on its graphics card, or on a remote server.</p>
             <div class="setting">
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="compute" data-value="auto">Auto · app picks</button>
@@ -436,10 +431,8 @@
             </div>
             <button id="gpu-probe" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-speedometer2 me-1"></i>Test the graphics card</button></div>
             <div class="setting"><h2>Remote server</h2>
-            <p class="dnote">Only used when "Remote server" is chosen. The server does the work and nothing runs here. A wrong address or token shows an error.</p>
             <input class="form-control mb-2" type="text" data-text="remote-url" id="remote-url" placeholder="Server address, https://…" autocomplete="off" autocapitalize="off" spellcheck="false">
             <input class="form-control mb-2" type="password" data-text="remote-token" id="remote-token" placeholder="Token" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <p class="dnote">The token is saved in this browser as plain text. The server must allow this page's address.</p>
             <button id="remote-test" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-hdd-network me-1"></i>Test the server</button></div>
             <div class="setting"><h2>Processor threads</h2>
             <div class="seg" role="group">
@@ -449,13 +442,10 @@
             </details>
 
             <details class="dsec"><summary>Cleaning network</summary>
-            <p class="dnote">The Render view is built from earlier pictures, so it has holes. A small network learns to fill them by comparing with what the camera really saw. This section teaches it.</p>
             <div class="setting"><h2>Examples collected</h2>
-            <p class="dnote">Each row is one example. Collected while the camera or a video runs in the Render view.</p>
             <div class="cap c2"><span>Built from earlier pictures (black = hole)</span><span>What the camera sees now</span></div>
             <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>
             <div class="setting"><h2>Training</h2>
-            <p class="dnote">Pick a save file once. The network is saved to it regularly and when you stop, so you can continue tomorrow with "Load model file".</p>
             <div class="d-flex flex-wrap gap-2 mb-2">
               <button class="btn btn-outline-primary btn-sm" id="clean-file-choose">Choose save file</button>
               <button class="btn btn-outline-primary btn-sm" id="clean-run">Start training</button>
@@ -469,7 +459,6 @@
               <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="phone">This device</button>
               <button class="btn btn-outline-primary" data-group="cleanwhere" data-value="server">Remote server</button>
             </div>
-            <p class="dnote">The server trains on its own machine and sends the new network back. The Render view uses it at once. The save file is then optional.</p>
             <h2>Save every</h2>
             <div class="seg mb-2" role="group">
               <button class="btn btn-outline-primary" data-group="cleansave" data-value="100">100 steps</button>
@@ -481,11 +470,10 @@
             <button class="btn btn-outline-primary btn-sm mb-2" data-copy="clean-out"><i class="bi bi-clipboard me-1"></i>Copy</button>
             <div class="cap c3"><span>Built from earlier pictures</span><span>Cleaned by the network</span><span>What the camera saw</span></div>
             <canvas id="clean-view" width="384" height="360" style="width:100%;background:#000;image-rendering:pixelated"></canvas>
-            <p class="dnote mt-2">The middle picture should look more like the right one than the left one does. Top rows: test examples the network has never trained on. Last row: the newest training example.</p></div>
+</div>
             </details>
 
             <details class="dsec"><summary>Numbers and logs</summary>
-            <p class="dnote">For finding problems. Copy sends the text to the clipboard so you can paste it to me.</p>
             <div class="setting"><h2>Latest message</h2>
             <pre id="pc-out">Loading…</pre>
             <button class="btn btn-outline-primary btn-sm" data-copy="pc-out"><i class="bi bi-clipboard me-1"></i>Copy</button></div>

@@ -86,8 +86,8 @@ const status = (page) => page.textContent('#fsd-status-t');
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.setInputFiles('#md-input', { name: 'wrong.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.from('not a network at all') });
-  await page.waitForFunction(() => /not the one the server publishes/.test(document.getElementById('md-msg').textContent), null, { timeout: 10000 }).catch(() => {});
-  check(/not the one the server publishes/.test(await page.textContent('#md-msg')) && (await dlgName(page)) === 'depth_anything_v2_metric_outdoor_base.safetensors', '3 a wrong file is refused and the dialog stays', (await page.textContent('#md-msg')).slice(0, 90));
+  await page.waitForFunction(() => /wrong file/i.test(document.getElementById('md-msg').textContent), null, { timeout: 10000 }).catch(() => {});
+  check(/wrong file/i.test(await page.textContent('#md-msg')) && (await dlgName(page)) === 'depth_anything_v2_metric_outdoor_base.safetensors', '3 a wrong file is refused and the dialog stays', (await page.textContent('#md-msg')).slice(0, 90));
   await page.dispatchEvent('#md-close', 'click');
   await waitDlg(page, 'depth_anything_v2_metric_outdoor_small.safetensors', 20000).catch(() => {});
   const stored = await page.evaluate(() => [localStorage.getItem('fsd-depthsize'), localStorage.getItem('fsd-scene')]);

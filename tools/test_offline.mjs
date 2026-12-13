@@ -136,7 +136,7 @@ console.log('networks icon:', offIcon);
 check(await page.evaluate(() => !!document.getElementById('fsd-status-t')), '6a the app is there with the connection cut');
 check(iso, '6b the page is cross-origin isolated (the CPU worker can run)');
 check(/Networks loaded/.test(await text('fsd-status-t')), '6c the kept networks load without the server');
-check(/copy kept in this browser/.test(offStatus + ' ' + offIcon) && /kept copy|copy kept/i.test(offIcon), '6d the page says it runs from the kept copy (status line or latest message, and the networks icon)');
+check(/offline/i.test(offStatus + " " + offIcon) && /offline copy/i.test(offIcon), '6d the page says it runs from the kept copy (status line or latest message, and the networks icon)');
 check(!/HTTP 502/.test(offStatus), '6e no HTTP error text');
 check(errs.length === 0, `6f no page error (${errs.length}) ${errs.slice(0, 2).join(' | ')}`);
 await restore();

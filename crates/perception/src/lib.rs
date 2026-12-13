@@ -809,7 +809,7 @@ pub(crate) fn update_sbar() {
             "sb-comp",
             glyph,
             "bad",
-            &format!("Compute: the graphics card was lost ({why}). Passes go to the CPU worker where Compute allows it. Change Compute or a network size, or reload, to start the card again."),
+            &format!("Card lost: {why}"),
         ),
         None => icon("sb-comp", glyph, "", label),
     }
@@ -820,7 +820,7 @@ pub(crate) fn update_sbar() {
                 "sb-net",
                 "check-circle-fill",
                 "warn",
-                &format!("Networks: loaded from the copy kept in this browser, no connection to the server (app files of {d}); not checked against the server"),
+                &format!("Networks: offline copy ({d})"),
             ),
             None => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
         },
@@ -1113,7 +1113,7 @@ fn is_isolated() -> bool {
 /// running now (the settings window opens again on the same pane).
 fn reload_with_notice(key: &str) {
     let what = if key == "threads" {
-        "CPU threads changed. The page reloaded to start the thread pool again."
+        "CPU threads: reloaded."
     } else {
         "The page reloaded."
     };
@@ -1493,7 +1493,7 @@ fn spawn(f: impl std::future::Future<Output = Result<(), JsValue>> + 'static) {
                 || msg.contains("device is lost")
             {
                 // said as it is: no other backend is chosen behind the user's back
-                msg.push_str(" — The graphics card stopped answering and was reset by the system. Reload the page; if WebGPU still fails, close all browser windows.");
+                msg.push_str(" — Card reset. Reload.");
             }
             el::<web_sys::HtmlElement>("pc-out").set_text_content(Some(&msg));
             status(&msg, true);
@@ -1522,7 +1522,7 @@ pub(crate) fn no_connection(url: &str, e: &JsValue) -> JsValue {
     let host = url.split('/').nth(2).unwrap_or("the server");
     let file = url.rsplit('/').next().unwrap_or(url);
     JsValue::from_str(&format!(
-        "No connection to {host}: {file} could not be fetched ({}). It is tried again when the connection is back.",
+        "No connection to {host}: {file} ({})",
         err_text(e)
     ))
 }
@@ -1586,7 +1586,7 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
         let date = header("date").unwrap_or_else(|| "an earlier visit".into());
         KEPT_COPY.with(|k| *k.borrow_mut() = Some(date.clone()));
         status(
-            &format!("Offline: running the copy kept here ({date})."),
+            &format!("Offline ({date})"),
             false,
         );
         update_sbar();
@@ -1629,12 +1629,12 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         Ok(Some((bytes, sha))) if sha == want => {
             out(&if kept_copy().is_some() {
                 format!(
-                    "{name}: offline, kept copy used ({:.0} MB), not verified.",
+                    "{name}: offline copy ({:.0} MB)",
                     bytes.len() as f64 / 1e6
                 )
             } else {
                 format!(
-                    "{name}: the copy kept in this browser is current ({:.0} MB).",
+                    "{name}: ready ({:.0} MB)",
                     bytes.len() as f64 / 1e6
                 )
             });
@@ -2152,7 +2152,7 @@ async fn run() -> Result<(), JsValue> {
             if k == 0 { " (includes warm-up)" } else { "" },
             ms
         );
-        out(&format!("Running on {backend}…\n{log}"));
+        out(&format!("Running {backend}…\n{log}"));
         sleep(10).await;
     }
     let (lo, med, p98, hi) = draw_depth(&depth)?;
