@@ -6,7 +6,7 @@
 //!     without an Origin header (curl, a script) is judged by the token alone;
 //!  3. no depth and no seg is 400; a depth or segmentation name that is not a name is 400 (a body that is not a JPEG is tested in
 //!     tests/models.rs, which has the network files; here a missing file is reported first, which is checked as 4);
-//!  4. a request for a network whose file is missing is 500 whose text names the file and `fetch-models.sh`, and the server still answers
+//!  4. a request for a network whose file is missing is 500 whose text says "Server lacks" and names the file, and the server still answers
 //!     /health and /v1/info afterwards (a failure is an answer, not a crash);
 //!  5. /v1/info names the backend (`own`) and no secret (the token is not in the text).
 //!
@@ -133,7 +133,7 @@ async fn token_and_origin_rules() {
         "{}",
         r.text()
     );
-    assert!(r.text().contains("fetch-models.sh"), "{}", r.text());
+    assert!(r.text().contains("Server lacks"), "{}", r.text());
     assert_eq!(request(&addr, "GET", "/health", &[], b"").await.status, 200);
     assert_eq!(request(&addr, "GET", "/v1/info", &h, b"").await.status, 200);
 }
