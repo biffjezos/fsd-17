@@ -164,8 +164,10 @@ pub(crate) async fn check() -> Result<String, JsValue> {
         JsValue::from_str(&format!("{base} is not a remote server: /v1/info did not answer JSON"))
     })?;
     let field = |k: &str| get(&info, k).as_string().unwrap_or_default();
+    // a server older than the build id says "no build id": it cannot take the newer network files
+    let build = Some(field("build")).filter(|b| !b.is_empty()).unwrap_or_else(|| "no build id (old image)".into());
     Ok(format!(
-        "{} · {} · {:.0} ms",
+        "{} (build {build}) · {} · {:.0} ms",
         field("server"),
         field("backend"),
         now() - t
