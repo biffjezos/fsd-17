@@ -129,6 +129,17 @@ pub(crate) fn webgpu() -> bool {
         }
 }
 
+/// The graphics card for what runs on this device whatever the networks do (drawing the Render view, training the cleaning network):
+/// the user's CPU only means no card; the remote server only moves the depth and segmentation networks away, not these.
+pub(crate) fn local_card() -> bool {
+    cfg!(feature = "gpu")
+        && match settings::get("compute").as_str() {
+            "cpu" => false,
+            "gpu" => true,
+            _ => !get(&win().navigator().into(), "gpu").is_undefined(),
+        }
+}
+
 /// The CPU worker is one of the places for the networks: Compute is CPU only, or Auto. (Without cross-origin isolation it cannot start,
 /// which is an error for CPU only and for Auto.)
 pub(crate) fn cpu_place() -> bool {
@@ -169,9 +180,15 @@ async fn ensure_engines() -> Result<(), JsValue> {
     if cpu_place() {
         cpu_worker::start().await?;
     }
+    // the card for drawing the Render view also when the networks run on the remote server (it is not a place for the networks then)
     #[cfg(feature = "gpu")]
     if webgpu() {
         net::card().await?;
+    } else if local_card() {
+        // only drawing needs it: a card that will not start is said on screen and does not stop the remote networks
+        if let Err(e) = net::card().await {
+            status(&err_text(&e), true);
+        }
     }
     Ok(())
 }

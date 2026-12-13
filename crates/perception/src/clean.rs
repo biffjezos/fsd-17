@@ -629,7 +629,7 @@ async fn one_step() -> Result<bool, String> {
         return Ok(false);
     };
     let t0 = now();
-    let on_card = crate::webgpu();
+    let on_card = crate::local_card();
     let loss = if on_card {
         let g = gpu_ready().await?;
         GPU_BUSY.with(|b| b.set(true));
@@ -805,7 +805,7 @@ fn show_counts() {
             train,
             test,
             if c.running {
-                if c.remote { "training on the remote server" } else if crate::webgpu() { "training on the graphics card" } else { "training on the CPU" }
+                if c.remote { "training on the remote server" } else if crate::local_card() { "training on the graphics card" } else { "training on the CPU" }
             } else {
                 "not training"
             },

@@ -1117,7 +1117,7 @@ fn wants_card() -> bool {
         "cpu" => false,
         "gpu" => true,
         _ => {
-            if !crate::webgpu() {
+            if !crate::local_card() {
                 return false;
             }
             PLACES.with(|p| {
