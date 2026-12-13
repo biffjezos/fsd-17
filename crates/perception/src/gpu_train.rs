@@ -1,7 +1,7 @@
 //! The card trainer lives in `fsd-gputrain` (shared with the compute server); the browser self-test stays here.
 pub use fsd_gputrain::{GpuNet, Signal};
 use birdseye_core::convnet::{
-    backward, forward, loss_and_dy, mask_denom, param_count, toy_problem, Adam, Layer, Loss,
+    backward, forward, loss_and_dy, mask_denom_co, param_count, toy_problem, Adam, Layer, Loss,
 };
 
 /// Browser self-test: the same toy problem trained on the card and by the CPU reference (a net of `width` channels with `extra` more hidden
@@ -12,19 +12,28 @@ pub async fn self_test(
     tolerance: f32,
     width: usize,
     extra: usize,
+    unet: bool,
 ) -> Result<String, String> {
+    if unet {
+        // the cleaning network's own shape (scales, skip connections, a depth output), on a small picture
+        return run_self_test(birdseye_core::cleantrain::layers_unet(6), 2, 16, steps, tolerance).await;
+    }
     let mut layers = vec![
         Layer {
             cin: 6,
             cout: width,
             relu: true,
             dil: 1,
+            scale: 0,
+            skip: 0,
         },
         Layer {
             cin: width,
             cout: width,
             relu: true,
             dil: 2, // dilated taps are part of the self-test
+            scale: 0,
+            skip: 0,
         },
     ];
     layers.extend((0..extra).map(|k| Layer {
@@ -32,14 +41,27 @@ pub async fn self_test(
         cout: width,
         relu: true,
         dil: if k % 2 == 0 { 3 } else { 1 },
+        scale: 0,
+        skip: 0,
     }));
     layers.push(Layer {
         cin: width,
         cout: 3,
         relu: false,
         dil: 1,
+        scale: 0,
+        skip: 0,
     });
-    let (b, p) = (4, 16);
+    run_self_test(layers, 4, 16, steps, tolerance).await
+}
+
+async fn run_self_test(
+    layers: Vec<Layer>,
+    b: usize,
+    p: usize,
+    steps: usize,
+    tolerance: f32,
+) -> Result<String, String> {
     let (start, x, t, m) = toy_problem(&layers, b, p, 11);
     let gpu = GpuNet::new(&layers, b, p, &start).await?;
     let mut cpu_params = start.clone();
@@ -56,7 +78,7 @@ pub async fn self_test(
             acts.last().expect("a layer"),
             &t,
             &m,
-            mask_denom(&m),
+            mask_denom_co(&m, layers.last().map_or(3, |l| l.cout)),
             p,
         );
         let grad = backward(&layers, &cpu_params, &acts, dy, b, p);

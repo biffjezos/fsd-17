@@ -15,6 +15,7 @@ const steps = Number(process.env.STEPS || 40);
 const tol = Number(process.env.TOL || 5e-3);
 const width = Number(process.env.WIDTH || 8);
 const extra = Number(process.env.EXTRA || 0);
+const unet = process.env.UNET === '1'; // the cleaning network's U-Net (scales, skip connections, depth output)
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html', '.css': 'text/css' };
 const server = http.createServer((q, r) => {
@@ -31,10 +32,10 @@ page.on('pageerror', (e) => errors.push(e.message));
 await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const t0 = Date.now();
-const result = await page.evaluate(async ([n, t, w, x]) => {
+const result = await page.evaluate(async ([n, t, w, x, u]) => {
   const m = await import('./pkg-perception/birdseye_perception.js');
-  try { return { ok: true, text: await m.gpu_selftest(n, t, w, x) }; } catch (e) { return { ok: false, text: String(e) }; }
-}, [steps, tol, width, extra]);
+  try { return { ok: true, text: await m.gpu_selftest(n, t, w, x, u) }; } catch (e) { return { ok: false, text: String(e) }; }
+}, [steps, tol, width, extra, unet]);
 console.log((result.ok ? 'PASS ' : 'FAIL ') + result.text + ' [' + Math.round((Date.now() - t0) / 1000) + ' s]');
 if (errors.length) console.log('page errors: ' + errors.join(' | '));
 await browser.close();

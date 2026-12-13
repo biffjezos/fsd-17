@@ -8,7 +8,8 @@
 //! small, known kernel, one training step is one submission of about 5 dispatches per layer, and the loss is read back after every
 //! step, so the card's queue never holds more than one step.
 use birdseye_core::convnet::{
-    bias_correction, mask_denom_co, offsets, param_count, Layer, Loss, BETA1, BETA2, EPSILON,
+    act_scale, bias_correction, mask_denom_co, offsets, param_count, side, skip_channels, Layer,
+    Loss, BETA1, BETA2, EPSILON,
 };
 use std::cell::Cell;
 use std::future::Future;
@@ -198,6 +199,90 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   }
 }";
 
+/// The WGSL that reads one value of a picture of side `side` (a buffer of `nchan` channels) at the pixel (x, y) of a picture of side `q`:
+/// a block average when the source is bigger, a copy of the covering pixel when it is smaller (the same as `convnet::resample`).
+fn sample_wgsl(buf: &str, out: &str, side: &str, nchan: &str, ch: &str) -> String {
+    format!(
+        "
+    if ({side} == q) {{
+      {out} = {buf}[((b * {nchan} + {ch}) * q + y) * q + x];
+    }} else if ({side} > q) {{
+      let f = {side} / q;
+      var acc = 0.0;
+      for (var j = 0u; j < f; j++) {{
+        for (var i = 0u; i < f; i++) {{
+          acc += {buf}[((b * {nchan} + {ch}) * {side} + y * f + j) * {side} + x * f + i];
+        }}
+      }}
+      {out} = acc / f32(f * f);
+    }} else {{
+      let f = q / {side};
+      {out} = {buf}[((b * {nchan} + {ch}) * {side} + y / f) * {side} + x / f];
+    }}"
+    )
+}
+
+/// The input of a layer that works at another scale or has a skip connection: the previous output (u.cout channels, side u.w_off) and the
+/// skip output (the other `u.cin - u.cout` channels, side u.b_off) resampled to the layer's side `u.p`, channels after channels.
+fn gather_source() -> String {
+    let prev = sample_wgsl("prev", "v", "u.w_off", "u.cout", "c");
+    let skip = sample_wgsl("skip_", "v", "u.b_off", "(u.cin - u.cout)", "(c - u.cout)");
+    format!(
+        "
+@group(0) @binding(1) var<storage, read> prev: array<f32>;
+@group(0) @binding(2) var<storage, read> skip_: array<f32>;
+@group(0) @binding(3) var<storage, read_write> dst: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {{
+  let idx = g.x;
+  if (idx >= u.n) {{ return; }}
+  let q = u.p;
+  let x = idx % q; let y = (idx / q) % q; let c = (idx / (q * q)) % u.cin; let b = idx / (q * q * u.cin);
+  var v = 0.0;
+  if (c < u.cout) {{ {prev} }} else {{ {skip} }}
+  dst[idx] = v;
+}}"
+    )
+}
+
+/// The gradient of the gather: `g` (u.cin channels of side u.p) goes back to a source picture of u.cout channels and side u.b_off, taking
+/// the channels from u.w_off on; flag 1 adds to what is already there.
+const SCATTER: &str = "
+@group(0) @binding(1) var<storage, read> g_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dest: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let idx = g.x;
+  if (idx >= u.n) { return; }
+  let ds = u.b_off; let q = u.p;
+  let x = idx % ds; let y = (idx / ds) % ds; let c = (idx / (ds * ds)) % u.cout; let b = idx / (ds * ds * u.cout);
+  let base = (b * u.cin + u.w_off + c) * q * q;
+  var v = 0.0;
+  if (ds == q) {
+    v = g_in[base + y * q + x];
+  } else if (ds > q) {
+    let f = ds / q;
+    v = g_in[base + (y / f) * q + x / f] / f32(f * f);
+  } else {
+    let f = q / ds;
+    for (var j = 0u; j < f; j++) {
+      for (var i = 0u; i < f; i++) { v += g_in[base + (y * f + j) * q + x * f + i]; }
+    }
+  }
+  if (u.flag == 1u) { dest[idx] = dest[idx] + v; } else { dest[idx] = v; }
+}";
+
+/// The ReLU's gradient: zero where the layer's output was not positive.
+const RELU_MASK: &str = "
+@group(0) @binding(1) var<storage, read> act: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dy: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let k = g.x;
+  if (k >= u.n) { return; }
+  if (act[k] <= 0.0) { dy[k] = 0.0; }
+}";
+
 /// Adam: f0 = learning rate, f1 / f2 = bias corrections of the first and second moment, f3 = epsilon; the betas are the constants of
 /// `birdseye_core::convnet`.
 fn adam_source() -> String {
@@ -345,22 +430,38 @@ impl GpuNet {
         });
         let grad = buf("grad", n_par);
         let (mom, vel) = (buf("m", n_par), buf("v", n_par));
-        // activations: acts[0] is the input; gradients: dacts[l] for l >= 1
-        let acts: Vec<wgpu::Buffer> = (0..=ln)
-            .map(|l| {
-                buf(
-                    "act",
-                    b * if l == 0 {
-                        layers[0].cin
-                    } else {
-                        layers[l - 1].cout
-                    } * pp,
-                )
+        // activations: acts[0] is the input, acts[l + 1] the output of layer l (at that layer's scale); dacts are their gradients
+        let act_floats = |l: usize| {
+            if l == 0 {
+                b * layers[0].cin * pp
+            } else {
+                let q = side(p, layers[l - 1].scale);
+                b * layers[l - 1].cout * q * q
+            }
+        };
+        let acts: Vec<wgpu::Buffer> = (0..=ln).map(|l| buf("act", act_floats(l))).collect();
+        let dacts: Vec<Option<wgpu::Buffer>> = (0..=ln)
+            .map(|l| (l > 0).then(|| buf("dact", act_floats(l))))
+            .collect();
+        // a layer that works at another scale than the previous one, or has a skip connection, reads a gathered copy
+        let gathers =
+            |i: usize| i > 0 && (layers[i].skip > 0 || layers[i].scale != act_scale(layers, i));
+        let gathered: Vec<Option<wgpu::Buffer>> = (0..ln)
+            .map(|i| {
+                gathers(i).then(|| {
+                    let q = side(p, layers[i].scale);
+                    buf("gathered input", b * layers[i].cin * q * q)
+                })
             })
             .collect();
-        let dacts: Vec<Option<wgpu::Buffer>> = (0..=ln)
-            .map(|l| (l > 0).then(|| buf("dact", b * layers[l - 1].cout * pp)))
-            .collect();
+        let dinp_floats = (1..ln)
+            .map(|i| {
+                let q = side(p, layers[i].scale);
+                b * layers[i].cin * q * q
+            })
+            .max()
+            .unwrap_or(0);
+        let dinp = buf("input gradient", dinp_floats);
         let co = layers[ln - 1].cout;
         let target = buf("target", b * co * pp);
         let mask = buf("mask", b * pp);
@@ -429,12 +530,17 @@ impl GpuNet {
             pipeline("conv backward weights", BWD_W),
         );
         let adam_pl = pipeline("adam", &adam_source());
+        let (gather_pl, scatter_pl, mask_pl) = (
+            pipeline("gather", &gather_source()),
+            pipeline("scatter", SCATTER),
+            pipeline("relu mask", RELU_MASK),
+        );
         let offs = offsets(layers);
         let layer_uni = |l: usize, n: usize, flag: u32| Uni {
             b: b as u32,
             cin: layers[l].cin as u32,
             cout: layers[l].cout as u32,
-            p: p as u32,
+            p: side(p, layers[l].scale) as u32,
             w_off: offs[l].0 as u32,
             b_off: offs[l].1 as u32,
             flag,
@@ -442,17 +548,51 @@ impl GpuNet {
             dil: layers[l].dil as u32,
             ..Default::default()
         };
-        let forward = (0..ln)
-            .map(|l| {
-                let n = b * layers[l].cout * pp;
-                pass(
-                    &fwd_pl,
-                    layer_uni(l, n, u32::from(layers[l].relu)),
-                    &[&acts[l], &params, &acts[l + 1]],
+        // the buffer layer `i` convolves: its gathered copy, or the previous output itself
+        let x_buf = |i: usize| gathered[i].as_ref().unwrap_or(&acts[i]);
+        let mut forward = Vec::new();
+        for l in 0..ln {
+            let q = side(p, layers[l].scale);
+            if let Some(inp) = &gathered[l] {
+                let skip_src = if layers[l].skip > 0 {
+                    &acts[layers[l].skip]
+                } else {
+                    &acts[l]
+                };
+                let (cp, cs) = (
+                    layers[l].cin - skip_channels(layers, l),
+                    skip_channels(layers, l),
+                );
+                debug_assert_eq!(cp + cs, layers[l].cin);
+                let n = b * layers[l].cin * q * q;
+                forward.push(pass(
+                    &gather_pl,
+                    Uni {
+                        b: b as u32,
+                        cin: layers[l].cin as u32,
+                        cout: cp as u32,
+                        p: q as u32,
+                        w_off: side(p, act_scale(layers, l)) as u32,
+                        b_off: if layers[l].skip > 0 {
+                            side(p, layers[layers[l].skip - 1].scale) as u32
+                        } else {
+                            1
+                        },
+                        n: n as u32,
+                        ..Default::default()
+                    },
+                    &[&acts[l], skip_src, inp],
                     n,
-                )
-            })
-            .collect();
+                ));
+            }
+            let n = b * layers[l].cout * q * q;
+            forward.push(pass(
+                &fwd_pl,
+                layer_uni(l, n, u32::from(layers[l].relu)),
+                &[x_buf(l), &params, &acts[l + 1]],
+                n,
+            ));
+        }
         let n_out = b * co * pp;
         let dy_out = dacts[ln].as_ref().expect("output gradient");
         let loss = pass(
@@ -477,25 +617,79 @@ impl GpuNet {
             256,
         );
         let mut backward = Vec::new();
+        // a gradient buffer is written (not added to) by the first layer that reaches it
+        let mut written = vec![false; ln + 1];
+        written[ln] = true;
         for l in (0..ln).rev() {
+            let q = side(p, layers[l].scale);
             let dy = dacts[l + 1].as_ref().expect("gradient");
+            if layers[l].relu {
+                let n = b * layers[l].cout * q * q;
+                backward.push(pass(
+                    &mask_pl,
+                    Uni {
+                        n: n as u32,
+                        ..Default::default()
+                    },
+                    &[&acts[l + 1], dy],
+                    n,
+                ));
+            }
             let nw = layers[l].weights() + layers[l].cout;
             backward.push(pass(
                 &bw_pl,
                 layer_uni(l, nw, 0),
-                &[dy, &acts[l], &grad],
+                &[dy, x_buf(l), &grad],
                 nw,
             ));
-            if l > 0 {
-                let n = b * layers[l].cin * pp;
+            if l == 0 {
+                continue;
+            }
+            let n = b * layers[l].cin * q * q;
+            if gathered[l].is_none() && !written[l] {
+                // nothing to resample and nobody added to this gradient yet: the convolution writes it directly
                 let dx = dacts[l].as_ref().expect("gradient");
-                let flag = u32::from(layers[l - 1].relu);
                 backward.push(pass(
                     &bin_pl,
-                    layer_uni(l, n, flag),
+                    layer_uni(l, n, 0),
                     &[dy, &params, &acts[l], dx],
                     n,
                 ));
+                written[l] = true;
+                continue;
+            }
+            backward.push(pass(
+                &bin_pl,
+                layer_uni(l, n, 0),
+                &[dy, &params, &acts[l], &dinp],
+                n,
+            ));
+            let cs = skip_channels(layers, l);
+            let cp = layers[l].cin - cs;
+            let mut scatter = |dest: usize, from: usize, chans: usize, dest_side: usize| {
+                let dn = b * chans * dest_side * dest_side;
+                backward.push(pass(
+                    &scatter_pl,
+                    Uni {
+                        b: b as u32,
+                        cin: layers[l].cin as u32,
+                        cout: chans as u32,
+                        p: q as u32,
+                        w_off: from as u32,
+                        b_off: dest_side as u32,
+                        flag: u32::from(written[dest]),
+                        n: dn as u32,
+                        ..Default::default()
+                    },
+                    &[&dinp, dacts[dest].as_ref().expect("gradient")],
+                    dn,
+                ));
+                written[dest] = true;
+            };
+            scatter(l, 0, cp, side(p, act_scale(layers, l)));
+            if layers[l].skip > 0 {
+                let k = layers[l].skip;
+                scatter(k, cp, cs, side(p, layers[k - 1].scale));
             }
         }
         let adam = pass(
@@ -507,6 +701,14 @@ impl GpuNet {
             &[&params, &grad, &mom, &vel],
             n_par,
         );
+        for ps in forward.iter().chain(&backward).chain([&loss, &adam]) {
+            let groups = ps.threads.div_ceil(GROUP);
+            if groups > 65_535 {
+                return Err(format!(
+                    "a kernel needs {groups} workgroups (more than the 65,535 a card allows): use a smaller batch or picture"
+                ));
+            }
+        }
         let input = acts.into_iter().next().expect("input buffer");
         Ok(Self {
             device,

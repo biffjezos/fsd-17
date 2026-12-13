@@ -2654,8 +2654,9 @@ pub async fn gpu_selftest(
     tolerance: f32,
     width: u32,
     extra: u32,
+    unet: bool,
 ) -> Result<String, JsValue> {
-    gpu_train::self_test(steps as usize, tolerance, width as usize, extra as usize)
+    gpu_train::self_test(steps as usize, tolerance, width as usize, extra as usize, unet)
         .await
         .map_err(|e| JsValue::from_str(&e))
 }

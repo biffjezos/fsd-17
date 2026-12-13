@@ -12,6 +12,11 @@ pub struct Layer {
     pub relu: bool,
     /// Dilation: the taps of the 3x3 kernel are `dil` pixels apart (1 = an ordinary convolution), so a stack sees a wide area cheaply
     pub dil: usize,
+    /// The layer works on the picture shrunk `2^scale` times (a block average on the way down, copies on the way up), so a deep stack
+    /// sees a whole object at a small cost. 0 = the full picture. The picture's side must be a multiple of `2^scale`.
+    pub scale: usize,
+    /// 0 = none. `k > 0`: this layer's input also holds the output of layer `k - 1` (a skip connection), after the previous layer's.
+    pub skip: usize,
 }
 
 impl Layer {
@@ -45,17 +50,253 @@ pub enum Loss {
     L2,
 }
 
-/// The activations of every layer: `acts[0]` is the input, `acts[l + 1]` the output of layer `l`.
-pub fn forward(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<Vec<f32>> {
+/// Side of the picture a layer with `scale` works on.
+pub fn side(p: usize, scale: usize) -> usize {
+    p >> scale
+}
+
+/// Scale of the activation `acts[i]` (the input of layer `i` before it is resampled): the previous layer's, or the picture's own.
+pub fn act_scale(layers: &[Layer], i: usize) -> usize {
+    if i == 0 {
+        0
+    } else {
+        layers[i - 1].scale
+    }
+}
+
+/// Channels of `acts[i]`.
+fn act_channels(layers: &[Layer], i: usize) -> usize {
+    if i == 0 {
+        layers[0].cin - skip_channels(layers, 0)
+    } else {
+        layers[i - 1].cout
+    }
+}
+
+/// Channels that layer `i` takes from its skip connection (0 without one).
+pub fn skip_channels(layers: &[Layer], i: usize) -> usize {
+    match layers[i].skip {
+        0 => 0,
+        k => layers[k - 1].cout,
+    }
+}
+
+/// `planes` pictures of side `from` become pictures of side `to` (a power-of-two factor): block averages going down, copies going up.
+fn resample(src: &[f32], planes: usize, from: usize, to: usize) -> Vec<f32> {
+    if from == to {
+        return src.to_vec();
+    }
+    let mut out = vec![0.0f32; planes * to * to];
+    if to < from {
+        let f = from / to;
+        let norm = 1.0 / (f * f) as f32;
+        for pl in 0..planes {
+            let (s, o) = (
+                &src[pl * from * from..][..from * from],
+                &mut out[pl * to * to..][..to * to],
+            );
+            for y in 0..from {
+                for x in 0..from {
+                    o[(y / f) * to + x / f] += s[y * from + x] * norm;
+                }
+            }
+        }
+    } else {
+        let f = to / from;
+        for pl in 0..planes {
+            let (s, o) = (
+                &src[pl * from * from..][..from * from],
+                &mut out[pl * to * to..][..to * to],
+            );
+            for y in 0..to {
+                for x in 0..to {
+                    o[y * to + x] = s[(y / f) * from + x / f];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The gradient of `resample(.., from, to)`: `grad` has side `to`, the result side `from`.
+fn resample_back(grad: &[f32], planes: usize, from: usize, to: usize) -> Vec<f32> {
+    if from == to {
+        return grad.to_vec();
+    }
+    let mut out = vec![0.0f32; planes * from * from];
+    if to < from {
+        let f = from / to;
+        let norm = 1.0 / (f * f) as f32;
+        for pl in 0..planes {
+            let (g, o) = (
+                &grad[pl * to * to..][..to * to],
+                &mut out[pl * from * from..][..from * from],
+            );
+            for y in 0..from {
+                for x in 0..from {
+                    o[y * from + x] = g[(y / f) * to + x / f] * norm;
+                }
+            }
+        }
+    } else {
+        let f = to / from;
+        for pl in 0..planes {
+            let (g, o) = (
+                &grad[pl * to * to..][..to * to],
+                &mut out[pl * from * from..][..from * from],
+            );
+            for y in 0..to {
+                for x in 0..to {
+                    o[(y / f) * from + x / f] += g[y * to + x];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The input of layer `i`: the previous activation resampled to the layer's scale, then (with a skip) the skip activation resampled the
+/// same way, channels after channels for every picture of the batch.
+pub fn gather(layers: &[Layer], acts: &[Vec<f32>], i: usize, b: usize, p: usize) -> Vec<f32> {
+    let l = layers[i];
+    let q = side(p, l.scale);
+    let cp = act_channels(layers, i);
+    let prev = resample(&acts[i], b * cp, side(p, act_scale(layers, i)), q);
+    if l.skip == 0 {
+        return prev;
+    }
+    let cs = skip_channels(layers, i);
+    let sk = resample(&acts[l.skip], b * cs, side(p, layers[l.skip - 1].scale), q);
+    let px = q * q;
+    let mut out = Vec::with_capacity(b * (cp + cs) * px);
+    for bb in 0..b {
+        out.extend_from_slice(&prev[bb * cp * px..(bb + 1) * cp * px]);
+        out.extend_from_slice(&sk[bb * cs * px..(bb + 1) * cs * px]);
+    }
+    out
+}
+
+/// What one convolution layer does, forward and backward: the plain loops (the reference) or the matrix products (`fast`).
+pub trait Conv {
+    /// The layer's output (ReLU applied when the layer has one) for `b` pictures of side `q`.
+    fn forward(l: Layer, w: &[f32], bias: &[f32], x: &[f32], b: usize, q: usize) -> Vec<f32>;
+    /// The gradients of the weights, of the biases and (when `want_dx`) of the input, given the gradient `dy` at the layer's output
+    /// BEFORE its ReLU (already masked).
+    fn backward(
+        l: Layer,
+        w: &[f32],
+        x: &[f32],
+        dy: &[f32],
+        b: usize,
+        q: usize,
+        want_dx: bool,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>);
+}
+
+/// The activations of every layer: `acts[0]` is the input, `acts[l + 1]` the output of layer `l` (at that layer's scale).
+pub fn forward_with<C: Conv>(
+    layers: &[Layer],
+    params: &[f32],
+    x: &[f32],
+    b: usize,
+    p: usize,
+) -> Vec<Vec<f32>> {
     let mut acts = vec![x.to_vec()];
-    for (l, (w_off, b_off)) in layers.iter().zip(offsets(layers)) {
-        let input = acts.last().expect("the input is there");
+    for (i, (l, (w_off, b_off))) in layers.iter().zip(offsets(layers)).enumerate() {
+        let input = gather(layers, &acts, i, b, p);
+        let y = C::forward(
+            *l,
+            &params[w_off..w_off + l.weights()],
+            &params[b_off..b_off + l.cout],
+            &input,
+            b,
+            side(p, l.scale),
+        );
+        acts.push(y);
+    }
+    acts
+}
+
+/// Gradient of the loss with respect to every parameter, from the activations and the gradient at the output.
+pub fn backward_with<C: Conv>(
+    layers: &[Layer],
+    params: &[f32],
+    acts: &[Vec<f32>],
+    dy_out: Vec<f32>,
+    b: usize,
+    p: usize,
+) -> Vec<f32> {
+    let offs = offsets(layers);
+    let mut grad = vec![0.0f32; param_count(layers)];
+    // the gradient with respect to every activation, collected from every layer that reads it
+    let mut dacts: Vec<Option<Vec<f32>>> = vec![None; layers.len() + 1];
+    dacts[layers.len()] = Some(dy_out);
+    for li in (0..layers.len()).rev() {
+        let l = layers[li];
+        let (w_off, b_off) = offs[li];
+        let mut dy = dacts[li + 1]
+            .take()
+            .expect("a later layer or the loss gave this gradient");
+        if l.relu {
+            for (g, &y) in dy.iter_mut().zip(&acts[li + 1]) {
+                if y <= 0.0 {
+                    *g = 0.0;
+                }
+            }
+        }
+        let q = side(p, l.scale);
+        let x = gather(layers, acts, li, b, p);
+        let (dw, db, dx) = C::backward(
+            l,
+            &params[w_off..w_off + l.weights()],
+            &x,
+            &dy,
+            b,
+            q,
+            li > 0,
+        );
+        grad[w_off..w_off + l.weights()].copy_from_slice(&dw);
+        grad[b_off..b_off + l.cout].copy_from_slice(&db);
+        if li == 0 {
+            break;
+        }
+        let (cp, cs, px) = (act_channels(layers, li), skip_channels(layers, li), q * q);
+        let mut dprev = Vec::with_capacity(b * cp * px);
+        let mut dskip = Vec::with_capacity(b * cs * px);
+        for bb in 0..b {
+            let at = bb * (cp + cs) * px;
+            dprev.extend_from_slice(&dx[at..at + cp * px]);
+            dskip.extend_from_slice(&dx[at + cp * px..at + (cp + cs) * px]);
+        }
+        let add = |slot: &mut Option<Vec<f32>>, g: Vec<f32>| match slot {
+            Some(v) => v.iter_mut().zip(&g).for_each(|(a, b)| *a += b),
+            None => *slot = Some(g),
+        };
+        add(
+            &mut dacts[li],
+            resample_back(&dprev, b * cp, side(p, act_scale(layers, li)), q),
+        );
+        if l.skip > 0 {
+            add(
+                &mut dacts[l.skip],
+                resample_back(&dskip, b * cs, side(p, layers[l.skip - 1].scale), q),
+            );
+        }
+    }
+    grad
+}
+
+/// The plain loops: the exact mathematical description the fast path and the card are checked against.
+pub struct Plain;
+
+impl Conv for Plain {
+    fn forward(l: Layer, w: &[f32], bias: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
         let mut y = vec![0.0f32; b * l.cout * p * p];
         for bb in 0..b {
             for o in 0..l.cout {
                 for oy in 0..p {
                     for ox in 0..p {
-                        let mut s = params[b_off + o];
+                        let mut s = bias[o];
                         for i in 0..l.cin {
                             for ky in 0..3 {
                                 let iy = oy as i64 + (ky as i64 - 1) * l.dil as i64;
@@ -67,9 +308,8 @@ pub fn forward(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) 
                                     if ix < 0 || ix >= p as i64 {
                                         continue;
                                     }
-                                    s += input
-                                        [((bb * l.cin + i) * p + iy as usize) * p + ix as usize]
-                                        * params[w_off + ((o * l.cin + i) * 3 + ky) * 3 + kx];
+                                    s += x[((bb * l.cin + i) * p + iy as usize) * p + ix as usize]
+                                        * w[((o * l.cin + i) * 3 + ky) * 3 + kx];
                                 }
                             }
                         }
@@ -79,9 +319,99 @@ pub fn forward(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) 
                 }
             }
         }
-        acts.push(y);
+        y
     }
-    acts
+
+    fn backward(
+        l: Layer,
+        w: &[f32],
+        x: &[f32],
+        dy: &[f32],
+        b: usize,
+        p: usize,
+        want_dx: bool,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut dw = vec![0.0f32; l.weights()];
+        let mut db = vec![0.0f32; l.cout];
+        for bb in 0..b {
+            for o in 0..l.cout {
+                for oy in 0..p {
+                    for ox in 0..p {
+                        let g = dy[((bb * l.cout + o) * p + oy) * p + ox];
+                        if g == 0.0 {
+                            continue;
+                        }
+                        db[o] += g;
+                        for i in 0..l.cin {
+                            for ky in 0..3 {
+                                let iy = oy as i64 + (ky as i64 - 1) * l.dil as i64;
+                                if iy < 0 || iy >= p as i64 {
+                                    continue;
+                                }
+                                for kx in 0..3 {
+                                    let ix = ox as i64 + (kx as i64 - 1) * l.dil as i64;
+                                    if ix < 0 || ix >= p as i64 {
+                                        continue;
+                                    }
+                                    dw[((o * l.cin + i) * 3 + ky) * 3 + kx] += g * x
+                                        [((bb * l.cin + i) * p + iy as usize) * p + ix as usize];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut dx = Vec::new();
+        if want_dx {
+            dx = vec![0.0f32; b * l.cin * p * p];
+            for bb in 0..b {
+                for i in 0..l.cin {
+                    for iy in 0..p {
+                        for ix in 0..p {
+                            let mut s = 0.0;
+                            for o in 0..l.cout {
+                                for ky in 0..3 {
+                                    let oy = iy as i64 - (ky as i64 - 1) * l.dil as i64;
+                                    if oy < 0 || oy >= p as i64 {
+                                        continue;
+                                    }
+                                    for kx in 0..3 {
+                                        let ox = ix as i64 - (kx as i64 - 1) * l.dil as i64;
+                                        if ox < 0 || ox >= p as i64 {
+                                            continue;
+                                        }
+                                        s += dy[((bb * l.cout + o) * p + oy as usize) * p
+                                            + ox as usize]
+                                            * w[((o * l.cin + i) * 3 + ky) * 3 + kx];
+                                    }
+                                }
+                            }
+                            dx[((bb * l.cin + i) * p + iy) * p + ix] = s;
+                        }
+                    }
+                }
+            }
+        }
+        (dw, db, dx)
+    }
+}
+
+/// The activations of every layer (plain loops).
+pub fn forward(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<Vec<f32>> {
+    forward_with::<Plain>(layers, params, x, b, p)
+}
+
+/// Gradient of every parameter (plain loops).
+pub fn backward(
+    layers: &[Layer],
+    params: &[f32],
+    acts: &[Vec<f32>],
+    dy_out: Vec<f32>,
+    b: usize,
+    p: usize,
+) -> Vec<f32> {
+    backward_with::<Plain>(layers, params, acts, dy_out, b, p)
 }
 
 /// The loss (sum over the masked elements divided by `denom`) and its gradient with respect to the output.
@@ -121,92 +451,6 @@ pub fn loss_and_dy(
         })
         .collect();
     (total, dy)
-}
-
-/// Gradient of the loss with respect to every parameter, from the activations and the gradient at the output.
-pub fn backward(
-    layers: &[Layer],
-    params: &[f32],
-    acts: &[Vec<f32>],
-    dy_out: Vec<f32>,
-    b: usize,
-    p: usize,
-) -> Vec<f32> {
-    let offs = offsets(layers);
-    let mut grad = vec![0.0f32; param_count(layers)];
-    let mut dy = dy_out;
-    for li in (0..layers.len()).rev() {
-        let l = layers[li];
-        let (w_off, b_off) = offs[li];
-        let x = &acts[li];
-        for bb in 0..b {
-            for o in 0..l.cout {
-                for oy in 0..p {
-                    for ox in 0..p {
-                        let g = dy[((bb * l.cout + o) * p + oy) * p + ox];
-                        if g == 0.0 {
-                            continue;
-                        }
-                        grad[b_off + o] += g;
-                        for i in 0..l.cin {
-                            for ky in 0..3 {
-                                let iy = oy as i64 + (ky as i64 - 1) * l.dil as i64;
-                                if iy < 0 || iy >= p as i64 {
-                                    continue;
-                                }
-                                for kx in 0..3 {
-                                    let ix = ox as i64 + (kx as i64 - 1) * l.dil as i64;
-                                    if ix < 0 || ix >= p as i64 {
-                                        continue;
-                                    }
-                                    grad[w_off + ((o * l.cin + i) * 3 + ky) * 3 + kx] += g * x
-                                        [((bb * l.cin + i) * p + iy as usize) * p + ix as usize];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if li == 0 {
-            break;
-        }
-        // gradient at the layer's input, through the previous layer's ReLU
-        let mut dx = vec![0.0f32; b * l.cin * p * p];
-        for bb in 0..b {
-            for i in 0..l.cin {
-                for iy in 0..p {
-                    for ix in 0..p {
-                        let at = ((bb * l.cin + i) * p + iy) * p + ix;
-                        if layers[li - 1].relu && x[at] <= 0.0 {
-                            continue;
-                        }
-                        let mut s = 0.0;
-                        for o in 0..l.cout {
-                            for ky in 0..3 {
-                                let oy = iy as i64 - (ky as i64 - 1) * l.dil as i64;
-                                if oy < 0 || oy >= p as i64 {
-                                    continue;
-                                }
-                                for kx in 0..3 {
-                                    let ox = ix as i64 - (kx as i64 - 1) * l.dil as i64;
-                                    if ox < 0 || ox >= p as i64 {
-                                        continue;
-                                    }
-                                    s += dy
-                                        [((bb * l.cout + o) * p + oy as usize) * p + ox as usize]
-                                        * params[w_off + ((o * l.cin + i) * 3 + ky) * 3 + kx];
-                                }
-                            }
-                        }
-                        dx[at] = s;
-                    }
-                }
-            }
-        }
-        dy = dx;
-    }
-    grad
 }
 
 /// Adam (beta 0.9 / 0.999, epsilon 1e-5, no weight decay: the values of the CPU trainer).
@@ -382,117 +626,74 @@ pub mod fast {
         }
     }
 
-    /// The output of one layer for `b` pictures.
-    fn layer(l: Layer, w: &[f32], bias: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
-        let (px, kk) = (p * p, l.cin * 9);
-        let mut y = vec![0.0f32; b * l.cout * px];
-        let mut col = vec![0.0f32; kk * px];
-        for bb in 0..b {
-            im2col(
-                &x[bb * l.cin * px..(bb + 1) * l.cin * px],
-                l.cin,
-                p,
-                l.dil,
-                &mut col,
-            );
-            let packed = pack_strided(kk, px, &col, px, 1);
-            let out = &mut y[bb * l.cout * px..(bb + 1) * l.cout * px];
-            sgemm(l.cout, px, kk, w, kk, &packed, out);
-            for (o, plane) in out.chunks_mut(px).enumerate() {
-                for v in plane {
-                    *v += bias[o];
-                    if l.relu {
-                        *v = v.max(0.0);
+    /// The matrix-product convolution.
+    pub struct Fast;
+
+    impl Conv for Fast {
+        fn forward(l: Layer, w: &[f32], bias: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
+            let (px, kk) = (p * p, l.cin * 9);
+            let mut y = vec![0.0f32; b * l.cout * px];
+            let mut col = vec![0.0f32; kk * px];
+            for bb in 0..b {
+                im2col(
+                    &x[bb * l.cin * px..(bb + 1) * l.cin * px],
+                    l.cin,
+                    p,
+                    l.dil,
+                    &mut col,
+                );
+                let packed = pack_strided(kk, px, &col, px, 1);
+                let out = &mut y[bb * l.cout * px..(bb + 1) * l.cout * px];
+                sgemm(l.cout, px, kk, w, kk, &packed, out);
+                for (o, plane) in out.chunks_mut(px).enumerate() {
+                    for v in plane {
+                        *v += bias[o];
+                        if l.relu {
+                            *v = v.max(0.0);
+                        }
                     }
                 }
             }
+            y
         }
-        y
-    }
 
-    fn parts(l: Layer, params: &[f32], (w_off, b_off): (usize, usize)) -> (&[f32], &[f32]) {
-        (
-            &params[w_off..w_off + l.weights()],
-            &params[b_off..b_off + l.cout],
-        )
-    }
-
-    /// The activations of every layer (see `super::forward`).
-    pub fn forward(
-        layers: &[Layer],
-        params: &[f32],
-        x: &[f32],
-        b: usize,
-        p: usize,
-    ) -> Vec<Vec<f32>> {
-        let mut acts = vec![x.to_vec()];
-        for (&l, o) in layers.iter().zip(offsets(layers)) {
-            let (w, bias) = parts(l, params, o);
-            let y = layer(l, w, bias, acts.last().expect("the input is there"), b, p);
-            acts.push(y);
-        }
-        acts
-    }
-
-    /// Only the output of the last layer (what painting and scoring need): no activation is kept past its use.
-    pub fn infer(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
-        let mut cur = x.to_vec();
-        for (&l, o) in layers.iter().zip(offsets(layers)) {
-            let (w, bias) = parts(l, params, o);
-            cur = layer(l, w, bias, &cur, b, p);
-        }
-        cur
-    }
-
-    /// The gradient of every parameter (see `super::backward`).
-    pub fn backward(
-        layers: &[Layer],
-        params: &[f32],
-        acts: &[Vec<f32>],
-        dy_out: Vec<f32>,
-        b: usize,
-        p: usize,
-    ) -> Vec<f32> {
-        let px = p * p;
-        let offs = offsets(layers);
-        let mut grad = vec![0.0f32; param_count(layers)];
-        let mut dy = dy_out;
-        for li in (0..layers.len()).rev() {
-            let l = layers[li];
-            let (w_off, b_off) = offs[li];
-            let kk = l.cin * 9;
-            let w = &params[w_off..w_off + l.weights()];
-            // through this layer's ReLU: no gradient where it gave 0
-            if l.relu {
-                for (g, &y) in dy.iter_mut().zip(&acts[li + 1]) {
-                    if y <= 0.0 {
-                        *g = 0.0;
-                    }
-                }
-            }
+        fn backward(
+            l: Layer,
+            w: &[f32],
+            x: &[f32],
+            dy: &[f32],
+            b: usize,
+            p: usize,
+            want_dx: bool,
+        ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+            let (px, kk) = (p * p, l.cin * 9);
+            let mut db = vec![0.0f32; l.cout];
             for bb in 0..b {
                 for (o, plane) in dy[bb * l.cout * px..(bb + 1) * l.cout * px]
                     .chunks(px)
                     .enumerate()
                 {
-                    grad[b_off + o] += plane.iter().sum::<f32>();
+                    db[o] += plane.iter().sum::<f32>();
                 }
             }
             // w transposed (kk x cout), the left matrix of the input gradient
-            let mut wt = vec![0.0f32; kk * l.cout];
-            for o in 0..l.cout {
-                for k in 0..kk {
-                    wt[k * l.cout + o] = w[o * kk + k];
+            let mut wt = vec![0.0f32; if want_dx { kk * l.cout } else { 0 }];
+            if want_dx {
+                for o in 0..l.cout {
+                    for k in 0..kk {
+                        wt[k * l.cout + o] = w[o * kk + k];
+                    }
                 }
             }
-            let mut dx = vec![0.0f32; if li > 0 { b * l.cin * px } else { 0 }];
+            let mut dx = vec![0.0f32; if want_dx { b * l.cin * px } else { 0 }];
             let mut col = vec![0.0f32; kk * px];
             let mut gw = vec![0.0f32; l.cout * kk];
-            let mut dcol = vec![0.0f32; if li > 0 { kk * px } else { 0 }];
+            let mut dw = vec![0.0f32; l.cout * kk];
+            let mut dcol = vec![0.0f32; if want_dx { kk * px } else { 0 }];
             for bb in 0..b {
                 let dy_img = &dy[bb * l.cout * px..(bb + 1) * l.cout * px];
                 im2col(
-                    &acts[li][bb * l.cin * px..(bb + 1) * l.cin * px],
+                    &x[bb * l.cin * px..(bb + 1) * l.cin * px],
                     l.cin,
                     p,
                     l.dil,
@@ -501,10 +702,10 @@ pub mod fast {
                 // weights: dy (cout x px) times col transposed (px x kk)
                 let packed = pack_strided(px, kk, &col, 1, px);
                 sgemm(l.cout, kk, px, dy_img, px, &packed, &mut gw);
-                for (g, v) in grad[w_off..w_off + l.weights()].iter_mut().zip(&gw) {
+                for (g, v) in dw.iter_mut().zip(&gw) {
                     *g += v;
                 }
-                if li > 0 {
+                if want_dx {
                     // input: w transposed (kk x cout) times dy (cout x px), then back onto the picture
                     let packed = pack_strided(l.cout, px, dy_img, px, 1);
                     sgemm(kk, px, l.cout, &wt, l.cout, &packed, &mut dcol);
@@ -517,9 +718,36 @@ pub mod fast {
                     );
                 }
             }
-            dy = dx;
+            (dw, db, dx)
         }
-        grad
+    }
+
+    /// The activations of every layer (see `super::forward`).
+    pub fn forward(
+        layers: &[Layer],
+        params: &[f32],
+        x: &[f32],
+        b: usize,
+        p: usize,
+    ) -> Vec<Vec<f32>> {
+        forward_with::<Fast>(layers, params, x, b, p)
+    }
+
+    /// Only the output of the last layer (what painting and scoring need).
+    pub fn infer(layers: &[Layer], params: &[f32], x: &[f32], b: usize, p: usize) -> Vec<f32> {
+        forward(layers, params, x, b, p).pop().expect("a layer")
+    }
+
+    /// The gradient of every parameter (see `super::backward`).
+    pub fn backward(
+        layers: &[Layer],
+        params: &[f32],
+        acts: &[Vec<f32>],
+        dy_out: Vec<f32>,
+        b: usize,
+        p: usize,
+    ) -> Vec<f32> {
+        backward_with::<Fast>(layers, params, acts, dy_out, b, p)
     }
 
     /// One Adam step (see `super::train_step`): the loss before the update.
@@ -553,18 +781,24 @@ mod tests {
             cout: 4,
             relu: true,
             dil: 1,
+            scale: 0,
+            skip: 0,
         },
         Layer {
             cin: 4,
             cout: 4,
             relu: true,
             dil: 1,
+            scale: 0,
+            skip: 0,
         },
         Layer {
             cin: 4,
             cout: 3,
             relu: false,
             dil: 1,
+            scale: 0,
+            skip: 0,
         },
     ];
 
@@ -621,6 +855,83 @@ mod tests {
         }
     }
 
+    fn small_unet() -> Vec<Layer> {
+        let l = |cin, cout, relu, dil, scale, skip| Layer {
+            cin,
+            cout,
+            relu,
+            dil,
+            scale,
+            skip,
+        };
+        vec![
+            l(3, 4, true, 1, 0, 0),
+            l(4, 4, true, 1, 1, 0),
+            l(4, 6, true, 1, 2, 0),
+            l(6 + 4, 4, true, 1, 1, 2), // up from 1/4, plus the output of layer 2 (index 2 of the activations)
+            l(4 + 4, 4, true, 1, 0, 1), // up from 1/2, plus the output of layer 1
+            l(4, 4, false, 1, 0, 0),
+        ]
+    }
+
+    // A network that works at several scales and joins earlier outputs. Limits written before: the analytic gradient equals the finite
+    // differences (the same 2e-3 as the plain stack), the fast path's output and gradient equal the plain loops' within 1e-4, and
+    // a layer's input has the previous output's channels followed by the skip's.
+    #[test]
+    fn a_net_with_scales_and_skips_has_correct_gradients_and_the_fast_path_agrees() {
+        let layers = small_unet();
+        let (b, p) = (2, 8);
+        let (params, x, t, m) = toy_problem(&layers, b, p, 9);
+        assert_eq!(t.len(), b * 4 * p * p);
+        let acts = forward(&layers, &params, &x, b, p);
+        assert_eq!(
+            acts[3].len(),
+            b * 6 * 2 * 2,
+            "layer 3 works at a quarter of the side"
+        );
+        assert_eq!(gather(&layers, &acts, 3, b, p).len(), b * 10 * 4 * 4);
+        let data = (x.clone(), t.clone(), m.clone());
+        let denom = mask_denom_co(&m, 4);
+        let (_, dy) = loss_and_dy(Loss::L2, acts.last().unwrap(), &t, &m, denom, p);
+        let grad = backward(&layers, &params, &acts, dy, b, p);
+        let loss_at = |pr: &[f32]| {
+            let a = forward(&layers, pr, &data.0, b, p);
+            loss_and_dy(Loss::L2, a.last().unwrap(), &data.1, &data.2, denom, p).0
+        };
+        let mut worst: f32 = 0.0;
+        for k in (0..params.len()).step_by(7) {
+            let h = 1e-3;
+            let (mut a, mut c) = (params.clone(), params.clone());
+            a[k] += h;
+            c[k] -= h;
+            worst = worst.max(((loss_at(&a) - loss_at(&c)) / (2.0 * h) - grad[k]).abs());
+        }
+        assert!(
+            worst < 2e-3,
+            "the gradient differs from finite differences by {worst}"
+        );
+        let facts = fast::forward(&layers, &params, &x, b, p);
+        let out_gap = acts
+            .last()
+            .unwrap()
+            .iter()
+            .zip(facts.last().unwrap())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(out_gap < 1e-4, "fast and plain outputs differ by {out_gap}");
+        let (_, fdy) = loss_and_dy(Loss::L2, facts.last().unwrap(), &t, &m, denom, p);
+        let fgrad = fast::backward(&layers, &params, &facts, fdy, b, p);
+        let grad_gap = grad
+            .iter()
+            .zip(&fgrad)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            grad_gap < 1e-4,
+            "fast and plain gradients differ by {grad_gap}"
+        );
+    }
+
     /// A net with four outputs (three colours and a depth) trains, and the fast path gives the same numbers as the plain loops.
     // Limits written before: the loss falls by at least 30 % in 40 steps, and the fast path's weights are within 1e-4 of the plain
     // path's after 5 steps.
@@ -632,18 +943,24 @@ mod tests {
                 cout: 4,
                 relu: true,
                 dil: 1,
+                scale: 0,
+                skip: 0,
             },
             Layer {
                 cin: 4,
                 cout: 4,
                 relu: true,
                 dil: 2,
+                scale: 0,
+                skip: 0,
             },
             Layer {
                 cin: 4,
                 cout: 4,
                 relu: false,
                 dil: 1,
+                scale: 0,
+                skip: 0,
             },
         ];
         let (b, p) = (2, 8);
@@ -818,24 +1135,32 @@ mod tests {
                 cout: 4,
                 relu: true,
                 dil: 1,
+                scale: 0,
+                skip: 0,
             },
             Layer {
                 cin: 4,
                 cout: 4,
                 relu: true,
                 dil: 2,
+                scale: 0,
+                skip: 0,
             },
             Layer {
                 cin: 4,
                 cout: 4,
                 relu: true,
                 dil: 3,
+                scale: 0,
+                skip: 0,
             },
             Layer {
                 cin: 4,
                 cout: 3,
                 relu: false,
                 dil: 1,
+                scale: 0,
+                skip: 0,
             },
         ];
         let (b, p) = (2, 11);

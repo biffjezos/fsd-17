@@ -30,6 +30,8 @@ pub const WIDTH_V1: usize = 24;
 pub const MAX_LAYERS: usize = 16;
 pub const MAX_CHANNELS: usize = 256;
 pub const MAX_DIL: usize = 32;
+/// Deepest scale of a network: the picture may be shrunk 2^3 = 8 times.
+pub const MAX_SCALE: usize = 3;
 pub const WIDTH: usize = 48;
 pub const DILATIONS: [usize; 8] = [1, 2, 4, 8, 4, 2, 1, 1];
 pub const LR: f32 = 1e-3;
@@ -72,7 +74,7 @@ pub fn alpha_of(group: usize) -> u8 {
 }
 
 pub fn layers() -> Vec<Layer> {
-    layers_for(CH_IN)
+    layers_unet(CH_IN)
 }
 
 pub fn layers_for(cin: usize) -> Vec<Layer> {
@@ -92,8 +94,44 @@ pub fn layers_for(cin: usize) -> Vec<Layer> {
             cout: c[1],
             relu: i + 1 < DILATIONS.len(),
             dil,
+            scale: 0,
+            skip: 0,
         })
         .collect()
+}
+
+/// The network a new model starts as: a U-Net of 3x3 convolutions that works at four scales (the full picture, then 1/2, 1/4 and 1/8), so
+/// its deepest layers see a whole object, with skip connections that bring the fine detail back, and four outputs (colour and depth).
+/// About 0.53 million weights.
+pub fn layers_unet(cin: usize) -> Vec<Layer> {
+    let l = |cin, cout, scale, dil, skip| Layer {
+        cin,
+        cout,
+        relu: true,
+        dil,
+        scale,
+        skip,
+    };
+    let (c0, c1, c2, c3) = (24, 48, 72, 96);
+    let mut v = vec![
+        l(cin, c0, 0, 1, 0),     // 1: output index 1
+        l(c0, c0, 0, 1, 0),      // 2
+        l(c0, c1, 1, 1, 0),      // 3
+        l(c1, c1, 1, 1, 0),      // 4
+        l(c1, c2, 2, 1, 0),      // 5
+        l(c2, c2, 2, 1, 0),      // 6
+        l(c2, c3, 3, 1, 0),      // 7
+        l(c3, c3, 3, 2, 0),      // 8
+        l(c3, c3, 3, 4, 0),      // 9
+        l(c3 + c2, c2, 2, 1, 6), // 10: up from 1/8, plus layer 6
+        l(c2 + c1, c1, 1, 1, 4), // 11: up from 1/4, plus layer 4
+        l(c1 + c0, c0, 0, 1, 2), // 12: up from 1/2, plus layer 2
+        l(c0, c0, 0, 1, 0),      // 13
+    ];
+    let mut last = l(c0, 4, 0, 1, 0);
+    last.relu = false;
+    v.push(last);
+    v
 }
 
 pub struct Net {
@@ -128,7 +166,12 @@ impl Net {
         b.extend((self.steps).to_le_bytes());
         b.extend((self.layers.len() as u32).to_le_bytes());
         for l in &self.layers {
-            for v in [l.cin, l.cout, usize::from(l.relu), l.dil] {
+            for v in [
+                l.cin,
+                l.cout,
+                usize::from(l.relu),
+                l.dil | (l.scale << 8) | (l.skip << 16),
+            ] {
                 b.extend((v as u32).to_le_bytes());
             }
         }
@@ -166,11 +209,15 @@ impl Net {
         let mut layers = Vec::new();
         let mut o = 20;
         for _ in 0..n.min(MAX_LAYERS + 1) {
+            // the fourth number holds the dilation, the scale (bits 8 to 15) and the skip connection (bits 16 and up)
+            let d = u32_at(o + 12)? as usize;
             layers.push(Layer {
                 cin: u32_at(o)? as usize,
                 cout: u32_at(o + 4)? as usize,
                 relu: u32_at(o + 8)? != 0,
-                dil: (u32_at(o + 12)? as usize).max(1),
+                dil: (d & 0xff).max(1),
+                scale: (d >> 8) & 0xff,
+                skip: d >> 16,
             });
             o += 16;
         }
@@ -188,8 +235,22 @@ impl Net {
             ));
         }
         for (i, l) in layers.iter().enumerate() {
-            let chained = i == 0 || layers[i - 1].cout == l.cin;
+            let skip_ok = l.skip == 0 || (l.skip < i && layers[l.skip - 1].scale <= MAX_SCALE);
+            let from_skip = if l.skip > 0 && l.skip < i {
+                layers[l.skip - 1].cout
+            } else {
+                0
+            };
+            let chained = i == 0 || layers[i - 1].cout + from_skip == l.cin;
             let last = i + 1 == layers.len();
+            if l.scale > MAX_SCALE || (last || i == 0) && l.scale != 0 || !skip_ok {
+                return Err(format!(
+                    "layer {} has scale {} and skip {}: scales go up to {MAX_SCALE}, the first and the last layer work on the whole picture, a skip joins the output of an earlier layer",
+                    i + 1,
+                    l.scale,
+                    l.skip
+                ));
+            }
             if !chained
                 || l.cout == 0
                 || l.cout > MAX_CHANNELS
@@ -603,7 +664,8 @@ pub fn clean_whole(layers: &[Layer], params: &[f32], s: &Sample) -> Vec<u8> {
 
 /// The same, and the depth the net gives every pixel (`w` x `h` bytes in the coding of `Sample::depth`; empty for a net without a depth output).
 pub fn clean_whole_rgbd(layers: &[Layer], params: &[f32], s: &Sample) -> (Vec<u8>, Vec<u8>) {
-    let p = s.w.max(s.h);
+    // a square a multiple of 8 on a side, so every scale of the network divides it
+    let p = s.w.max(s.h).next_multiple_of(1 << MAX_SCALE);
     let co = layers.last().map_or(3, |l| l.cout);
     let cin = layers[0].cin;
     let mut x = vec![0.0f32; cin * p * p];
@@ -661,7 +723,7 @@ mod tests {
     fn the_new_shape_reads_the_kind_of_surface_and_the_old_files_still_load() {
         let n = Net::fresh();
         assert_eq!((n.cin(), n.work_w()), (CH_IN, WORK_W));
-        assert_eq!(n.params.len(), 130_372);
+        assert_eq!(n.params.len(), 527_140);
         // a file of the first shape (the one that ships with the page) still loads, with its own input and width
         let old = Net::from_bytes(include_bytes!(
             "../../../web/trained/fsd-cleaning-network.fsdclean"
@@ -707,12 +769,16 @@ mod tests {
             cout: 32,
             relu: true,
             dil: 3,
+            scale: 0,
+            skip: 0,
         };
         layers[2] = Layer {
             cin: 32,
             cout: 3,
             relu: false,
             dil: 1,
+            scale: 0,
+            skip: 0,
         };
         let mut n = Net::fresh();
         n.params = vec![0.01; param_count(&layers)];

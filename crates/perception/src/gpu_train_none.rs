@@ -17,6 +17,6 @@ impl GpuNet {
     }
 }
 
-pub async fn self_test(_: usize, _: f32, _: usize, _: usize) -> Result<String, String> {
+pub async fn self_test(_: usize, _: f32, _: usize, _: usize, _: bool) -> Result<String, String> {
     Err(NONE.into())
 }
