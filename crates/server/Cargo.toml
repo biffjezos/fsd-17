@@ -11,6 +11,8 @@ license = "MIT"
 [dependencies]
 birdseye-core = { path = "../core" }
 fsd-nn = { path = "../nn", features = ["rayon"] }
+# the cleaning-network trainer on a graphics card (Vulkan; loaded at run time, so a machine without one still starts the CPU trainer)
+fsd-gputrain = { path = "../gputrain" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util"] }
 zune-jpeg = "0.5"

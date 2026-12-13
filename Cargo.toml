@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/core", "crates/recorder", "crates/nn"]
+exclude = ["crates/gputrain"]
 resolver = "2"
 
 [workspace.package]

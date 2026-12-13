@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [claude/intelligent-dijkstra-wb6bec]
-    paths: [crates/server/**, crates/core/**, crates/nn/**, .github/workflows/server-image.yml]
+    paths: [crates/server/**, crates/core/**, crates/nn/**, crates/gputrain/**, .github/workflows/server-image.yml]
 permissions:
   contents: read
   packages: write

@@ -1187,7 +1187,8 @@ fn wants_card() -> bool {
     }
     match crate::settings::get("compute").as_str() {
         "cpu" => false,
-        "gpu" => true,
+        // the networks run on the server: the drawing is the one thing left for this device's card, so it always goes there
+        "gpu" | "remote" => crate::local_card(),
         _ => {
             if !crate::local_card() {
                 return false;

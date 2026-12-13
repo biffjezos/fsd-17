@@ -243,7 +243,7 @@ fn json(body: String) -> Response {
 fn status_json(t: &Trainer) -> String {
     let s = t.status();
     format!(
-        "{{\"enabled\":true,\"running\":{},\"steps\":{},\"pairs\":{},\"held_out\":{},\"trainable\":{},\"ring_mb\":{:.1},\"received\":{},\"loss\":{:.5},\"ms_step\":{:.1},\"report\":{},\"note\":{},\"saved\":{},\"dir\":{}}}",
+        "{{\"enabled\":true,\"running\":{},\"steps\":{},\"pairs\":{},\"held_out\":{},\"trainable\":{},\"ring_mb\":{:.1},\"received\":{},\"loss\":{:.5},\"ms_step\":{:.1},\"report\":{},\"note\":{},\"saved\":{},\"dir\":{},\"device\":{}}}",
         s.stats.running,
         s.steps,
         s.pairs,
@@ -256,7 +256,8 @@ fn status_json(t: &Trainer) -> String {
         json_str(&s.stats.report),
         json_str(&s.stats.note),
         json_str(&s.stats.saved),
-        json_str(&s.dir)
+        json_str(&s.dir),
+        json_str(&t.device_text())
     )
 }
 

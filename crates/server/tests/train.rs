@@ -77,7 +77,7 @@ async fn training_routes() {
 
     let dir = std::env::temp_dir().join(format!("fsd-train-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let t = Trainer::open(dir.clone(), 64).unwrap();
+    let t = Trainer::open(dir.clone(), 64, fsd_server::trainer::Device::Cpu).unwrap();
     let addr = serve_with("own", models.to_str().unwrap(), Some(t.clone())).await;
     for (m, p) in [
         ("GET", "/v1/train/status"),
@@ -202,7 +202,7 @@ async fn training_routes() {
 
     // 7
     t.shutdown();
-    let again = Trainer::open(dir.clone(), 64).unwrap();
+    let again = Trainer::open(dir.clone(), 64, fsd_server::trainer::Device::Cpu).unwrap();
     assert_eq!(again.status().steps, 777, "the saved network is read back");
     again.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

@@ -22,6 +22,7 @@ The page has a client now (Development, Compute = Remote server; address and tok
 | `FSD_TUNNEL` | image only: `quick` starts a Cloudflare quick tunnel and prints its https address; stops the container when it cannot (see `scripts/start.sh`) |
 | `FSD_CONCURRENCY` | pictures at once, default 1 |
 | `FSD_TRAIN_DIR` | (optional) turns on training of the cleaning network on this machine; the folder where its weights (`cleaning-network.fsdclean`) are kept and read back at the next start. Without it the training routes answer 404 "training is not enabled" |
+| `FSD_TRAIN_DEVICE` | `gpu` (default) or `cpu`: where the cleaning-network steps run. `gpu` uses the page's WGSL kernels (`crates/gputrain`) through Vulkan on the same card as ONNX Runtime/CUDA; a machine without a Vulkan adapter stops at start with the reason, it never trains on the CPU instead |
 | `FSD_TRAIN_RING_MB` | memory for the training pairs, default 512 |
 | `FSD_ORT_STRICT` | `1` = an operator the card does not have is an error, not ONNX Runtime's own CPU code |
 
@@ -73,5 +74,5 @@ Routes (all need the token; all answer 404 `training is not enabled on this serv
 | `GET /v1/train/weights[?have=<steps>]` | the network file (`FSDCLN1`); with `have`, 204 when the server has nothing newer |
 | `PUT /v1/train/weights` | replaces the server's network with a file (the page sends one when you "Load model file" in server mode); refused (400) while the training runs |
 
-**What it is NOT:** the server trains on its CPU (all cores through rayon), not on the graphics card: the page's WebGPU training kernels are not ported to a native device. Training and inference share the cores. The pairs are kept in memory only (after a restart the page sends them again; the weights survive in `FSD_TRAIN_DIR`). One network, one trainer: two pages sending pairs to the same server mix their pairs and train the same network. Weights written every 500 steps and on stop.
+**What it is NOT:** with `FSD_TRAIN_DEVICE=cpu` the server trains on its CPU (all cores through rayon) and shares them with inference; the default `gpu` trains on the card. The GPU path is checked only by the browser self-test and a native build here (no Vulkan adapter in the sandbox): its first real run is on a rented card. The pairs are kept in memory only (after a restart the page sends them again; the weights survive in `FSD_TRAIN_DIR`). One network, one trainer: two pages sending pairs to the same server mix their pairs and train the same network. Weights written every 500 steps and on stop.
 

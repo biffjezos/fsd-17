@@ -78,9 +78,13 @@ async fn start() -> Result<(), String> {
                 })
                 .transpose()?
                 .unwrap_or(512);
-            let t = fsd_server::trainer::Trainer::open(dir.into(), ring)?;
+            let device = fsd_server::trainer::Device::from_setting(
+                std::env::var("FSD_TRAIN_DEVICE").ok().as_deref(),
+            )?;
+            let t = fsd_server::trainer::Trainer::open(dir.into(), ring, device)?;
             eprintln!(
-                "cleaning-network training is on (CPU): {}",
+                "cleaning-network training is on ({}): {}",
+                t.device_text(),
                 t.status().stats.saved
             );
             Some(t)

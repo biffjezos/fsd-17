@@ -5,14 +5,51 @@
 //! `SAVE_EVERY` steps and when training stops or a model is put, and read back at the next start. The pairs themselves are NOT kept on
 //! disk: after a restart the page sends them again.
 //!
-//! This is the CPU trainer (`convnet::fast`, all cores through rayon). The graphics card does not train: the page's WebGPU kernels
-//! (`gpu_train.rs`) are not ported to a native device, so a card only serves the depth and segmentation passes.
+//! Where the steps run is `FSD_TRAIN_DEVICE`: `gpu` (the default; the hand-written kernels of `fsd-gputrain`, the same the page uses, through
+//! Vulkan) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` on a machine without a Vulkan adapter stops the start with the
+//! reason: it never trains on the CPU instead.
 use birdseye_core::cleantrain::{self, Net, Pairs, LR, RNG_START};
 use birdseye_core::cleanwire;
+use fsd_gputrain::GpuNet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
+
+/// Where the training steps run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Device {
+    Cpu,
+    Gpu,
+}
+
+impl Device {
+    /// `FSD_TRAIN_DEVICE`: unset means the graphics card; anything but `gpu` and `cpu` is an error.
+    pub fn from_setting(v: Option<&str>) -> Result<Self, String> {
+        match v.map(str::trim).filter(|v| !v.is_empty()) {
+            None | Some("gpu") => Ok(Self::Gpu),
+            Some("cpu") => Ok(Self::Cpu),
+            Some(o) => Err(format!("FSD_TRAIN_DEVICE '{o}': use gpu or cpu")),
+        }
+    }
+}
+
+/// Runs a future that only waits for the card (the native card calls back while it is polled, so this finishes).
+fn block_on<T>(f: impl Future<Output = T>) -> T {
+    let mut f = std::pin::pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// Steps between the card's weights being copied back into the network (what saving and `GET weights` read).
+const PULL_EVERY: u64 = 25;
 
 const FILE: &str = "cleaning-network.fsdclean";
 /// Steps between writes of the weights, and between held-out scores.
@@ -38,6 +75,11 @@ pub struct Trainer {
     stats: Mutex<Stats>,
     run: AtomicBool,
     quit: AtomicBool,
+    device: Device,
+    /// the card holds newer weights than `net` until the thread has copied them back
+    card_busy: AtomicBool,
+    /// the card's name, for the status
+    adapter: Mutex<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,7 +99,7 @@ pub struct Status {
 
 impl Trainer {
     /// Opens the folder, loads the saved network (a file that is there but is not a usable network stops the start), starts the thread.
-    pub fn open(dir: PathBuf, ring_mb: usize) -> Result<Arc<Self>, String> {
+    pub fn open(dir: PathBuf, ring_mb: usize, device: Device) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("FSD_TRAIN_DIR {}: cannot create it: {e}", dir.display()))?;
         let path = dir.join(FILE);
@@ -82,7 +124,17 @@ impl Trainer {
             }),
             run: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            device,
+            card_busy: AtomicBool::new(false),
+            adapter: Mutex::new(String::new()),
         });
+        if device == Device::Gpu {
+            // the card is asked for now, so a machine without one stops the start with the reason
+            let n = lock(&t.net);
+            let g = block_on(GpuNet::new(&n.layers, cleantrain::BATCH, cleantrain::P, &n.params))
+                .map_err(|e| format!("FSD_TRAIN_DEVICE=gpu: no graphics card can train here: {e}. Set FSD_TRAIN_DEVICE=cpu to train on the CPU on purpose."))?;
+            *lock(&t.adapter) = g.adapter.clone();
+        }
         let worker = t.clone();
         std::thread::Builder::new()
             .name("cleaning-trainer".into())
@@ -108,8 +160,23 @@ impl Trainer {
         Ok(n)
     }
 
+    /// "gpu (adapter name)" or "cpu", for the status.
+    pub fn device_text(&self) -> String {
+        match self.device {
+            Device::Cpu => "cpu".into(),
+            Device::Gpu => format!("gpu ({})", lock(&self.adapter)),
+        }
+    }
+
     pub fn set_running(&self, on: bool) {
         self.run.store(on, Relaxed);
+        if !on {
+            // the card's last weights are copied back by the thread before they are saved
+            let t0 = Instant::now();
+            while self.card_busy.load(Relaxed) && t0.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let mut s = lock(&self.stats);
         s.running = on;
         if on {
@@ -179,6 +246,10 @@ impl Trainer {
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }
+            if self.device == Device::Gpu {
+                self.gpu_run(&mut rng, &mut last_save);
+                continue;
+            }
             let net_cin = lock(&self.net).cin();
             let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng, net_cin);
             let Some((x, t, m)) = batch else {
@@ -223,5 +294,116 @@ impl Trainer {
                 self.save("every 500 steps");
             }
         }
+    }
+
+    /// One run of training on the card: from the moment training is switched on until it is switched off. The card starts from the
+    /// network as it is now (Adam's moments start fresh, as when the page loads a model), and its weights are copied back every
+    /// `PULL_EVERY` steps and at the end.
+    fn gpu_run(&self, rng: &mut u64, last_save: &mut u64) {
+        let (layers, start, base) = {
+            let n = lock(&self.net);
+            (n.layers.clone(), n.params.clone(), n.steps)
+        };
+        let g = match block_on(GpuNet::new(
+            &layers,
+            cleantrain::BATCH,
+            cleantrain::P,
+            &start,
+        )) {
+            Ok(g) => g,
+            Err(e) => {
+                self.fail(&format!("the graphics card did not start: {e}"));
+                return;
+            }
+        };
+        self.card_busy.store(true, Relaxed);
+        let mut done = 0u64;
+        let cin = layers[0].cin;
+        while self.run.load(Relaxed) && !self.quit.load(Relaxed) {
+            let batch = cleantrain::next_batch(&lock(&self.pairs), rng, cin);
+            let Some((x, t, m)) = batch else {
+                let (_, _, train) = lock(&self.pairs).counts();
+                lock(&self.stats).note = format!(
+                    "waiting for pairs: {train} of the {} needed for training have arrived",
+                    cleantrain::MIN_TRAIN
+                );
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            };
+            let t0 = Instant::now();
+            let loss = match block_on(g.step((&x, &t, &m), birdseye_core::convnet::Loss::L1, LR)) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.fail(&format!("a training step on the card failed: {e}"));
+                    break;
+                }
+            };
+            done += 1;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            {
+                let mut s = lock(&self.stats);
+                s.note.clear();
+                s.loss = if s.loss == 0.0 {
+                    loss
+                } else {
+                    0.98 * s.loss + 0.02 * loss
+                };
+                s.ms_step = if s.ms_step == 0.0 {
+                    ms
+                } else {
+                    0.95 * s.ms_step + 0.05 * ms
+                };
+            }
+            let steps = base + done;
+            if done.is_multiple_of(PULL_EVERY) {
+                if !self.pull(&g, steps) {
+                    break;
+                }
+                if steps.is_multiple_of(SCORE_EVERY)
+                    || steps / SCORE_EVERY != (steps - PULL_EVERY) / SCORE_EVERY
+                {
+                    let report = {
+                        let n = lock(&self.net);
+                        cleantrain::report(&lock(&self.pairs), &n)
+                    };
+                    lock(&self.stats).report = report;
+                }
+                if steps - *last_save >= SAVE_EVERY {
+                    *last_save = steps;
+                    self.save("every 500 steps");
+                }
+            }
+        }
+        self.pull(&g, base + done);
+        self.run.store(false, Relaxed);
+        lock(&self.stats).running = false;
+        self.card_busy.store(false, Relaxed);
+    }
+
+    /// Copies the card's weights into the network (and sets its step count).
+    fn pull(&self, g: &GpuNet, steps: u64) -> bool {
+        match block_on(g.weights()) {
+            Ok(w) => {
+                let mut n = lock(&self.net);
+                n.params = w;
+                n.steps = steps;
+                true
+            }
+            Err(e) => {
+                self.fail(&format!(
+                    "reading the weights back from the card failed: {e}"
+                ));
+                false
+            }
+        }
+    }
+
+    /// Training stops and says why; it does not continue on the CPU.
+    fn fail(&self, why: &str) {
+        let mut s = lock(&self.stats);
+        s.note = format!("TRAINING STOPPED: {why}");
+        s.running = false;
+        drop(s);
+        self.run.store(false, Relaxed);
     }
 }

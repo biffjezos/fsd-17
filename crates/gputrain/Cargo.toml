@@ -1,0 +1,18 @@
+[package]
+name = "fsd-gputrain"
+description = "Training of the small convolution nets on a graphics card (WebGPU in the browser, Vulkan / Metal / DX12 natively), hand-written WGSL kernels"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+# own workspace: wgpu is heavy and only the perception page and the compute server use it
+[workspace]
+
+[dependencies]
+birdseye-core = { path = "../core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl", "std", "fragile-send-sync-non-atomic-wasm"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
