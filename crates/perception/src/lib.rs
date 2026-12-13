@@ -1891,7 +1891,7 @@ async fn load_now() -> Result<(), JsValue> {
         )
     });
     out(&format!(
-        "Network loaded on {}.\ndownload and read {:.0} ms, plan and build {:.0} ms",
+        "Loaded on {}: read {:.0} ms, build {:.0} ms",
         backend,
         t1 - t0,
         t2 - t1
@@ -2157,8 +2157,9 @@ async fn run() -> Result<(), JsValue> {
     }
     let (lo, med, p98, hi) = draw_depth(&depth)?;
     let size = depth_size();
+    // ui-text-ok: development diagnostics (numbers)
     out(&format!(
-        "{backend}: picture {w}x{h} -> network {size}x{size}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, 98th percentile {p98:.2}, farthest {hi:.2}\n(warm = near, cool = far)\n{}",
+        "{backend} {w}x{h} to {size}\n{log}depth in metres: nearest {lo:.2}, median {med:.2}, p98 {p98:.2}, farthest {hi:.2}\n{}",
         if depth.iter().any(|d| !d.is_finite()) { "WARNING: the output contains NaN or infinity\n" } else { "" }
     ));
     after_file(

@@ -551,7 +551,7 @@ pub(crate) async fn ask(name: &str, url: &str, want: &str) -> Result<Vec<u8>, Js
                 if sha != want {
                     message(
                         &format!(
-                            "The server sent a file whose sha256 starts {} but {name} should start {}: not saved.",
+                            "Wrong file for {name} (sha256 {}, expected {})",
                             &sha[..12],
                             &want[..12]
                         ),

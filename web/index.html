@@ -245,7 +245,7 @@
     <div class="num" id="spd-num">–</div>
     <div class="unit" id="spd-unit">KM/H</div>
   </div>
-  <button id="pc-live" class="glass" aria-label="Turn the camera on or off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
+  <button id="pc-live" class="glass" aria-label="Camera on/off"><span class="dot"></span><span id="spd-sub">Camera off</span></button>
 </div>
 
 <div id="sbar" class="glass" role="toolbar" aria-label="Status">
@@ -261,13 +261,13 @@
 </div>
 <div id="viewcatch"></div>
 <div id="viewcol">
-  <button id="centerbtn" class="glass" aria-label="Centre the map on this device" title="Centre the map on this device"><i class="bi bi-crosshair"></i></button>
-  <div id="viewbar" class="glass" role="group" aria-label="What the screen shows. Tap to switch, hold to see all.">
-    <button data-group="view" data-value="camera" title="Input: the camera or the video"><i class="bi bi-camera-video"></i><span>Input</span></button>
+  <button id="centerbtn" class="glass" aria-label="Centre map" title="Centre map"><i class="bi bi-crosshair"></i></button>
+  <div id="viewbar" class="glass" role="group" aria-label="View. Tap switches, hold lists.">
+    <button data-group="view" data-value="camera" title="Input"><i class="bi bi-camera-video"></i><span>Input</span></button>
     <button data-group="view" data-value="depth" title="Depth"><i class="bi bi-rulers"></i><span>Depth</span></button>
     <button data-group="view" data-value="seg" title="Segmentation"><i class="bi bi-palette"></i><span>Segm.</span></button>
     <button data-group="view" data-value="map" title="Map"><i class="bi bi-map"></i><span>Map</span></button>
-    <button data-group="view" data-value="render" title="Render: the empty ground grid the scene will be drawn on"><i class="bi bi-box"></i><span>Render</span></button>
+    <button data-group="view" data-value="render" title="Render"><i class="bi bi-box"></i><span>Render</span></button>
     <button data-group="view" data-value="quiet" title="Quiet: clock and music"><i class="bi bi-moon-stars"></i><span>Quiet</span></button>
   </div>
 </div>
@@ -307,10 +307,10 @@
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-live" role="switch" id="sw-ui-live"><label class="form-check-label" for="sw-ui-live">Camera / play button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-status" role="switch" id="sw-ui-status"><label class="form-check-label" for="sw-ui-status">Status line</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-viewbar" role="switch" id="sw-ui-viewbar"><label class="form-check-label" for="sw-ui-viewbar">View selector</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-icons" role="switch" id="sw-ui-icons"><label class="form-check-label" for="sw-ui-icons">Status icons (GPS, source, compute, networks, training)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-icons" role="switch" id="sw-ui-icons"><label class="form-check-label" for="sw-ui-icons">Status icons</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-fs" role="switch" id="sw-ui-fs"><label class="form-check-label" for="sw-ui-fs">Full screen button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-build" role="switch" id="sw-ui-build"><label class="form-check-label" for="sw-ui-build">Build number</label></div>
-            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-menu" role="switch" id="sw-ui-menu"><label class="form-check-label" for="sw-ui-menu">Menu button (invisible but still tappable when off)</label></div>
+            <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-menu" role="switch" id="sw-ui-menu"><label class="form-check-label" for="sw-ui-menu">Menu button</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-unit" role="switch" id="sw-ui-unit"><label class="form-check-label" for="sw-ui-unit">Speed unit (km/h)</label></div>
             <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" data-setting="ui-hint" role="switch" id="sw-ui-hint"><label class="form-check-label" for="sw-ui-hint">Start hint</label></div>
             </div>
