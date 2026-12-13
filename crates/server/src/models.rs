@@ -75,12 +75,7 @@ impl Seg {
 }
 
 fn read(dir: &Path, file: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(dir.join(file)).map_err(|e| {
-        format!(
-            "Server lacks {file}: {e}",
-            file = file
-        )
-    })
+    std::fs::read(dir.join(file)).map_err(|e| format!("Server lacks {file}: {e}", file = file))
 }
 
 pub fn depth_spec(dir: &Path, d: &Depth) -> Result<NetSpec, String> {
