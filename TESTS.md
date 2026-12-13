@@ -184,8 +184,8 @@ Open the app, Settings, Development on, play a video in the Render view (or the 
 Send me: that line ("card x ms / CPU y ms, now on the ..."), and say whether turning and zooming feel smoother than in the build before (they should), and whether the picture looks right (surfaces closed, no black or missing areas, the rider arrow on top). Limit decided before: the card time is below the CPU time on a real card (if not, say which card), no error text.
 Also try Compute = CPU only (must draw on the CPU) and WebGPU only.
 
-## T30: the shipped cleaning network on your own clips
-Settings, Development, Cleaning network, "Load model file", choose `web/trained/fsd-cleaning-network.fsdclean` from the repository. Play your own walk or ride; the held-out score only appears after about 85 pairs. Send me the "near pairs" and "far pairs" lines: the model was trained on one third-party street video and three synthetic clips, so your clips show whether it carries over to other places.
+## T30: removed (13 Dec 2026)
+No cleaning network ships with the page any more; train one (or load your own file) in Development, Cleaning network.
 
 ## T31 Render view: cars from the newest picture, fewer smears, gap fill (12 Dec 2026)
 On the phone, Render view, Settings > Views > Render > "What is drawn": (1) turn "Cars, trucks and buses" off and on while a car is in view: the cars disappear and return; (2) rotate the scene: are there fewer stretched streaks than before, and is the picture too empty to be useful; (3) turn on "Fill gaps with the cleaning network": note the ms in the status line (development mode on) and whether it is usable on the phone; turn it off if it is too slow. Report screenshots.

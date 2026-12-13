@@ -6,7 +6,7 @@
 // Compute = WebGPU only (this sandbox has no threaded CPU worker build). Limits decided BEFORE the first run:
 //   F1: with the setting on and Compute = WebGPU the Render view's statistics say "now on the card" (it was forced to the CPU before)
 //   F2: render_pixels('gpu-fill') against render_pixels('cpu-fill') on the same memory: pixels lit on one side only <= 4 % of the lit pixels
-//   F3 (changed 13 Dec 2026, Biff: no 2D fill, holes stay open until a trained network with depth exists): the shipped network has no depth output, so the
+//   F3 (changed 13 Dec 2026, Biff: no 2D fill, holes stay open until a trained network with depth exists): no network is loaded here, so the
 //       fill adds NO lit pixels: with the fill on at most 0.5 % more lit pixels than without, on both sides (card and CPU)
 //   F4: mean absolute colour difference card-fill vs cpu-fill over pixels lit on both <= 14 (the age bias of the depth differs a little)
 //   F5: Compute = CPU only still draws on the CPU with the fill on
@@ -81,7 +81,7 @@ if (have) {
   const stat = async () => { await page.mouse.move(195, 400); for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 20); await page.waitForTimeout(2500); } await page.dispatchEvent('#menu-btn', 'click'); await page.dispatchEvent('[data-pane=dev]', 'click'); await page.waitForTimeout(1500); const t = await page.evaluate(() => (document.getElementById('stats')?.textContent.match(/Render triangles[^\n]*/) || [''])[0]); await page.keyboard.press('Escape'); return t; };
   const l1 = await stat();
   console.log('Compute WebGPU: ' + l1);
-  const f1 = /now on the card/.test(l1) && /cleaning network/.test(l1);
+  const f1 = /now on the card/.test(l1);
   console.log(f1 ? 'PASS F1' : 'FAIL F1'); ok = ok && f1;
   await page.evaluate(() => localStorage.setItem('fsd-compute', 'cpu'));
   await page.evaluate(async () => { const m = await import('./pkg-perception/birdseye_perception.js'); m.render_force && m.render_force('cpu'); });

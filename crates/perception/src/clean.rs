@@ -52,7 +52,7 @@ struct Clean {
     sent_to: u64,
     /// the server's own words about its training, from its last status
     server: String,
-    /// the user loaded a model file (or the server's network came in): the shipped network must never replace it
+    /// the user loaded a model file (or the server's network came in): a fetched network must never replace it
     chosen: bool,
 }
 
@@ -111,8 +111,6 @@ pub(crate) fn work_w() -> usize {
 pub(crate) fn needs_classes() -> bool {
     with(|c| c.net.steps > 0 && c.net.cin() > birdseye_core::cleantrain::CH_IN_V1)
 }
-/// The cleaning network we trained, served and kept like the depth graphs (manifest, sha256, kept in the browser): `fetch_weights`.
-const SHIPPED: &str = "pkg-perception/fsd-cleaning-network.fsdclean";
 
 thread_local! {
     static FILL_MS: Cell<f64> = const { Cell::new(0.0) };
@@ -132,28 +130,20 @@ fn has_model() -> bool {
     with(|c| c.net.steps > 0)
 }
 
-/// Loads the model for the live gap fill when none is in memory (setting switched on): the one that ships with the page, or, when the
-/// training runs on the remote server (setting "cleanwhere"), the server's current network. Errors are shown; nothing else is used.
+/// Fetches the compute server's current network for the live fill when training runs there (setting "cleanwhere") and none is in memory.
+/// With training on this device nothing is fetched: the network is the one the user trained or loaded ("Load model file"); no network is
+/// shipped with the page. Errors are shown.
 pub(crate) fn ensure_model() {
-    if has_model() || LOADING.with(Cell::get) || with(|c| c.chosen || c.running) {
+    if has_model() || LOADING.with(Cell::get) || with(|c| c.chosen || c.running) || !server_mode() {
         return;
     }
     LOADING.with(|l| l.set(true));
-    let server = server_mode();
     wasm_bindgen_futures::spawn_local(async move {
-        let res = if server {
-            server_weights(None).await
-        } else {
-            crate::fetch_weights(SHIPPED).await.map_err(|e| err_text(&e)).map(Some)
-        };
+        let res = server_weights(None).await;
         LOADING.with(|l| l.set(false));
-        let from = if server { "the remote server" } else { "the page" };
         match res {
             Ok(Some(b)) => match Net::from_bytes(&b) {
-                Ok(n) if server && n.steps == 0 => crate::status(
-                    "Server network not trained yet. Start training.",
-                    true,
-                ),
+                Ok(n) if n.steps == 0 => crate::status("Server network not trained yet. Start training.", true),
                 Ok(n) => {
                     let steps = n.steps;
                     // a model the user loaded (or a training that started) while this was downloading wins
@@ -164,19 +154,13 @@ pub(crate) fn ensure_model() {
                         c.net = n;
                         c.gpu = None;
                     });
-                    crate::status(
-                        &format!("Cleaning network: {steps} steps, from {from}."),
-                        false,
-                    );
+                    crate::status(&format!("Cleaning network: {steps} steps, from the remote server."), false);
                     crate::render::redraw();
                 }
                 Err(e) => crate::status(&format!("Cleaning file unusable: {e}"), true),
             },
             Ok(None) => {}
-            Err(e) => crate::status(
-                &format!("Cleaning network not loaded from {from}: {e}"),
-                true,
-            ),
+            Err(e) => crate::status(&format!("Cleaning network not loaded from the remote server: {e}"), true),
         }
     });
 }
@@ -197,7 +181,13 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
                 Err("The loaded cleaning network has 0 steps: the fill starts when it is trained.".into())
             };
         }
-        return Err("The cleaning network is still loading, or has no model.".into());
+        return if server_mode() {
+            Err("The cleaning network is still loading from the server, or the server has none.".into())
+        } else if FILL_NOTE.with(|n| n.replace(true)) {
+            Ok(None)
+        } else {
+            Err("No trained cleaning network: train one or load a model file (Development, Cleaning network). Holes stay open until then.".into())
+        };
     }
     let t0 = now();
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
@@ -1123,7 +1113,7 @@ pub(crate) fn init() {
 mod fill_tests {
     use super::*;
 
-    /// A drawn blob (ellipse) on a 1600 x 900 picture with the shipped net, as `fill_gaps` sees a render.
+    /// A drawn blob (ellipse) on a 1600 x 900 picture with a network of the first shape (no depth output), as `fill_gaps` sees a render.
     fn blob() -> (Vec<u8>, Vec<f32>, usize, usize) {
         let (w, h) = (1600usize, 900usize);
         let mut px = vec![0u8; w * h * 4];
@@ -1147,10 +1137,7 @@ mod fill_tests {
     // picture no pixel that was undrawn changes, and no drawn pixel changes either.
     #[test]
     fn the_open_space_around_the_scene_stays_empty() {
-        let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
-            "../../../web/trained/fsd-cleaning-network.fsdclean"
-        ))
-        .expect("shipped model");
+        let net = birdseye_core::cleantrain::Net::from_layers(birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1));
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
         fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
@@ -1200,14 +1187,11 @@ mod hole_tests {
     }
 
     // Biff (13 Dec 2026): no flat 2D fill, holes stay open until a trained network with a depth output fills them with polygons.
-    // Limit: with the shipped network (no depth output) a drawn picture with a 70 x 50 pixel hole keeps every hole pixel undrawn, no
+    // Limit: with a network of the first shape (no depth output) a drawn picture with a 70 x 50 pixel hole keeps every hole pixel undrawn, no
     // drawn pixel changes, and no geometry comes back.
     #[test]
     fn a_hole_stays_open_without_a_network_that_has_depth() {
-        let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
-            "../../../web/trained/fsd-cleaning-network.fsdclean"
-        ))
-        .expect("shipped model");
+        let net = birdseye_core::cleantrain::Net::from_layers(birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1));
         let (w, h) = (200, 120);
         let mut px = vec![0u8; w * h * 4];
         for o in 0..w * h {

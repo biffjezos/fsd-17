@@ -56,7 +56,7 @@ The picture shows four held-out pairs (never trained on) after only 600 training
 
 The limit set before the run (at most 0.90 of the raw error, i.e. 21.4) is missed narrowly at 600 steps (21.5) and met at 1,500 (19.1).
 
-**Longer training with the triangle surfaces and far pairs (12 Dec 2026, 3,500 CPU steps, 212 pairs from three synthetic clips and one real street video; 160 for training, 40 held out; the model file is `web/trained/fsd-cleaning-network.fsdclean`, 132 KB, load it with "Load model file"):**
+**Longer training with the triangle surfaces and far pairs (12 Dec 2026, 3,500 CPU steps, 212 pairs from three synthetic clips and one real street video; 160 for training, 40 held out; that model file was removed on 13 Dec 2026: it had no depth output and only served the old 2D fill):**
 
 | held-out colour error (0..255) | raw render | cleaned (300 steps) | cleaned (3,500 steps) |
 |---|---|---|---|
