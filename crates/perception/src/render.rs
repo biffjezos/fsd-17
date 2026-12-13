@@ -158,7 +158,8 @@ thread_local! {
 }
 
 /// The virtual camera the user moves with the fingers: it orbits the rider. `yaw_off` is relative to the rider's heading (0 = rider-up,
-/// 180 = looking back), `tilt` is the angle below the horizon (90 = straight down), `dist` the distance to the rider in metres.
+/// 180 = looking back), `tilt` is the angle of the viewing axis below the horizon (90 = straight down, 0 = level, negative = looking up
+/// into the sky), `dist` the distance to the rider in metres.
 struct View {
     yaw_off: f64,
     tilt: f64,
@@ -171,6 +172,9 @@ const DEF_TILT: f64 = 22.0;
 const DEF_DIST: f64 = 8.0;
 const MIN_DIST: f64 = 3.0;
 const MAX_DIST: f64 = 45.0;
+/// How far the viewing axis may turn: straight down to almost straight up (the tall walls and the sky above the street).
+const TILT_MIN: f64 = -85.0;
+const TILT_MAX: f64 = 89.0;
 
 impl Default for View {
     fn default() -> Self {
@@ -837,7 +841,7 @@ fn pointer_move(e: &web_sys::PointerEvent) {
         match (old.len(), now.len()) {
             (1, 1) => {
                 v.yaw_off -= (x - old[0].1) * 0.4;
-                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(15.0, 89.0);
+                v.tilt = (v.tilt + (y - old[0].2) * 0.3).clamp(TILT_MIN, TILT_MAX);
             }
             (n, k) if n >= 2 && k >= 2 => {
                 let (a0, b0, a1, b1) = (old[0], old[1], now[0], now[1]);
@@ -967,6 +971,9 @@ pub fn redraw() {
     }
 }
 
+/// The lowest the user's camera goes above the ground (about the height of a rider's eyes).
+const EYE_M: f64 = 1.4;
+
 /// The orbiting camera of the user's view.
 struct Cam {
     /// camera position (x, y up, z) in the world, ground at y = 0
@@ -982,15 +989,19 @@ struct Cam {
 }
 
 impl Cam {
+    /// `tilt_deg` is the pitch of the viewing axis below the horizon. From straight down to level the camera orbits the rider at `dist`
+    /// and looks at them, as before. Below the horizon (negative) the camera stays where the level view puts it, at least `EYE_M` above
+    /// the ground, and only the axis turns up: the view rotates, it never goes under the ground.
     fn new(target: [f64; 2], yaw_deg: f64, tilt_deg: f64, dist: f64, w: f64, h: f64) -> Self {
         let (s, c) = yaw_deg.to_radians().sin_cos();
         let fh = [s, c];
         let (st, ct) = tilt_deg.to_radians().sin_cos();
+        let (sp, cp) = tilt_deg.max(0.0).to_radians().sin_cos();
         Self {
             c: [
-                target[0] - ct * dist * fh[0],
-                st * dist,
-                target[1] - ct * dist * fh[1],
+                target[0] - cp * dist * fh[0],
+                (sp * dist).max(EYE_M),
+                target[1] - cp * dist * fh[1],
             ],
             fh,
             rh: [c, -s],
@@ -1390,4 +1401,62 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
     }
     #[cfg(not(feature = "gpu"))]
     Err(JsValue::from_str("this build has no WebGPU"))
+}
+
+#[cfg(test)]
+mod cam_tests {
+    use super::*;
+
+    fn on_screen(cam: &Cam, p: [f64; 3], w: f64, h: f64) -> bool {
+        cam.project(p[0], p[1], p[2])
+            .is_some_and(|(x, y, _)| x >= 0.0 && x <= w && y >= 0.0 && y <= h)
+    }
+
+    // Biff: "I must be able to rotate the view axis so far that I can see all the rendered patches up into the sky".
+    // Limits written before the change: a point on a wall 15 m up and 10 m ahead of the rider is on the screen at some tilt in the
+    // allowed range, and is NOT at any tilt the old range (15..89) allowed; the camera never goes lower than EYE_M; the default
+    // orbit (tilt 22, 8 m) is where it was.
+    #[test]
+    fn the_view_can_look_up_at_a_tall_wall_and_the_old_range_could_not() {
+        let (w, h) = (1453.0, 669.0);
+        let wall = [0.0, 15.0, 10.0]; // yaw 0 looks along +z
+        let seen = |t: f64| on_screen(&Cam::new([0.0, 0.0], 0.0, t, 8.0, w, h), wall, w, h);
+        assert!(
+            (0..=104).any(|i| seen(TILT_MIN + i as f64 * 1.67)),
+            "no tilt in the new range shows the wall top"
+        );
+        assert!(
+            (15..=89).all(|t| !seen(t as f64)),
+            "the old range already showed it, so the test proves nothing"
+        );
+    }
+
+    #[test]
+    fn the_camera_never_goes_under_eye_height_and_the_default_view_is_unchanged() {
+        for t in (-85..=89).step_by(4) {
+            for d in [3.0, 8.0, 45.0] {
+                let c = Cam::new([0.0, 0.0], 30.0, t as f64, d, 800.0, 600.0);
+                assert!(
+                    c.c[1] >= EYE_M - 1e-12,
+                    "tilt {t} dist {d}: camera at {}",
+                    c.c[1]
+                );
+            }
+        }
+        let c = Cam::new([0.0, 0.0], 0.0, DEF_TILT, DEF_DIST, 800.0, 600.0);
+        let (st, ct) = DEF_TILT.to_radians().sin_cos();
+        assert!((c.c[1] - st * DEF_DIST).abs() < 1e-12 && (c.c[2] + ct * DEF_DIST).abs() < 1e-12);
+    }
+
+    #[test]
+    fn looking_up_moves_the_horizon_down_the_screen_continuously() {
+        // a far point at the camera's own height: its screen row falls as the axis turns up
+        let row = |t: f64| {
+            Cam::new([0.0, 0.0], 0.0, t, 8.0, 800.0, 600.0)
+                .project(0.0, EYE_M, 60.0)
+                .map(|p| p.1)
+        };
+        let (a, b, c) = (row(0.0).unwrap(), row(-20.0).unwrap(), row(-40.0).unwrap());
+        assert!(a < b && b < c, "{a} {b} {c}");
+    }
 }
