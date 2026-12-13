@@ -60,6 +60,8 @@ jobs:
           cp index.html .nojekyll _site/
           cp web/*.html web/sw.js web/cpu.js web/icons.css web/icons.woff2 _site/web/
           cp -r web/pkg web/pkg-perception web/pkg-mt web/pkg-sw web/vendor _site/web/
+          sed -i "s/__BUILD__/${GITHUB_SHA::7}/" _site/web/sw.js
+          grep -q "BUILD = '${GITHUB_SHA::7}'" _site/web/sw.js
           # every file the page fetches by name must be in the site: a missing one is a 404 for the user, not a build error
           test -f _site/web/pkg-perception/fsd-cleaning-network-random.fsdclean
       - uses: actions/configure-pages@v5
