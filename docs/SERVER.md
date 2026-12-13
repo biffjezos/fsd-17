@@ -8,23 +8,9 @@ Checked here (CPU only, no card in the sandbox): the token and origin rules, the
 The page has a client now (Development, Compute = Remote server; address and token fields, `crates/perception/src/remote.rs`), tested against the real server process on the CPU (`tools/test_remote.mjs`).
 **NOT checked: any graphics card (CUDA, TensorRT, ROCm ...), the Docker image, the image workflow, a vast.ai rental, https through vast.ai's tunnel, a phone talking to the server (cross-origin, mixed content), the upload time on a mobile connection.**
 
-## Settings (environment variables; the ones that matter have no default)
+## Settings
 
-| variable | meaning |
-|---|---|
-| `FSD_TOKEN` | the one token, at least 32 characters (`openssl rand -hex 32`); the server does not start without it |
-| `FSD_ORIGIN` | the page's origin, `https://biffjezos.github.io` (several: comma separated). Any other origin is refused, with or without the token |
-| `FSD_BACKEND` | `own` (the app's own CPU engine) or `ort:<provider>[,<provider>...]` (ONNX Runtime) |
-| `FSD_MODELS` | folder with the network files (`scripts/fetch-models.sh` fills it) |
-| `ORT_DYLIB_PATH` | the ONNX Runtime library file, for `ort:` |
-| `FSD_ADDR` | listen address, default `0.0.0.0:8080` |
-| `FSD_PRELOAD` | networks to build at start, `outdoor-small-266,192x384`; a card that does not work stops the start here instead of at the first picture |
-| `FSD_TUNNEL` | image only: `quick` starts a Cloudflare quick tunnel and prints its https address; stops the container when it cannot (see `scripts/start.sh`) |
-| `FSD_CONCURRENCY` | pictures at once, default 1 |
-| `FSD_TRAIN_DIR` | (optional) turns on training of the cleaning network on this machine; the folder where its weights (`cleaning-network.fsdclean`) are kept and read back at the next start. Without it the training routes answer 404 "training is not enabled" |
-| `FSD_TRAIN_DEVICE` | `cuda`, `gpu` or `cpu`: where the cleaning-network steps run. `cuda` (the image's default) uses the same kernels written in CUDA C (`crates/cudatrain`, compiled by NVRTC at start; needs `libcuda.so.1` from the host driver and `libnvrtc.so.12`). `gpu` (the code's default when unset) uses the page's WGSL kernels (`crates/gputrain`) through Vulkan; there the instance needs `NVIDIA_DRIVER_CAPABILITIES=all` (the start script says if `libGLX_nvidia.so.0` is missing). A machine without the chosen card stops at start with the reason, it never trains on the CPU instead |
-| `FSD_TRAIN_RING_MB` | memory for the training pairs, default 512 |
-| `FSD_ORT_STRICT` | `1` = an operator the card does not have is an error, not ONNX Runtime's own CPU code |
+All of them, with their values and defaults: [SERVER_SETTINGS.md](SERVER_SETTINGS.md).
 
 No fallback anywhere: a backend or provider that cannot start stops the server (`ort:cuda` on a machine without CUDA exits with an error and never serves from the CPU); a missing network file is an error naming the file.
 
