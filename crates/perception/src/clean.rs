@@ -52,6 +52,8 @@ struct Clean {
     sent_to: u64,
     /// the server's own words about its training, from its last status
     server: String,
+    /// the user loaded a model file (or the server's network came in): the shipped network must never replace it
+    chosen: bool,
 }
 
 thread_local! {
@@ -72,6 +74,7 @@ thread_local! {
         remote: false,
         sent_to: 0,
         server: String::new(),
+        chosen: false,
     });
     static GPU_BUSY: Cell<bool> = const { Cell::new(false) };
 }
@@ -117,6 +120,8 @@ const SHIPPED: &str = "pkg-perception/fsd-cleaning-network.fsdclean";
 thread_local! {
     static FILL_MS: Cell<f64> = const { Cell::new(0.0) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
+    /// the 0-step message was shown (it is shown once)
+    static FILL_NOTE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Milliseconds the last fill took (0 = none yet).
@@ -131,7 +136,7 @@ fn has_model() -> bool {
 /// Loads the model for the live gap fill when none is in memory (setting switched on): the one that ships with the page, or, when the
 /// training runs on the remote server (setting "cleanwhere"), the server's current network. Errors are shown; nothing else is used.
 pub(crate) fn ensure_model() {
-    if has_model() || LOADING.with(Cell::get) {
+    if has_model() || LOADING.with(Cell::get) || with(|c| c.chosen || c.running) {
         return;
     }
     LOADING.with(|l| l.set(true));
@@ -152,6 +157,10 @@ pub(crate) fn ensure_model() {
                 ),
                 Ok(n) => {
                     let steps = n.steps;
+                    // a model the user loaded (or a training that started) while this was downloading wins
+                    if with(|c| c.chosen || c.running) {
+                        return;
+                    }
                     with(|c| {
                         c.net = n;
                         c.gpu = None;
@@ -178,6 +187,14 @@ pub(crate) fn ensure_model() {
 pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result<(), String> {
     if !has_model() {
         ensure_model();
+        // a network the user loaded that has no training yet is not "loading": say so once, not at every drawing
+        if with(|c| c.chosen || c.running) {
+            return if FILL_NOTE.with(|n| n.replace(true)) {
+                Ok(())
+            } else {
+                Err("The loaded cleaning network has 0 steps: the fill starts when it is trained.".into())
+            };
+        }
         return Err("The cleaning network is still loading, or has no model.".into());
     }
     let t0 = now();
@@ -572,6 +589,7 @@ async fn poll(last_write: &mut u64) -> Result<(), String> {
             let got = n.steps;
             with(|c| {
                 c.net = n;
+                c.chosen = true;
                 c.gpu = None;
                 preview(c, &c.net.params);
             });
@@ -958,6 +976,7 @@ fn load_file(bytes: &[u8]) {
             let steps = n.steps;
             with(|c| {
                 c.net = n;
+                c.chosen = true;
                 c.gpu = None;
                 c.loss = 0.0;
                 // the loaded model scored on the held-out pairs collected so far (so two files can be compared on the same pairs)
