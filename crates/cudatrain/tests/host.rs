@@ -14,13 +14,20 @@ type Launch =
     unsafe extern "C" fn(i32, u32, u32, Uni, *mut f32, *mut f32, *mut f32, *mut f32, *mut f32);
 
 struct Host {
-    _lib: libloading::Library,
     run: Launch,
 }
+
+/// The two tests run on two threads of one process: the library is built and loaded once, and its thread variables are per thread.
+static LIB: std::sync::OnceLock<(libloading::Library, Launch)> = std::sync::OnceLock::new();
 
 struct HostBuf(UnsafeCell<Vec<f32>>);
 
 fn build_host() -> Host {
+    let (_, run) = LIB.get_or_init(compile_host);
+    Host { run: *run }
+}
+
+fn compile_host() -> (libloading::Library, Launch) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cuda-host");
     std::fs::create_dir_all(&dir).unwrap();
     let mut cases = String::new();
@@ -30,7 +37,7 @@ fn build_host() -> Host {
     let src = format!(
         "#include <math.h>\n\
          struct dim3_ {{ unsigned x, y, z; }};\n\
-         static dim3_ blockIdx, blockDim, threadIdx;\n\
+         static thread_local dim3_ blockIdx, blockDim, threadIdx;\n\
          #define __global__\n#define __device__\n\
          {}\n\
          extern \"C\" void run_kernel(int which, unsigned grid, unsigned block, U u, float* A, float* B, float* C, float* D, float* E) {{\n\
@@ -67,7 +74,7 @@ fn build_host() -> Host {
     unsafe {
         let lib = libloading::Library::new(&so).unwrap();
         let run: Launch = *lib.get::<Launch>(b"run_kernel").unwrap();
-        Host { _lib: lib, run }
+        (lib, run)
     }
 }
 
