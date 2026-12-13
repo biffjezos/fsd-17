@@ -618,7 +618,11 @@ pub fn clean_whole_rgbd(layers: &[Layer], params: &[f32], s: &Sample) -> (Vec<u8
     }
     let y = fast::infer(layers, params, &x, 1, p);
     let mut out = vec![0u8; s.w * s.h * 3];
-    let mut depth = if co > 3 { vec![0u8; s.w * s.h] } else { Vec::new() };
+    let mut depth = if co > 3 {
+        vec![0u8; s.w * s.h]
+    } else {
+        Vec::new()
+    };
     for yy in 0..s.h {
         for xx in 0..s.w {
             let i = yy * s.w + xx;
@@ -628,8 +632,8 @@ pub fn clean_whole_rgbd(layers: &[Layer], params: &[f32], s: &Sample) -> (Vec<u8
                     (base[c] + y[c * p * p + yy * p + xx] * 255.0).clamp(0.0, 255.0) as u8;
             }
             if co > 3 {
-                depth[i] = (s.depth[i] as f32 + y[3 * p * p + yy * p + xx] * 255.0).clamp(0.0, 255.0)
-                    as u8;
+                depth[i] = (s.depth[i] as f32 + y[3 * p * p + yy * p + xx] * 255.0)
+                    .clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -716,12 +720,12 @@ mod tests {
         n.layers = layers.clone();
         let m = Net::from_bytes(&n.to_bytes()).expect("a different width and depth loads");
         assert_eq!((m.layers.len(), m.params.len()), (3, param_count(&layers)));
-        // broken stacks: not chained, wrong last layer, too wide, a single layer
+        // broken stacks: not chained, a last layer that is neither 3 colours nor 3 colours and a depth, too wide, a single layer
         for bad in 0..4 {
             let mut l = layers.clone();
             match bad {
                 0 => l[1].cin = 60,
-                1 => l[2].cout = 4,
+                1 => l[2].cout = 5,
                 2 => l[0].cout = 1000,
                 _ => l.truncate(1),
             }
@@ -808,12 +812,23 @@ mod tests {
             net.train_step((&x, &t, &m), 3e-3);
         }
         let (w, h, r, d, t) = synthetic_pair(3);
-        let s = Sample { seq: 0, far: false, w, h, render: r, depth: d, truth: t };
+        let s = Sample {
+            seq: 0,
+            far: false,
+            w,
+            h,
+            render: r,
+            depth: d,
+            truth: t,
+        };
         let (_, depth) = clean_whole_rgbd(&net.layers, &net.params, &s);
         assert_eq!(depth.len(), w * h);
         let mean_err =
             depth.iter().map(|&v| (v as f32 - 130.0).abs()).sum::<f32>() / depth.len() as f32;
-        assert!(mean_err < 10.0, "the depth is {mean_err} away from the true 130 on average");
+        assert!(
+            mean_err < 10.0,
+            "the depth is {mean_err} away from the true 130 on average"
+        );
     }
 
     #[test]

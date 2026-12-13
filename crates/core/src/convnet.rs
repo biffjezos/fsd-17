@@ -627,9 +627,24 @@ mod tests {
     #[test]
     fn a_net_with_a_depth_output_trains_and_the_fast_path_agrees() {
         let layers = [
-            Layer { cin: 3, cout: 4, relu: true, dil: 1 },
-            Layer { cin: 4, cout: 4, relu: true, dil: 2 },
-            Layer { cin: 4, cout: 4, relu: false, dil: 1 },
+            Layer {
+                cin: 3,
+                cout: 4,
+                relu: true,
+                dil: 1,
+            },
+            Layer {
+                cin: 4,
+                cout: 4,
+                relu: true,
+                dil: 2,
+            },
+            Layer {
+                cin: 4,
+                cout: 4,
+                relu: false,
+                dil: 1,
+            },
         ];
         let (b, p) = (2, 8);
         let (start, x, t, m) = toy_problem(&layers, b, p, 5);
@@ -637,19 +652,62 @@ mod tests {
         let (mut pa, mut pb) = (start.clone(), start.clone());
         let (mut aa, mut ab) = (Adam::new(pa.len()), Adam::new(pb.len()));
         for _ in 0..5 {
-            train_step(&layers, &mut pa, &mut aa, (&x, &t, &m), Loss::L2, 3e-3, b, p);
-            fast::train_step(&layers, &mut pb, &mut ab, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+            train_step(
+                &layers,
+                &mut pa,
+                &mut aa,
+                (&x, &t, &m),
+                Loss::L2,
+                3e-3,
+                b,
+                p,
+            );
+            fast::train_step(
+                &layers,
+                &mut pb,
+                &mut ab,
+                (&x, &t, &m),
+                Loss::L2,
+                3e-3,
+                b,
+                p,
+            );
         }
-        let worst = pa.iter().zip(&pb).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let worst = pa
+            .iter()
+            .zip(&pb)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 1e-4, "fast and plain differ by {worst}");
         let mut params = start;
         let mut adam = Adam::new(params.len());
-        let first = train_step(&layers, &mut params, &mut adam, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+        let first = train_step(
+            &layers,
+            &mut params,
+            &mut adam,
+            (&x, &t, &m),
+            Loss::L2,
+            3e-3,
+            b,
+            p,
+        );
         let mut last = first;
         for _ in 0..40 {
-            last = train_step(&layers, &mut params, &mut adam, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+            last = train_step(
+                &layers,
+                &mut params,
+                &mut adam,
+                (&x, &t, &m),
+                Loss::L2,
+                3e-3,
+                b,
+                p,
+            );
         }
-        assert!(last < 0.7 * first, "the loss did not fall: {first} -> {last}");
+        assert!(
+            last < 0.7 * first,
+            "the loss did not fall: {first} -> {last}"
+        );
     }
 
     /// Adam on a toy problem makes the loss fall.
