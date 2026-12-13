@@ -1332,6 +1332,24 @@ fn fill_mesh(g: &crate::clean::FillGeom, cam: &Cam, gy: f64) -> Mesh {
     mesh
 }
 
+/// Draws the polygons of a fill into the picture the network just looked at (`px` colours, `zb` view distances, both `w` x `h`), so the
+/// hole is closed in this drawing and not only in the next one. Real surfaces nearer than the fill stay on top.
+fn paint_fill(px: &mut Vec<u8>, zb: &mut Vec<f32>, (w, h): (usize, usize), g: &crate::clean::FillGeom, cam: &Cam) {
+    let Some(gy) = MEM.with(|m| m.borrow().as_ref().map(|mem| mem.grid.ground_y as f64)) else { return };
+    let mesh = fill_mesh(g, cam, gy);
+    if mesh.is_empty() {
+        return;
+    }
+    let mut ras = Raster::from_parts(w, h, std::mem::take(px), std::mem::take(zb));
+    let proj = |q: [f32; 3]| -> Option<[f32; 3]> {
+        let (sx, sy, fwd) = cam.project(q[0] as f64, q[1] as f64 - gy, q[2] as f64)?;
+        Some([sx as f32, sy as f32, fwd as f32])
+    };
+    ras.mesh(0, FILL_SHADE, &mesh, &proj);
+    *px = ras.px;
+    *zb = ras.zb;
+}
+
 /// Keeps the polygons of one drawing's fill (see `fill_mesh`), seen from `cam`.
 fn store_fill(geom: Option<crate::clean::FillGeom>, cam: &Cam) {
     let Some(g) = geom else { return };
@@ -1420,7 +1438,12 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
         let mut geom = None;
         if fill {
             match crate::clean::fill_gaps(&mut ras.px, &ras.zb, wi, hi) {
-                Ok(g) => geom = g,
+                Ok(g) => {
+                    if let Some(f) = &g {
+                        paint_fill(&mut ras.px, &mut ras.zb, (wi, hi), f, &cam);
+                    }
+                    geom = g;
+                }
                 Err(e) => crate::status(&e, true),
             }
         }
@@ -1455,9 +1478,14 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -
                     Ok::<_, String>((px, zb))
                 };
                 match read.await {
-                    Ok((mut px, zb)) => {
+                    Ok((mut px, mut zb)) => {
                         match crate::clean::fill_gaps(&mut px, &zb, wi, hi) {
-                            Ok(g) => store_fill(g, &cam),
+                            Ok(g) => {
+                                if let Some(f) = &g {
+                                    paint_fill(&mut px, &mut zb, (wi, hi), f, &cam);
+                                }
+                                store_fill(g, &cam)
+                            }
                             Err(e) => crate::status(&e, true),
                         }
                         if ON.with(Cell::get) {

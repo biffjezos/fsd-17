@@ -119,6 +119,8 @@ thread_local! {
     static LOADING: Cell<bool> = const { Cell::new(false) };
     /// the 0-step message was shown (it is shown once)
     static FILL_NOTE: Cell<bool> = const { Cell::new(false) };
+    /// the "no depth output" message was shown (once)
+    static NO_DEPTH_NOTE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Milliseconds the last fill took (0 = none yet).
@@ -199,6 +201,14 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
     }
     let t0 = now();
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
+    // a network without a depth output cannot make polygons, and holes are not painted flat: they stay open until a net with depth is trained
+    if layers.last().is_some_and(|l| l.cout < 4) && !crate::settings::on("cleanseen") {
+        return if NO_DEPTH_NOTE.with(|n| n.replace(true)) {
+            Ok(None)
+        } else {
+            Err("The loaded cleaning network has no depth output, so it cannot fill holes with polygons. Holes stay open until a network with depth is trained.".into())
+        };
+    }
     let geom = fill_with(px, zb, w, h, &layers, &params, crate::settings::on("cleanseen"));
     FILL_MS.with(|m| m.set(now() - t0));
     Ok(geom)
@@ -313,47 +323,39 @@ fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], pa
     // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
     let geom = fill_geometry((w, h), (lw, lh), &has, &zc, &out, &dout, |o| px[o * 4 + 3] > 0, &open);
+    // Holes are NOT painted here: a 2D picture in a hole is a smooth stand-in, not the realistic surface the network is for. A hole is
+    // filled only as polygons (`geom`, drawn by the Render view) and only by a network that has a depth output; otherwise it stays open.
+    // `seen` (setting "cleanseen") only corrects pixels that already have a surface.
     for y in 0..h {
+        if !seen {
+            break;
+        }
         let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
         let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
         let y1 = (y0 + 1).min(lh - 1);
         for x in 0..w {
             let o = y * w + x;
-            let drawn = px[o * 4 + 3] > 0;
-            if drawn && !seen {
+            if px[o * 4 + 3] == 0 {
                 continue;
             }
             let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
             let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(lw - 1);
-            if !drawn && open[o] {
-                continue;
-            }
-            if drawn {
-                // the net's correction of this picture: its colour minus the render's, over the cells that have a render
-                let corners = [(x0, y0, (1.0 - ax) * (1.0 - ay)), (x1, y0, ax * (1.0 - ay)), (x0, y1, (1.0 - ax) * ay), (x1, y1, ax * ay)];
-                let wsum: f32 = corners.iter().filter(|c| has[c.1 * lw + c.0]).map(|c| c.2).sum();
-                if wsum <= 1e-4 {
-                    continue;
-                }
-                for c in 0..3 {
-                    let d: f32 = corners
-                        .iter()
-                        .filter(|k| has[k.1 * lw + k.0])
-                        .map(|k| (out[(k.1 * lw + k.0) * 3 + c] as f32 - s.render[(k.1 * lw + k.0) * 4 + c] as f32) * k.2)
-                        .sum::<f32>()
-                        / wsum;
-                    px[o * 4 + c] = (px[o * 4 + c] as f32 + d).clamp(0.0, 255.0) as u8;
-                }
+            // the net's correction of this picture: its colour minus the render's, over the cells that have a render
+            let corners = [(x0, y0, (1.0 - ax) * (1.0 - ay)), (x1, y0, ax * (1.0 - ay)), (x0, y1, (1.0 - ax) * ay), (x1, y1, ax * ay)];
+            let wsum: f32 = corners.iter().filter(|c| has[c.1 * lw + c.0]).map(|c| c.2).sum();
+            if wsum <= 1e-4 {
                 continue;
             }
             for c in 0..3 {
-                let v = |xx: usize, yy: usize| out[(yy * lw + xx) * 3 + c] as f32;
-                let top = v(x0, y0) * (1.0 - ax) + v(x1, y0) * ax;
-                let bot = v(x0, y1) * (1.0 - ax) + v(x1, y1) * ax;
-                px[o * 4 + c] = (top * (1.0 - ay) + bot * ay) as u8;
+                let d: f32 = corners
+                    .iter()
+                    .filter(|k| has[k.1 * lw + k.0])
+                    .map(|k| (out[(k.1 * lw + k.0) * 3 + c] as f32 - s.render[(k.1 * lw + k.0) * 4 + c] as f32) * k.2)
+                    .sum::<f32>()
+                    / wsum;
+                px[o * 4 + c] = (px[o * 4 + c] as f32 + d).clamp(0.0, 255.0) as u8;
             }
-            px[o * 4 + 3] = 255;
         }
     }
     // the kind of surface was only the net's input: the picture is opaque
@@ -1232,10 +1234,11 @@ mod hole_tests {
         assert!(super::fill_geometry((w, h), (lw, lh), &has, &zc, &out, &[], drawn, &open).is_none());
     }
 
-    // Biff: every hole inside the scene is closed, however large. Limit: a drawn picture with a 70 x 50 pixel hole in the middle has no
-    // undrawn pixel left afterwards, and the picture's border region is unchanged.
+    // Biff (13 Dec 2026): no flat 2D fill, holes stay open until a trained network with a depth output fills them with polygons.
+    // Limit: with the shipped network (no depth output) a drawn picture with a 70 x 50 pixel hole keeps every hole pixel undrawn, no
+    // drawn pixel changes, and no geometry comes back.
     #[test]
-    fn a_large_hole_inside_the_scene_is_filled_completely() {
+    fn a_hole_stays_open_without_a_network_that_has_depth() {
         let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
             "../../../web/trained/fsd-cleaning-network.fsdclean"
         ))
@@ -1251,13 +1254,9 @@ mod hole_tests {
         }
         let zb = vec![5.0f32; w * h];
         let before = px.clone();
-        fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
-        assert!((0..w * h).all(|o| px[o * 4 + 3] > 0), "a hole pixel is still empty");
-        for o in 0..w * h {
-            if before[o * 4 + 3] > 0 {
-                assert_eq!(&before[o * 4..o * 4 + 3], &px[o * 4..o * 4 + 3], "a drawn pixel changed");
-            }
-        }
+        let geom = fill_with(&mut px, &zb, w, h, &net.layers, &net.params, false);
+        assert!(geom.is_none(), "a network without depth made geometry");
+        assert_eq!(before, px, "a pixel changed: the hole must stay open");
     }
 }
 

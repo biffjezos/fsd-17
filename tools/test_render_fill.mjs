@@ -6,7 +6,8 @@
 // Compute = WebGPU only (this sandbox has no threaded CPU worker build). Limits decided BEFORE the first run:
 //   F1: with the setting on and Compute = WebGPU the Render view's statistics say "now on the card" (it was forced to the CPU before)
 //   F2: render_pixels('gpu-fill') against render_pixels('cpu-fill') on the same memory: pixels lit on one side only <= 4 % of the lit pixels
-//   F3: the fill did something: more lit pixels with the fill than without, on both sides (card and CPU), by at least 5 %
+//   F3 (changed 13 Dec 2026, Biff: no 2D fill, holes stay open until a trained network with depth exists): the shipped network has no depth output, so the
+//       fill adds NO lit pixels: with the fill on at most 0.5 % more lit pixels than without, on both sides (card and CPU)
 //   F4: mean absolute colour difference card-fill vs cpu-fill over pixels lit on both <= 14 (the age bias of the depth differs a little)
 //   F5: Compute = CPU only still draws on the CPU with the fill on
 //   F6: no page errors
@@ -72,7 +73,7 @@ if (have) {
     const f2 = either > 0 && only / either <= 0.04, f4 = mean >= 0 && mean <= 14;
     console.log(`card-fill vs cpu-fill: lit ${either}, one side only ${only} (${(100 * only / Math.max(either, 1)).toFixed(1)} %) ${f2 ? 'PASS' : 'FAIL'} F2; mean colour difference ${mean.toFixed(2)} ${f4 ? 'PASS' : 'FAIL'} F4`);
     const gain = (k) => lit(px[k + '-fill']) / Math.max(lit(px[k]), 1) - 1;
-    const f3 = gain('cpu') >= 0.05 && gain('gpu') >= 0.05;
+    const f3 = gain('cpu') <= 0.005 && gain('gpu') <= 0.005;
     console.log(`fill gain: cpu ${(100 * gain('cpu')).toFixed(1)} %, card ${(100 * gain('gpu')).toFixed(1)} % ${f3 ? 'PASS' : 'FAIL'} F3`);
     ok = ok && f2 && f3 && f4;
   } else ok = false;
