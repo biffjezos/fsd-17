@@ -329,6 +329,7 @@ Data findings: HF `ThankGod/mapillary_traffic_sign_dataset` (original MTSD is re
 - A very long heredoc containing JavaScript template strings tripped the tool safety check once; write such files with the file tool.
 
 ## Deployment (Biff's rules)
+- **STANDING RULE (Biff, 13 Dec 2026, shouted three times): ALWAYS MERGE INTO `dev` WHEN THE BUILD WAS SUCCESSFUL. Do it myself, without asking, after every finished piece of work: push the branch, push to `dev` (fast-forward), read the CI and Pages runs of the pushed commit and tell him the result.** This replaces the older rule below ("nothing is merged unless it significantly improves the app and the improvement was measured"). A failed build is not merged and is fixed first. Do not ask "merge into dev?" any more.
 - GitHub Pages deploys from `dev` (`.github/workflows/pages.yml`: builds the wasm with the wasm-bindgen CLI matching `Cargo.lock`, publishes `index.html` + `web/`). The site is `https://biffjezos.github.io/fsd-17/`.
 - **RULE (Biff, 9 Dec 2026): nothing is merged into `dev` unless it significantly improves the app and the improvement was measured.** Work stays on its own branch until then;
   no PRs to `dev` for small tweaks, refactors or unverified fixes. Biff cannot run a CLI or test on his phone except through the deployed page, so a testable UI is the exception he asked for.
