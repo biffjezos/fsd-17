@@ -592,6 +592,13 @@ async fn server_run() {
         return;
     }
     let started: Result<(), String> = async {
+        // the server trains what THIS page has (the loaded file or the fresh network), never a network of its own from an earlier run:
+        // stop whatever it is doing, replace its network with ours, then start
+        let r = srv("POST", "/v1/train/control?run=0", None).await?;
+        take_status(&body_text(r).await?)?;
+        let bytes = with(|c| c.net.to_bytes());
+        let r = srv("PUT", "/v1/train/weights", Some(&bytes)).await?;
+        take_status(&body_text(r).await?).map_err(|e| format!("the server did not take this network: {e}"))?;
         let r = srv("POST", "/v1/train/control?run=1", None).await?;
         take_status(&body_text(r).await?)?;
         Ok(())

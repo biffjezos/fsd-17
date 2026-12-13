@@ -46,6 +46,13 @@ const TOKEN = 'train-test-token-0123456789abcdef012345';
 const sport = await freePort();
 const trainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fsd-remote-train-'));
 const modelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fsd-remote-models-'));
+// an OLD network left on the server by an earlier run (7000 steps): the page must not train it, it trains what the page has
+const SEED = 7000;
+{
+  const old = fs.readFileSync(path.join(here, '..', 'web', 'trained', 'fsd-cleaning-network-random.fsdclean'));
+  old.writeBigUInt64LE(BigInt(SEED), 8);
+  fs.writeFileSync(path.join(trainDir, 'cleaning-network.fsdclean'), old);
+}
 let srv = null;
 const startServer = () => new Promise((ok, fail) => {
   srv = spawn(path.join(here, '..', 'crates', 'server', 'target', 'release', 'fsd-server'), [], {
@@ -104,7 +111,7 @@ const pairsOf = async (p) => Number(((await text(p, 'clean-out')).match(/^(\d+) 
   const t = await text(page, 'clean-out');
   check(/401/.test(t), '2 wrong token shows the refusal: ' + t.split('\n').filter((l) => /401|token/i.test(l))[0]);
   check(!/training on/.test(t) && (await stepsOf(page)) === 0, '2 nothing trains on the page');
-  check(!(await sstatus()).running && (await sstatus()).steps === 0, '2 nothing trains on the server');
+  check(!(await sstatus()).running && (await sstatus()).steps === SEED, '2 nothing trains on the server (it holds its old network at step ' + (await sstatus()).steps + ')');
   await ctx.close();
 }
 
@@ -130,7 +137,7 @@ let sv = await sstatus();
 while (sv.pairs < 16 && Date.now() - t1 < 300000) { await page.waitForTimeout(2000); sv = await sstatus(); }
 check(sv.pairs >= 16, '3 server received pairs: ' + sv.pairs + ' (' + sv.received + ' received)');
 while (sv.steps < 20 && Date.now() - t1 < 300000) { await page.waitForTimeout(2000); sv = await sstatus(); }
-check(sv.steps >= 20 && sv.running, '4 server trains: step ' + sv.steps + ', ' + sv.ms_step.toFixed(0) + ' ms per step after ' + Math.round((Date.now() - t1) / 1000) + ' s');
+check(sv.steps >= 20 && sv.steps < SEED / 2 && sv.running, '4 server trains: step ' + sv.steps + ', ' + sv.ms_step.toFixed(0) + ' ms per step (the old network of step ' + SEED + ' was replaced by the page\'s) after ' + Math.round((Date.now() - t1) / 1000) + ' s');
 const t2 = Date.now();
 let ps = await stepsOf(page);
 while (ps <= 0 && Date.now() - t2 < 20000) { await page.waitForTimeout(1000); ps = await stepsOf(page); }
