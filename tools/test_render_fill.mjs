@@ -77,7 +77,7 @@ if (have) {
     ok = ok && f2 && f3 && f4;
   } else ok = false;
   // F1 / F5 through the statistics line after real drawings
-  const stat = async () => { await page.mouse.move(195, 400); for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 20); await page.waitForTimeout(2500); } return page.evaluate(() => (document.getElementById('stats')?.textContent.match(/Render triangles[^\n]*/) || [''])[0]); };
+  const stat = async () => { await page.mouse.move(195, 400); for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 20); await page.waitForTimeout(2500); } await page.dispatchEvent('#menu-btn', 'click'); await page.dispatchEvent('[data-pane=dev]', 'click'); await page.waitForTimeout(1500); const t = await page.evaluate(() => (document.getElementById('stats')?.textContent.match(/Render triangles[^\n]*/) || [''])[0]); await page.keyboard.press('Escape'); return t; };
   const l1 = await stat();
   console.log('Compute WebGPU: ' + l1);
   const f1 = /now on the card/.test(l1) && /cleaning network/.test(l1);
