@@ -915,8 +915,13 @@ pub fn redraw() {
     let root = doc().document_element();
     let w = (root.as_ref().map_or(0, |e| e.client_width()) as f64 * dpr).max(1.0);
     let h = (root.as_ref().map_or(0, |e| e.client_height()) as f64 * dpr).max(1.0);
-    cv.set_width(w as u32);
-    cv.set_height(h as u32);
+    // a card drawing that is filled by the cleaning network arrives a moment later: the old picture stays until then
+    let use_card = wants_card();
+    let keep = use_card && crate::settings::on("cleanfill");
+    if cv.width() != w as u32 || cv.height() != h as u32 {
+        cv.set_width(w as u32);
+        cv.set_height(h as u32);
+    }
     let Some(ctx) = cv
         .get_context("2d")
         .ok()
@@ -926,10 +931,13 @@ pub fn redraw() {
         return;
     };
     // the app's background shows through (see #bg in index.html)
-    ctx.clear_rect(0.0, 0.0, w, h);
-    if draw_memory(&ctx, w, h) {
+    if !keep {
+        ctx.clear_rect(0.0, 0.0, w, h);
+    }
+    if draw_memory(&ctx, w, h, use_card) {
         return;
     }
+    ctx.clear_rect(0.0, 0.0, w, h);
     // focal length in pixels: the grid fills the width of a portrait screen and the height of a landscape one
     let f = 0.9 * w.min(h * 1.3);
     let (cx, cy) = (w / 2.0, h * 0.4);
@@ -975,6 +983,7 @@ pub fn redraw() {
 const EYE_M: f64 = 1.4;
 
 /// The orbiting camera of the user's view.
+#[derive(Clone)]
 struct Cam {
     /// camera position (x, y up, z) in the world, ground at y = 0
     c: [f64; 3],
@@ -1065,6 +1074,9 @@ thread_local! {
     static PLACES: RefCell<Places> = RefCell::new(Places::default());
     /// test hook (`render_force`): Some(true) = card, Some(false) = CPU, whatever the setting says
     static FORCE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// a card drawing is being read back and filled (one at a time; a request meanwhile is remembered in FILL_AGAIN)
+    static FILL_BUSY: Cell<bool> = const { Cell::new(false) };
+    static FILL_AGAIN: Cell<bool> = const { Cell::new(false) };
     #[cfg(feature = "gpu")]
     static GPUVIEW: RefCell<Option<crate::gpu_mesh::View>> = const { RefCell::new(None) };
 }
@@ -1120,8 +1132,8 @@ fn wants_card() -> bool {
     if let Some(f) = FORCE.with(Cell::get) {
         return f;
     }
-    // the cleaning network works on the software rasteriser's picture (the card's canvas cannot be read back while it is shown)
-    if !cfg!(feature = "gpu") || crate::settings::on("cleanfill") {
+    // the gap fill no longer forces the CPU: the card draws offscreen and its picture and depth are read back (`draw_memory`)
+    if !cfg!(feature = "gpu") {
         return false;
     }
     match crate::settings::get("compute").as_str() {
@@ -1169,39 +1181,47 @@ fn cpu_raster(mem: &Memory, cam: &Cam, gy: f64, wi: usize, hi: usize, shade_of: 
 
 /// The patches of the last pictures seen from the user's camera, drawn with a depth test (the nearest surface wins; a newer picture wins
 /// over an older one within half a metre). False when there is nothing to draw yet.
-fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
+fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64, use_card: bool) -> bool {
     let t0 = crate::now();
     let (wi, hi) = (w as usize, h as usize);
     let (yaw_off, tilt, dist) = VIEW.with(|v| {
         let v = v.borrow();
         (v.yaw_off, v.tilt, v.dist)
     });
-    let use_card = wants_card();
+    let fill = crate::settings::on("cleanfill");
     let gpu_canvas: HtmlCanvasElement = el("fsd-render-gpu");
     let drawn = MEM.with(|m| {
         let m = m.borrow();
         let mem = m.as_ref()?;
-        if mem
-            .frames
-            .iter()
-            .all(|f| f.mesh.is_empty())
-        {
+        if mem.frames.iter().all(|f| f.mesh.is_empty()) {
             return None;
         }
-        let cam = Cam::new(
-            [mem.pos[0], mem.pos[2]],
-            mem.yaw_deg + yaw_off,
-            tilt,
-            dist,
-            w,
-            h,
-        );
+        let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, w, h);
         let gy = mem.grid.ground_y as f64;
         let n = mem.frames.len();
         let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
         if use_card {
             #[cfg(feature = "gpu")]
             {
+                if fill {
+                    // the card draws into a texture; its colours and depth are read back, the cleaning network fills the gaps
+                    // on the CPU and the result goes on the 2D canvas (`finish_fill`)
+                    if FILL_BUSY.with(Cell::get) {
+                        FILL_AGAIN.with(|a| a.set(true));
+                        return Some((Drawn::Skip, mem.pos, mem.yaw_deg, cam, 0, n));
+                    }
+                    let r = with_card_scene(&gpu_canvas, mem, &cam, gy, (w, h), &shade_of, |v, cu, pics| {
+                        let tris = pics.iter().map(|p| p.0.tris()).sum::<usize>();
+                        v.draw_offscreen_with_depth(cu, pics).map(|r| (r, tris))
+                    });
+                    return Some(match r {
+                        Ok(((c, d), tris)) => (Drawn::Fill(c, d), mem.pos, mem.yaw_deg, cam, tris, n),
+                        Err(e) => {
+                            crate::status(&e, true);
+                            (Drawn::Card, mem.pos, mem.yaw_deg, cam, 0, n)
+                        }
+                    });
+                }
                 let count = match draw_on_card(&gpu_canvas, mem, &cam, gy, (w, h), &shade_of) {
                     Ok(c) => c,
                     Err(e) => {
@@ -1209,39 +1229,101 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
                         0
                     }
                 };
-                return Some((None, mem.pos, mem.yaw_deg, cam, count, n));
+                return Some((Drawn::Card, mem.pos, mem.yaw_deg, cam, count, n));
             }
             #[cfg(not(feature = "gpu"))]
             {
                 crate::status("This build has no WebGPU for the Render view.", true);
-                return Some((None, mem.pos, mem.yaw_deg, cam, 0, n));
+                return Some((Drawn::Card, mem.pos, mem.yaw_deg, cam, 0, n));
             }
         }
         let mut ras = cpu_raster(mem, &cam, gy, wi, hi, &shade_of);
-        if crate::settings::on("cleanfill") {
+        if fill {
             if let Err(e) = crate::clean::fill_gaps(&mut ras.px, &ras.zb, wi, hi) {
                 crate::status(&e, true);
             }
         }
         let (px, count) = (ras.px, ras.tris);
-        Some((Some(px), mem.pos, mem.yaw_deg, cam, count, n))
+        Some((Drawn::Cpu(px), mem.pos, mem.yaw_deg, cam, count, n))
     });
-    let Some((px, pos, rider_yaw, cam, count, frames)) = drawn else {
+    let Some((out, pos, rider_yaw, cam, count, frames)) = drawn else {
         let _ = gpu_canvas.class_list().remove_1("used");
         return false;
     };
-    match px {
-        Some(px) => {
+    match out {
+        Drawn::Skip => return true,
+        Drawn::Cpu(px) => {
             let _ = gpu_canvas.class_list().remove_1("used");
             if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
                 let _ = ctx.put_image_data(&img, 0.0, 0.0);
             }
         }
-        None => {
+        Drawn::Card => {
             let _ = gpu_canvas.class_list().add_1("used");
         }
+        #[cfg(feature = "gpu")]
+        Drawn::Fill(colour, depth) => {
+            FILL_BUSY.with(|b| b.set(true));
+            let ctx = ctx.clone();
+            let canvas = gpu_canvas.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let read = async {
+                    let px = colour.read().await?;
+                    let zb = depth.read().await?;
+                    Ok::<_, String>((px, zb))
+                };
+                match read.await {
+                    Ok((mut px, zb)) => {
+                        if let Err(e) = crate::clean::fill_gaps(&mut px, &zb, wi, hi) {
+                            crate::status(&e, true);
+                        }
+                        if ON.with(Cell::get) {
+                            let _ = canvas.class_list().remove_1("used");
+                            if let Ok(img) = crate::image_data(&px, wi as u32, hi as u32) {
+                                let _ = ctx.put_image_data(&img, 0.0, 0.0);
+                            }
+                            finish_draw(&ctx, true, crate::now() - t0, &cam, pos, rider_yaw, count, frames);
+                        }
+                    }
+                    Err(e) => crate::status(&e, true),
+                }
+                FILL_BUSY.with(|b| b.set(false));
+                if FILL_AGAIN.with(|a| a.replace(false)) {
+                    schedule();
+                }
+            });
+            return true;
+        }
     }
-    let ms = crate::now() - t0;
+    finish_draw(ctx, use_card, crate::now() - t0, &cam, pos, rider_yaw, count, frames);
+    true
+}
+
+/// What one drawing of the memory produced.
+enum Drawn {
+    /// RGBA of the software rasteriser (gaps already filled when that is on)
+    Cpu(Vec<u8>),
+    /// the card drew to its canvas
+    Card,
+    /// the card drew into a texture: colours and depth wait to be read, the gaps are filled afterwards
+    #[cfg(feature = "gpu")]
+    Fill(crate::gpu_mesh::Readback, crate::gpu_mesh::DepthReadback),
+    /// a drawing is still being filled, nothing new was drawn
+    Skip,
+}
+
+/// The statistics of a drawing and the rider's arrow on top of it.
+#[allow(clippy::too_many_arguments)]
+fn finish_draw(
+    ctx: &CanvasRenderingContext2d,
+    use_card: bool,
+    ms: f64,
+    cam: &Cam,
+    pos: [f64; 3],
+    rider_yaw: f64,
+    count: usize,
+    frames: usize,
+) {
     PLACES.with(|p| {
         let mut p = p.borrow_mut();
         p.last_gpu = use_card;
@@ -1258,13 +1340,8 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     });
     // the rider: an arrowhead on the ground pointing the way it travels
     let (s, c) = rider_yaw.to_radians().sin_cos();
-    let at = |right: f64, fwd: f64| {
-        cam.project(
-            pos[0] + right * c + fwd * s,
-            0.02,
-            pos[2] - right * s + fwd * c,
-        )
-    };
+    let (px, pz) = (pos[0], pos[2]);
+    let at = |right: f64, fwd: f64| cam.project(px + right * c + fwd * s, 0.02, pz - right * s + fwd * c);
     if let [Some(a), Some(b), Some(m), Some(d)] =
         [at(0.0, 1.6), at(0.55, -0.7), at(0.0, -0.2), at(-0.55, -0.7)]
     {
@@ -1282,7 +1359,6 @@ fn draw_memory(ctx: &CanvasRenderingContext2d, w: f64, h: f64) -> bool {
     }
     DRAW_MS.with(|m| m.set(ms));
     DRAW_CELLS.with(|m| m.set((count, frames)));
-    true
 }
 
 /// Uploads what is new and hands the scene (camera numbers, pictures oldest first) to `f` with the card's view.
@@ -1373,18 +1449,42 @@ pub async fn render_pixels(place: String, w: u32, h: u32) -> Result<Vec<u8>, JsV
         let cam = Cam::new([mem.pos[0], mem.pos[2]], mem.yaw_deg + yaw_off, tilt, dist, wf, hf);
         (cam, mem.grid.ground_y as f64, mem.frames.len())
     };
+    let fill = place.ends_with("-fill");
+    let place = place.trim_end_matches("-fill").to_string();
     if place != "gpu" {
         return MEM.with(|m| {
             let m = m.borrow();
             let mem = m.as_ref().ok_or_else(|| JsValue::from_str("no memory yet"))?;
             let (cam, gy, n) = scene(mem);
             let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
-            Ok(cpu_raster(mem, &cam, gy, w as usize, h as usize, &shade_of).px)
+            let mut ras = cpu_raster(mem, &cam, gy, w as usize, h as usize, &shade_of);
+            if fill {
+                crate::clean::fill_gaps(&mut ras.px, &ras.zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))?;
+            }
+            Ok(ras.px)
         });
     }
     #[cfg(feature = "gpu")]
     {
         crate::net::card().await?;
+        if fill {
+            let (c, d) = MEM
+                .with(|m| {
+                    let m = m.borrow();
+                    let mem = m.as_ref().ok_or_else(|| "no memory yet".to_string())?;
+                    let (cam, gy, n) = scene(mem);
+                    let shade_of = |k: usize| (1.0 - 0.06 * (n - 1 - k) as f32).max(0.55);
+                    let canvas: HtmlCanvasElement = el("fsd-render-gpu");
+                    with_card_scene(&canvas, mem, &cam, gy, (wf, hf), &shade_of, |v, cu, pics| {
+                        v.draw_offscreen_with_depth(cu, pics)
+                    })
+                })
+                .map_err(|e| JsValue::from_str(&e))?;
+            let mut px = c.read().await.map_err(|e| JsValue::from_str(&e))?;
+            let zb = d.read().await.map_err(|e| JsValue::from_str(&e))?;
+            crate::clean::fill_gaps(&mut px, &zb, w as usize, h as usize).map_err(|e| JsValue::from_str(&e))?;
+            return Ok(px);
+        }
         let rb = MEM
             .with(|m| {
                 let m = m.borrow();

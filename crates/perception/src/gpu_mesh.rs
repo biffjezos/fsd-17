@@ -137,9 +137,16 @@ pub struct View {
     config: wgpu::SurfaceConfiguration,
     mesh_pipe: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    depth: Option<(wgpu::TextureView, u32, u32)>,
+    depth: Option<(wgpu::TextureView, u32, u32, wgpu::Texture)>,
     /// time of the last submission and where its result goes (milliseconds until the card finished)
     last_gpu_bits: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl MeshGpu {
+    /// Triangles in this picture's surface.
+    pub fn tris(&self) -> usize {
+        self.n_idx as usize / 3
+    }
 }
 
 impl View {
@@ -345,10 +352,10 @@ impl View {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-            self.depth = Some((tex.create_view(&Default::default()), w, h));
+            self.depth = Some((tex.create_view(&Default::default()), w, h, tex));
         }
     }
 
@@ -359,6 +366,7 @@ impl View {
         target: &wgpu::TextureView,
         cam: &CamUniform,
         pics: &[(&MeshGpu, f32, f32)],
+        keep_depth: bool,
     ) -> usize {
         let q = &self.gpu.queue;
         let mut tris = 0usize;
@@ -382,7 +390,11 @@ impl View {
                 view: depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    store: if keep_depth {
+                        wgpu::StoreOp::Store
+                    } else {
+                        wgpu::StoreOp::Discard
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -438,7 +450,7 @@ impl View {
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("render view") });
-        let tris = self.encode(&mut enc, &view, cam, pics);
+        let tris = self.encode(&mut enc, &view, cam, pics, false);
         let t0 = crate::now();
         let q = &self.gpu.queue;
         q.submit([enc.finish()]);
@@ -457,6 +469,26 @@ impl View {
         cam: &CamUniform,
         pics: &[(&MeshGpu, f32, f32)],
     ) -> Result<Readback, String> {
+        self.draw_offscreen_inner(cam, pics, false).map(|r| r.0)
+    }
+
+    /// The same, and the depth buffer too (view distance of each pixel in metres, including the age bias of the
+    /// pictures: 0.5 m per picture of age), for the cleaning network's gap fill on the page.
+    pub fn draw_offscreen_with_depth(
+        &mut self,
+        cam: &CamUniform,
+        pics: &[(&MeshGpu, f32, f32)],
+    ) -> Result<(Readback, DepthReadback), String> {
+        let (c, d) = self.draw_offscreen_inner(cam, pics, true)?;
+        Ok((c, d.expect("depth read")))
+    }
+
+    fn draw_offscreen_inner(
+        &mut self,
+        cam: &CamUniform,
+        pics: &[(&MeshGpu, f32, f32)],
+        with_depth: bool,
+    ) -> Result<(Readback, Option<DepthReadback>), String> {
         let (w, h) = (cam.w as u32, cam.h as u32);
         self.ensure_depth(w, h);
         let dev = &self.gpu.device;
@@ -483,7 +515,7 @@ impl View {
             mapped_at_creation: false,
         });
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offscreen") });
-        self.encode(&mut enc, &view, cam, pics);
+        self.encode(&mut enc, &view, cam, pics, with_depth);
         enc.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -500,15 +532,57 @@ impl View {
                 depth_or_array_layers: 1,
             },
         );
+        let depth = if with_depth {
+            let dbuf = dev.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offscreen depth read"),
+                size: (bpr * h) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let dtex = &self.depth.as_ref().expect("depth").3;
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: dtex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::DepthOnly,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &dbuf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            Some(DepthReadback {
+                gpu: self.gpu.clone(),
+                buf: dbuf,
+                w,
+                h,
+                bpr,
+            })
+        } else {
+            None
+        };
         self.gpu.queue.submit([enc.finish()]);
-        Ok(Readback {
-            gpu: self.gpu.clone(),
-            buf,
-            w,
-            h,
-            bpr,
-            bgra: matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm),
-        })
+        Ok((
+            Readback {
+                gpu: self.gpu.clone(),
+                buf,
+                w,
+                h,
+                bpr,
+                bgra: matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm),
+            },
+            depth,
+        ))
     }
 }
 
@@ -545,6 +619,44 @@ impl Readback {
                 } else {
                     out.extend_from_slice(row);
                 }
+            }
+        }
+        self.buf.unmap();
+        Ok(out)
+    }
+}
+
+/// The depth buffer of an offscreen drawing waiting to be read.
+pub struct DepthReadback {
+    gpu: Arc<Gpu>,
+    buf: wgpu::Buffer,
+    w: u32,
+    h: u32,
+    bpr: u32,
+}
+
+impl DepthReadback {
+    /// View distance in metres of every pixel (w x h; 256 where nothing was drawn: the buffer is cleared to 1.0).
+    pub async fn read(self) -> Result<Vec<f32>, String> {
+        let sig = crate::gpu_train::Signal::default();
+        let s2 = sig.clone();
+        self.buf
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| s2.fire(r.map_err(|e| format!("{e:?}"))));
+        sig.await.map_err(|e| self.gpu.explain(e))?;
+        let mut out = Vec::with_capacity((self.w * self.h) as usize);
+        {
+            let m = self
+                .buf
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| self.gpu.explain(format!("{e:?}")))?;
+            for y in 0..self.h as usize {
+                let row = &m[y * self.bpr as usize..y * self.bpr as usize + self.w as usize * 4];
+                out.extend(
+                    row.chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * 256.0),
+                );
             }
         }
         self.buf.unmap();
