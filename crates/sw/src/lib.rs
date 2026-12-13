@@ -107,7 +107,11 @@ pub fn coi_fetch(request: Request) -> js_sys::Promise {
     future_to_promise(async move {
         let own =
             request.method() == "GET" && request.url().starts_with(&scope().location().origin());
-        match JsFuture::from(scope().fetch_with_request(&request)).await {
+        // Pages answers with max-age=600, so the browser's own cache would show a deploy up to ten minutes late: the server is asked every
+        // time whether the file changed (a 304 costs nothing), which is what "the server is always asked first" means.
+        let init = web_sys::RequestInit::new();
+        init.set_cache(web_sys::RequestCache::NoCache);
+        match JsFuture::from(scope().fetch_with_request_and_init(&request, &init)).await {
             Ok(r) => {
                 let resp: Response = r.dyn_into()?;
                 // an opaque response (status 0) cannot be rewritten; give it back unchanged

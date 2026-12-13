@@ -7,7 +7,7 @@ const WASM = './pkg-sw/fsd_sw_bg.wasm';
 async function wasmSource() {
   const kept = await caches.open('fsd-sw-code');
   try {
-    const r = await fetch(WASM);
+    const r = await fetch(WASM, { cache: 'no-cache' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     await kept.put(WASM, r.clone());
     return r;
