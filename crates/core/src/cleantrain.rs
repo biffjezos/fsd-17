@@ -840,7 +840,8 @@ mod tests {
         assert_eq!((n.cin(), n.work_w()), (CH_IN_DIFF, WORK_W));
         assert_eq!(n.params.len(), 528_220);
         // a file of the first shape still loads, with its own input and width
-        let old = Net::from_bytes(&Net::from_layers(layers_for(CH_IN_V1)).to_bytes()).expect("v1 loads");
+        let old =
+            Net::from_bytes(&Net::from_layers(layers_for(CH_IN_V1)).to_bytes()).expect("v1 loads");
         assert_eq!(
             (old.cin(), old.work_w(), old.params.len()),
             (CH_IN_V1, WORK_W_V1, 33_003)
