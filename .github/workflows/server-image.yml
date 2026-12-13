@@ -19,9 +19,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: short
+        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: crates/server/Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/fsd-server:latest
+          # a tag that is new for every build: a host that cached `latest` cannot reuse an old image under it
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/fsd-server:latest
+            ghcr.io/${{ github.repository_owner }}/fsd-server:${{ steps.short.outputs.sha }}
