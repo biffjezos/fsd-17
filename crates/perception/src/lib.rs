@@ -81,6 +81,13 @@ pub(crate) fn source_is_file() -> bool {
     settings::is("source", "file")
 }
 
+#[wasm_bindgen]
+extern "C" {
+    /// The browser console only: storage trouble is never shown on the screen (Biff).
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn console_warn(text: &str);
+}
+
 pub(crate) fn now() -> f64 {
     win().performance().expect("no performance").now()
 }
@@ -1357,8 +1364,8 @@ pub fn main() {
         {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = keep::save(&f).await {
-                    // storage trouble goes to the status line only, never into the settings window's header (Biff)
-                    status_line(&format!("File not kept: {}", err_text(&e)), true);
+                    // Biff: no storage or quota messages on the screen, anywhere. The file is still used in this visit.
+                    console_warn(&format!("File not kept: {}", err_text(&e)));
                 }
             });
         }
@@ -1627,11 +1634,9 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     } else {
         models::ask(name, url, &want).await?
     };
-    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| status_line(&t, true)).await {
-        status_line(
-            &format!("{name} not kept in this browser: {}", err_text(&e)),
-            true,
-        );
+    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| console_warn(&t)).await {
+        // Biff: no storage or quota messages on the screen, anywhere (the network is used in this visit, it is just not kept)
+        console_warn(&format!("{name} not kept in this browser: {}", err_text(&e)));
     }
     Ok(bytes)
 }
