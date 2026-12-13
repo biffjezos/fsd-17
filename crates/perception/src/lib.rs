@@ -1357,10 +1357,8 @@ pub fn main() {
         {
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = keep::save(&f).await {
-                    status(
-                        &format!("File not kept: {}", err_text(&e)),
-                        true,
-                    );
+                    // storage trouble goes to the status line only, never into the settings window's header (Biff)
+                    status_line(&format!("File not kept: {}", err_text(&e)), true);
                 }
             });
         }
@@ -1629,12 +1627,9 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     } else {
         models::ask(name, url, &want).await?
     };
-    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| status(&t, true)).await {
-        status(
-            &format!(
-                "{name} not kept in this browser: {}",
-                err_text(&e)
-            ),
+    if let Err(e) = keep::put_making_room("fsd-weights", name, &bytes, &want, &|t| status_line(&t, true)).await {
+        status_line(
+            &format!("{name} not kept in this browser: {}", err_text(&e)),
             true,
         );
     }
