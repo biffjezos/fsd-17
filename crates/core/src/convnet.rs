@@ -94,12 +94,14 @@ pub fn loss_and_dy(
     p: usize,
 ) -> (f32, Vec<f32>) {
     let mut total = 0.0;
+    // output channels per pixel: three colours, or four with a depth channel
+    let co = (out.len() / mask.len().max(1)).max(1);
     let dy = out
         .iter()
         .zip(target)
         .enumerate()
         .map(|(j, (&o, &t))| {
-            let m = mask[j / (3 * p * p) * p * p + j % (p * p)];
+            let m = mask[j / (co * p * p) * p * p + j % (p * p)];
             let d = o - t;
             let (l, g) = match kind {
                 Loss::L1 => (
@@ -259,7 +261,7 @@ pub fn train_step(
     b: usize,
     p: usize,
 ) -> f32 {
-    let denom = mask_denom(mask);
+    let denom = mask_denom_co(mask, layers.last().map_or(3, |l| l.cout));
     let acts = forward(layers, params, x, b, p);
     let (loss, dy) = loss_and_dy(kind, acts.last().expect("a layer"), target, mask, denom, p);
     let grad = backward(layers, params, &acts, dy, b, p);
@@ -269,7 +271,12 @@ pub fn train_step(
 
 /// The number the loss is divided by: three colour values per masked cell (at least 1).
 pub fn mask_denom(mask: &[f32]) -> f32 {
-    (mask.iter().filter(|&&m| m > 0.0).count() as f32 * 3.0).max(1.0)
+    mask_denom_co(mask, 3)
+}
+
+/// The same for a net with `co` output channels (4 = colour and depth).
+pub fn mask_denom_co(mask: &[f32], co: usize) -> f32 {
+    (mask.iter().filter(|&&m| m > 0.0).count() as f32 * co as f32).max(1.0)
 }
 
 /// A small deterministic generator for the tests and the browser self-test (no random-number library).
@@ -303,9 +310,10 @@ pub fn toy_problem(
         params.extend((0..l.cout).map(|_| r.uniform() * 0.05));
     }
     let x: Vec<f32> = (0..b * cin * p * p).map(|_| r.uniform()).collect();
-    let target: Vec<f32> = (0..b * 3 * p * p)
+    let co = layers.last().map_or(3, |l| l.cout);
+    let target: Vec<f32> = (0..b * co * p * p)
         .map(|j| {
-            let (bb, c, pix) = (j / (3 * p * p), j / (p * p) % 3, j % (p * p));
+            let (bb, c, pix) = (j / (co * p * p), j / (p * p) % co, j % (p * p));
             0.5 * x[(bb * cin + c % cin) * p * p + pix] + 0.2
         })
         .collect();
@@ -526,7 +534,7 @@ pub mod fast {
         b: usize,
         p: usize,
     ) -> f32 {
-        let denom = mask_denom(mask);
+        let denom = mask_denom_co(mask, layers.last().map_or(3, |l| l.cout));
         let acts = forward(layers, params, x, b, p);
         let (loss, dy) = loss_and_dy(kind, acts.last().expect("a layer"), target, mask, denom, p);
         let grad = backward(layers, params, &acts, dy, b, p);
@@ -611,6 +619,37 @@ mod tests {
                 "{kind:?}: gradient differs from finite differences by {worst}"
             );
         }
+    }
+
+    /// A net with four outputs (three colours and a depth) trains, and the fast path gives the same numbers as the plain loops.
+    // Limits written before: the loss falls by at least 30 % in 40 steps, and the fast path's weights are within 1e-4 of the plain
+    // path's after 5 steps.
+    #[test]
+    fn a_net_with_a_depth_output_trains_and_the_fast_path_agrees() {
+        let layers = [
+            Layer { cin: 3, cout: 4, relu: true, dil: 1 },
+            Layer { cin: 4, cout: 4, relu: true, dil: 2 },
+            Layer { cin: 4, cout: 4, relu: false, dil: 1 },
+        ];
+        let (b, p) = (2, 8);
+        let (start, x, t, m) = toy_problem(&layers, b, p, 5);
+        assert_eq!(t.len(), b * 4 * p * p);
+        let (mut pa, mut pb) = (start.clone(), start.clone());
+        let (mut aa, mut ab) = (Adam::new(pa.len()), Adam::new(pb.len()));
+        for _ in 0..5 {
+            train_step(&layers, &mut pa, &mut aa, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+            fast::train_step(&layers, &mut pb, &mut ab, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+        }
+        let worst = pa.iter().zip(&pb).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "fast and plain differ by {worst}");
+        let mut params = start;
+        let mut adam = Adam::new(params.len());
+        let first = train_step(&layers, &mut params, &mut adam, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+        let mut last = first;
+        for _ in 0..40 {
+            last = train_step(&layers, &mut params, &mut adam, (&x, &t, &m), Loss::L2, 3e-3, b, p);
+        }
+        assert!(last < 0.7 * first, "the loss did not fall: {first} -> {last}");
     }
 
     /// Adam on a toy problem makes the loss fall.

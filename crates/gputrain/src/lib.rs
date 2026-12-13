@@ -8,7 +8,7 @@
 //! small, known kernel, one training step is one submission of about 5 dispatches per layer, and the loss is read back after every
 //! step, so the card's queue never holds more than one step.
 use birdseye_core::convnet::{
-    bias_correction, mask_denom, offsets, param_count, Layer, Loss, BETA1, BETA2, EPSILON,
+    bias_correction, mask_denom_co, offsets, param_count, Layer, Loss, BETA1, BETA2, EPSILON,
 };
 use std::cell::Cell;
 use std::future::Future;
@@ -108,7 +108,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let j = g.x;
   if (j >= u.n) { return; }
   let pp = u.p * u.p;
-  let m = mask[(j / (3u * pp)) * pp + j % pp];
+  let m = mask[(j / (u.cout * pp)) * pp + j % pp];
   let d = pred[j] - target_[j];
   var l = abs(d);
   var gr = select(select(0.0, -1.0, d < 0.0), 1.0, d > 0.0);
@@ -361,9 +361,10 @@ impl GpuNet {
         let dacts: Vec<Option<wgpu::Buffer>> = (0..=ln)
             .map(|l| (l > 0).then(|| buf("dact", b * layers[l - 1].cout * pp)))
             .collect();
-        let target = buf("target", b * 3 * pp);
+        let co = layers[ln - 1].cout;
+        let target = buf("target", b * co * pp);
         let mask = buf("mask", b * pp);
-        let elem = buf("loss elements", b * 3 * pp);
+        let elem = buf("loss elements", b * co * pp);
         let total = buf("loss", 1);
         let read = |label: &str, floats: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -452,13 +453,14 @@ impl GpuNet {
                 )
             })
             .collect();
-        let n_out = b * 3 * pp;
+        let n_out = b * co * pp;
         let dy_out = dacts[ln].as_ref().expect("output gradient");
         let loss = pass(
             &loss_pl,
             Uni {
                 b: b as u32,
                 p: p as u32,
+                cout: co as u32,
                 n: n_out as u32,
                 ..Default::default()
             },
@@ -590,11 +592,13 @@ impl GpuNet {
         self.queue.write_buffer(&self.input, 0, &bytes(x));
         self.queue.write_buffer(&self.target, 0, &bytes(t));
         self.queue.write_buffer(&self.mask, 0, &bytes(m));
-        let denom = mask_denom(m);
+        let co = self.layers.last().map_or(3, |l| l.cout);
+        let denom = mask_denom_co(m, co);
         let mut lu = Uni {
             b: self.b as u32,
             p: self.p as u32,
-            n: (self.b * 3 * self.p * self.p) as u32,
+            cout: co as u32,
+            n: (self.b * co * self.p * self.p) as u32,
             flag: u32::from(kind == Loss::L2),
             f0: 1.0 / denom,
             ..Default::default()
