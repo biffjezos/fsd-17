@@ -75,6 +75,8 @@ pub static DEFS: &[Def] = &[
     flag("show-cars", true),
     flag("show-people", true),
     flag("cleanfill", false),
+    // how many pictures the Render view keeps (what an older picture saw can show what a newer one has hidden)
+    choice("keep", "8", &["8", "16", "32"]),
     text("fov-long", ""),
     // what is on the screen: the view, the view whose settings are open, camera or video file
     choice("view", "camera", VIEWS),

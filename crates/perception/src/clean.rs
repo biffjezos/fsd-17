@@ -19,7 +19,7 @@ use birdseye_core::cleantrain::{
     P, RNG_START,
 };
 use birdseye_core::cleanwire;
-use birdseye_core::convnet::Loss;
+use birdseye_core::convnet::{Layer, Loss};
 use js_sys::Uint8Array;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -173,6 +173,64 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
         return Err("The cleaning network is still loading, or has no model.".into());
     }
     let t0 = now();
+    let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
+    fill_with(px, zb, w, h, &layers, &params);
+    FILL_MS.with(|m| m.set(now() - t0));
+    Ok(())
+}
+
+/// Squared distance of every pixel to the nearest pixel for which `on` is true (exact, Felzenszwalb and Huttenlocher), in pixels.
+fn distance_sq(w: usize, h: usize, on: impl Fn(usize) -> bool) -> Vec<f32> {
+    const INF: f32 = 1e12;
+    let mut g: Vec<f32> = (0..w * h).map(|i| if on(i) { 0.0 } else { INF }).collect();
+    // one-dimensional pass along `n` samples starting at `start` with step `step`
+    let pass = |g: &mut [f32], start: usize, step: usize, n: usize, v: &mut Vec<usize>, z: &mut Vec<f32>, f: &mut Vec<f32>| {
+        f.clear();
+        f.extend((0..n).map(|q| g[start + q * step]));
+        v.clear();
+        z.clear();
+        v.push(0);
+        z.push(-INF);
+        z.push(INF);
+        for q in 1..n {
+            loop {
+                let p = *v.last().expect("v");
+                let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+                if s <= z[z.len() - 2] && v.len() > 1 {
+                    v.pop();
+                    z.pop();
+                    let l = z.len();
+                    z[l - 1] = INF;
+                    continue;
+                }
+                let l = z.len();
+                z[l - 1] = s;
+                v.push(q);
+                z.push(INF);
+                break;
+            }
+        }
+        let mut k = 0;
+        for q in 0..n {
+            while z[k + 1] < q as f32 {
+                k += 1;
+            }
+            let p = v[k];
+            g[start + q * step] = (q as f32 - p as f32).powi(2) + f[p];
+        }
+    };
+    let (mut v, mut z, mut f) = (Vec::new(), Vec::new(), Vec::new());
+    for x in 0..w {
+        pass(&mut g, x, w, h, &mut v, &mut z, &mut f);
+    }
+    for y in 0..h {
+        pass(&mut g, y * w, 1, w, &mut v, &mut z, &mut f);
+    }
+    g
+}
+
+/// `fill_gaps` without the page: the net given, no timing.
+fn fill_with(px: &mut [u8], zb: &[f32], w: usize, h: usize, layers: &[Layer], params: &[f32]) {
     let (lw, lh) = (FILL_W, ((h * FILL_W) as f64 / w as f64).round().max(8.0) as usize);
     let mut s = Sample {
         seq: 0,
@@ -213,25 +271,12 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
             }
         }
     }
-    let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
-    let out = clean_whole(&layers, &params, &s);
-    // where gaps may be filled: within FILL_REACH low-resolution pixels of something drawn
-    let mut near = has.clone();
-    for _ in 0..FILL_REACH {
-        let prev = near.clone();
-        for ly in 0..lh {
-            for lx in 0..lw {
-                if prev[ly * lw + lx] {
-                    continue;
-                }
-                let any = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|(dx, dy)| {
-                    let (nx, ny) = (lx as i32 + dx, ly as i32 + dy);
-                    nx >= 0 && ny >= 0 && (nx as usize) < lw && (ny as usize) < lh && prev[ny as usize * lw + nx as usize]
-                });
-                near[ly * lw + lx] = any;
-            }
-        }
-    }
+    let out = clean_whole(layers, params, &s);
+    // where gaps may be filled: within FILL_REACH low-resolution pixels of something drawn, measured on the FULL picture (a
+    // mask made on the low-resolution grid left a stair-stepped outline of blocks)
+    let reach = (FILL_REACH * w) as f32 / lw as f32;
+    let dist2 = distance_sq(w, h, |i| px[i * 4 + 3] > 0);
+    let reach2 = reach * reach;
     for y in 0..h {
         let fy = ((y as f32 + 0.5) * lh as f32 / h as f32 - 0.5).clamp(0.0, (lh - 1) as f32);
         let (y0, ay) = (fy.floor() as usize, fy - fy.floor());
@@ -244,7 +289,7 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
             let fx = ((x as f32 + 0.5) * lw as f32 / w as f32 - 0.5).clamp(0.0, (lw - 1) as f32);
             let (x0, ax) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(lw - 1);
-            if !near[(fy.round() as usize).min(lh - 1) * lw + (fx.round() as usize).min(lw - 1)] {
+            if dist2[o] > reach2 {
                 continue;
             }
             for c in 0..3 {
@@ -256,8 +301,6 @@ pub(crate) fn fill_gaps(px: &mut [u8], zb: &[f32], w: usize, h: usize) -> Result
             px[o * 4 + 3] = 255;
         }
     }
-    FILL_MS.with(|m| m.set(now() - t0));
-    Ok(())
 }
 
 /// Draws render | cleaned | truth of the newest held-out pair and the newest training pair.
@@ -938,4 +981,83 @@ pub(crate) fn init() {
     cb.forget();
     set_button();
     show_counts();
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    /// A drawn blob (ellipse) on a 1600 x 900 picture with the shipped net, as `fill_gaps` sees a render.
+    fn blob() -> (Vec<u8>, Vec<f32>, usize, usize) {
+        let (w, h) = (1600usize, 900usize);
+        let mut px = vec![0u8; w * h * 4];
+        let zb = vec![10.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = ((x as f32 - 800.0) / 380.0, (y as f32 - 450.0) / 230.0);
+                if dx * dx + dy * dy < 1.0 {
+                    let o = (y * w + x) * 4;
+                    px[o] = (60 + y / 8) as u8;
+                    px[o + 1] = (90 + x / 20) as u8;
+                    px[o + 2] = 140;
+                    px[o + 3] = 255;
+                }
+            }
+        }
+        (px, zb, w, h)
+    }
+
+    // Biff: the fill's outline is stair-stepped (blocks of the 128 px working picture). Limits written BEFORE the change:
+    // the distance from the outer fringe of the filled pixels to the nearest drawn pixel has a standard deviation <= 1.0 px
+    // (the old block outline: expected several px), the mean of that distance stays within +-15 % of FILL_REACH * w / FILL_W
+    // (the reach is not changed), and no pixel that had a surface is touched.
+    #[test]
+    fn the_fill_outline_is_smooth_and_the_reach_is_the_same() {
+        let net = birdseye_core::cleantrain::Net::from_bytes(include_bytes!(
+            "../../../web/trained/fsd-cleaning-network.fsdclean"
+        ))
+        .expect("shipped model");
+        let (mut px, zb, w, h) = blob();
+        let before = px.clone();
+        fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
+        for i in 0..w * h {
+            if before[i * 4 + 3] > 0 {
+                assert_eq!(&before[i * 4..i * 4 + 4], &px[i * 4..i * 4 + 4], "a drawn pixel changed");
+            }
+        }
+        // drawn boundary points
+        let drawn = |x: usize, y: usize| before[(y * w + x) * 4 + 3] > 0;
+        let mut edge = Vec::new();
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                if drawn(x, y) && !(drawn(x - 1, y) && drawn(x + 1, y) && drawn(x, y - 1) && drawn(x, y + 1)) {
+                    edge.push((x as f32, y as f32));
+                }
+            }
+        }
+        let filled = |x: usize, y: usize| before[(y * w + x) * 4 + 3] == 0 && px[(y * w + x) * 4 + 3] > 0;
+        let mut d = Vec::new();
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                if filled(x, y) && !(filled(x - 1, y) && filled(x + 1, y) && filled(x, y - 1) && filled(x, y + 1)) {
+                    // outer fringe: has a neighbour that is neither drawn nor filled
+                    let open = |xx: usize, yy: usize| !drawn(xx, yy) && !filled(xx, yy);
+                    if open(x - 1, y) || open(x + 1, y) || open(x, y - 1) || open(x, y + 1) {
+                        let m = edge
+                            .iter()
+                            .map(|e| ((e.0 - x as f32).powi(2) + (e.1 - y as f32).powi(2)).sqrt())
+                            .fold(f32::INFINITY, f32::min);
+                        d.push(m);
+                    }
+                }
+            }
+        }
+        assert!(d.len() > 500, "no outer fringe found: {}", d.len());
+        let mean = d.iter().sum::<f32>() / d.len() as f32;
+        let sd = (d.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / d.len() as f32).sqrt();
+        let reach = (FILL_REACH * w / FILL_W) as f32;
+        eprintln!("fringe pixels {}, mean distance {mean:.1} px (reach {reach}), std {sd:.2} px", d.len());
+        assert!((mean / reach - 1.0).abs() <= 0.15, "reach changed: {mean} against {reach}");
+        assert!(sd <= 1.0, "the outline is not smooth: std {sd}");
+    }
 }

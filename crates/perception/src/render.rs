@@ -22,7 +22,13 @@ fn new_grid() -> Grid {
 }
 
 /// Pictures kept as point clouds (the newest is drawn on top, older ones darker).
-const KEEP: usize = 8;
+/// Pictures the training pairs are made from, whatever the user keeps for drawing (the pairs must not change with that setting).
+const PAIR_WINDOW: usize = 8;
+
+/// Pictures kept for drawing (setting `keep`).
+fn keep() -> usize {
+    crate::settings::get("keep").parse().unwrap_or(8)
+}
 /// Samples of one picture (about 26,000: 170 x 150 on a 4:3 picture).
 const SAMPLES: f64 = 26_000.0;
 /// Samples farther than this (metres, after the height scale) are dropped: the depth network is not right out there.
@@ -286,7 +292,7 @@ pub fn integrate(
             hires,
         );
         if crate::settings::on("dev") {
-            let all: Vec<&Frame> = mem.frames.iter().collect();
+            let all: Vec<&Frame> = mem.frames.iter().rev().take(PAIR_WINDOW).rev().collect();
             // the same picture again from the two OLDEST kept pictures only: a long way from where they stood, so slanted surfaces,
             // gaps and stretched edges show up much more than in the near pair (what the cleaning network is meant to repair)
             if all.len() >= FAR_MIN_FRAMES {
@@ -298,7 +304,7 @@ pub fn integrate(
                 make_pair(&all, hfov_deg, pic, &r, &ps, hires),
                 !mem.frames.is_empty(),
             ) {
-                if mem.frames.len() >= PAIR_MIN_FRAMES {
+                if all.len() >= PAIR_MIN_FRAMES {
                     crate::clean::add(
                         pair.w,
                         pair.h,
@@ -323,7 +329,7 @@ pub fn integrate(
             prev.drop_vehicles();
         }
         mem.frames.push_back(frame);
-        while mem.frames.len() > KEEP {
+        while mem.frames.len() > keep() {
             mem.frames.pop_front();
         }
         // where the camera looks, in the ground plane (right positive)
