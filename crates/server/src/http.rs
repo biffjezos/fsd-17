@@ -4,6 +4,9 @@
 //!   GET  /v1/info     (token) what runs: backend, networks built, limits
 //!   POST /v1/infer    (token) body = ONE camera picture of any size (JPEG, PNG or WebP, found by its first bytes; the server resizes it for every network asked for), query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
 //!   POST /v1/frame    (token) body = `birdseye_core::fsdp` picture(s) at the networks' input size (what the page sends), same query, same answer
+//!   GET  /v1/models          (token) JSON: the networks this server can have and their state (ready, missing, downloading, failed), and the custom ones
+//!   POST /v1/models/fetch    (token) `?id=outdoor-large` starts the server's own download from the original source (sha256 checked); poll /v1/models
+//!   PUT  /v1/models/custom/<id> (token) `?sha256=<hex>` body = an ONNX depth network (NCHW 1x3xSxS, ImageNet normalised, metric depth out); used as `depth=custom-<id>-<S>`
 //!   cleaning-network training (only with FSD_TRAIN_DIR; otherwise 404 that says so):
 //!   GET  /v1/train/status    (token) JSON: running, steps, pairs, held-out score, loss, ms per step ...
 //!   POST /v1/train/pairs     (token) body = one or more `birdseye_core::cleanwire` pairs
@@ -51,6 +54,12 @@ pub fn router(app: Shared) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/infer", post(infer))
         .route("/v1/frame", post(frame))
+        .route("/v1/models", get(models_list))
+        .route("/v1/models/fetch", post(models_fetch))
+        .route(
+            "/v1/models/custom/{id}",
+            put(models_custom).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/v1/train/status", get(train_status))
         .route("/v1/train/pairs", post(train_pairs))
         .route("/v1/train/control", post(train_control))
@@ -135,7 +144,7 @@ async fn authed(app: &App, req: Request, next: Next) -> Response {
     }
 }
 
-fn json_str(s: &str) -> String {
+pub fn json_str(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
         match c {
@@ -366,4 +375,137 @@ async fn train_put(State(app): State<Shared>, body: Bytes) -> Response {
             format!("the model failed: {e}"),
         ),
     }
+}
+
+async fn models_list(State(app): State<Shared>) -> Response {
+    json(app.service.catalogue.json())
+}
+
+async fn models_fetch(
+    State(app): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(id) = q.get("id") else {
+        return text(
+            StatusCode::BAD_REQUEST,
+            "say ?id=<network>, for example ?id=outdoor-large",
+        );
+    };
+    match app.service.catalogue.fetch(id) {
+        Ok(()) => json(app.service.catalogue.json()),
+        Err(e) => text(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// A custom network, streamed to disk (it may be a gigabyte) while its sha256 is computed; kept only when the sha256 is the one asked for.
+async fn models_custom(
+    State(app): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    req: Request,
+) -> Response {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if !crate::catalogue::custom_id_ok(&id) {
+        return text(
+            StatusCode::BAD_REQUEST,
+            "the id is 1 to 40 characters: a-z, 0-9 and _",
+        );
+    }
+    let Some(want) = q
+        .get("sha256")
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return text(
+            StatusCode::BAD_REQUEST,
+            "say ?sha256=<64 hex digits> of the file",
+        );
+    };
+    let cat = app.service.catalogue.clone();
+    let target = cat.custom_path(&id);
+    let part = target.with_extension("onnx.part");
+    let mut file = match tokio::fs::File::create(&part).await {
+        Ok(f) => f,
+        Err(e) => {
+            return text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{}: {e}", part.display()),
+            )
+        }
+    };
+    let mut h = birdseye_core::sha256::Sha256::new();
+    let mut total = 0u64;
+    let mut body = req.into_body().into_data_stream();
+    let fail = |status: StatusCode, msg: String, part: std::path::PathBuf| async move {
+        let _ = tokio::fs::remove_file(&part).await;
+        text(status, msg)
+    };
+    while let Some(chunk) = body.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    format!("the upload broke off: {e}"),
+                    part,
+                )
+                .await
+            }
+        };
+        total += chunk.len() as u64;
+        if total > crate::catalogue::MAX_CUSTOM {
+            return fail(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "more than {} MB: one ONNX file stops at 2 GB",
+                    crate::catalogue::MAX_CUSTOM / 1_000_000
+                ),
+                part,
+            )
+            .await;
+        }
+        h.update(&chunk);
+        if let Err(e) = file.write_all(&chunk).await {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("writing the file: {e}"),
+                part,
+            )
+            .await;
+        }
+    }
+    if let Err(e) = file.flush().await {
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("writing the file: {e}"),
+            part,
+        )
+        .await;
+    }
+    drop(file);
+    let got = h.finish_hex();
+    if total == 0 || got != want {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the {total} bytes that arrived have sha256 {}, not the {} asked for; nothing was kept",
+                &got[..12],
+                &want[..12]
+            ),
+            part,
+        )
+        .await;
+    }
+    if let Err(e) = tokio::fs::rename(&part, &target).await {
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{}: {e}", target.display()),
+            part,
+        )
+        .await;
+    }
+    // a network of this id that was built from an older file is built again from the new one
+    app.service.forget(&format!("depth-custom-{id}-")).await;
+    json(cat.json())
 }

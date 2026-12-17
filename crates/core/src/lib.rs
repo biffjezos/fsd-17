@@ -5,6 +5,7 @@ pub mod cleantrain;
 pub mod cleanwire;
 pub mod convnet;
 pub mod ego;
+pub mod fit;
 pub mod fsdp;
 pub mod grid;
 pub mod log;

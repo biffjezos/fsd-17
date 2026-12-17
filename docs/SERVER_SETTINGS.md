@@ -38,7 +38,7 @@ Required: yes = you must set it in the Vast template, no = you don't. The image 
 | `FSD_ADDR` | `0.0.0.0:8080` | `host:port` |
 | `ORT_DYLIB_PATH`, `LD_LIBRARY_PATH` | `/opt/onnxruntime/lib…` | the ONNX Runtime GPU build in the image |
 | `NVIDIA_DRIVER_CAPABILITIES` | `compute,utility,graphics` | `all` is needed only for `FSD_TRAIN_DEVICE=gpu` on hosts that do not mount the Vulkan library |
-| `FSD_FETCH` | `outdoor-small indoor-small segformer` | `all` (every network), or names separated by commas or spaces: `outdoor-small`, `indoor-small`, `outdoor-base`, `indoor-base` (390 MB each), `segformer` |
+| `FSD_FETCH` | `outdoor-small indoor-small segformer` | `all` (every network), or names separated by commas or spaces: `outdoor-small`, `indoor-small`, `outdoor-base`, `indoor-base` (390 MB each), `outdoor-large`, `indoor-large` (1.3 GB each, CC-BY-NC), `segformer` |
 | `FSD_TUNNEL` | unset | `quick`: starts a Cloudflare quick tunnel and prints `FSD ADDRESS: https://….trycloudflare.com`; the container stops if it cannot. Unset: no tunnel |
 | `FSD_GRAPHS`, `FSD_MODEL_LIST`, `FSD_SCRIPTS` | `/opt/fsd/graphs`, `/opt/fsd/models.txt`, `/opt/fsd/scripts` | paths inside the image; no reason to change |
 

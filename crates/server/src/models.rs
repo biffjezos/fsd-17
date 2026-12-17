@@ -21,28 +21,43 @@ pub struct Seg {
 }
 
 impl Depth {
-    /// `outdoor-small-266`, `indoor-base-518`
+    /// `outdoor-small-266`, `indoor-base-518`, `outdoor-large-518`, and a network the user put there, `custom-<id>-<size>`
     pub fn parse(s: &str) -> Result<Self, String> {
         let p: Vec<&str> = s.split('-').collect();
         let size = p.get(2).and_then(|v| v.parse::<usize>().ok());
+        let size_ok = |n: usize| (28..=1036).contains(&n) && n.is_multiple_of(14);
         match (p.as_slice(), size) {
-            ([scene @ ("outdoor" | "indoor"), family @ ("small" | "base"), _], Some(size)) if (28..=1036).contains(&size) && size % 14 == 0 => {
+            ([scene @ ("outdoor" | "indoor"), family @ ("small" | "base" | "large"), _], Some(size)) if size_ok(size) => {
                 Ok(Self {
                     scene: (*scene).into(),
                     family: (*family).into(),
                     size,
                 })
             }
+            (["custom", id, _], Some(size)) if crate::catalogue::custom_id_ok(id) && (28..=4096).contains(&size) => {
+                Ok(Self {
+                    scene: "custom".into(),
+                    family: (*id).into(),
+                    size,
+                })
+            }
             _ => Err(format!(
-                "depth '{s}' is not <outdoor|indoor>-<small|base>-<size, a multiple of 14>, for example outdoor-small-266"
+                "depth '{s}' is not <outdoor|indoor>-<small|base|large>-<size, a multiple of 14>, for example outdoor-small-266, or custom-<id>-<size>"
             )),
         }
+    }
+    pub fn is_custom(&self) -> bool {
+        self.scene == "custom"
     }
     pub fn key(&self) -> String {
         format!("depth-{}-{}-{}", self.scene, self.family, self.size)
     }
     pub fn graph_file(&self) -> String {
-        format!("depth_{}_{}_{}.onnx", self.scene, self.family, self.size)
+        if self.is_custom() {
+            format!("custom_{}.onnx", self.family)
+        } else {
+            format!("depth_{}_{}_{}.onnx", self.scene, self.family, self.size)
+        }
     }
     pub fn weights_file(&self) -> String {
         format!(
@@ -82,7 +97,12 @@ pub fn depth_spec(dir: &Path, d: &Depth) -> Result<NetSpec, String> {
     Ok(NetSpec {
         key: d.key(),
         graph: read(dir, &d.graph_file())?,
-        weights: Some(read(dir, &d.weights_file())?),
+        // a custom network is one ONNX file with its weights inside
+        weights: if d.is_custom() {
+            None
+        } else {
+            Some(read(dir, &d.weights_file())?)
+        },
         input_shape: vec![1, 3, d.size, d.size],
     })
 }
@@ -108,7 +128,19 @@ mod tests {
             d.weights_file(),
             "depth_anything_v2_metric_outdoor_small.safetensors"
         );
-        assert!(Depth::parse("outdoor-large-518").is_err());
+        let l = Depth::parse("outdoor-large-518").unwrap();
+        assert_eq!(l.graph_file(), "depth_outdoor_large_518.onnx");
+        assert_eq!(
+            l.weights_file(),
+            "depth_anything_v2_metric_outdoor_large.safetensors"
+        );
+        let c = Depth::parse("custom-my_net-308").unwrap();
+        assert!(c.is_custom());
+        assert_eq!(c.graph_file(), "custom_my_net.onnx");
+        assert_eq!(c.key(), "depth-custom-my_net-308");
+        assert!(Depth::parse("custom-My-308").is_err());
+        assert!(Depth::parse("custom-../x-308").is_err());
+        assert!(Depth::parse("outdoor-huge-518").is_err());
         assert!(Depth::parse("outdoor-small-265").is_err());
         assert!(Depth::parse("outdoor-small").is_err());
         assert_eq!(Seg::parse("192x384").unwrap(), Seg { h: 192, w: 384 });

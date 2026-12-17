@@ -69,7 +69,8 @@ pub async fn request(
     }
     head += "\r\n";
     s.write_all(head.as_bytes()).await.unwrap();
-    s.write_all(body).await.unwrap();
+    // a server that refuses at once (bad id, no checksum) may close before the whole body is sent: its answer is still read below
+    let _ = s.write_all(body).await;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).await.unwrap();
     let split = raw

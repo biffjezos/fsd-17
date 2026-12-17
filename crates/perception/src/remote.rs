@@ -347,3 +347,280 @@ pub(crate) fn test_button() {
         }
     });
 }
+
+// ---- the server's own networks: what it has, asking it to fetch one, sending it one of our own
+//
+// Nothing here puts a network into this browser: the list is a few hundred bytes of JSON, a fetch is the SERVER downloading from the
+// original source, and a send streams the file from the disk to the server (the page never reads it into memory except to compute its sha256
+// in 8 MB steps).
+
+/// `GET /v1/models` as JSON, or Err. A server of an older image answers 404: that is `Ok(None)` (it cannot say what it has; passes decide).
+async fn models_json() -> Result<Option<JsValue>, JsValue> {
+    let (base, token) = conf()?;
+    match send(&base, &token, "GET", "/v1/models", None, None).await {
+        Ok(r) => {
+            let text = JsFuture::from(r.text()?)
+                .await?
+                .as_string()
+                .unwrap_or_default();
+            js_sys::JSON::parse(&text)
+                .map(Some)
+                .map_err(|_| JsValue::from_str("The server's network list is not JSON"))
+        }
+        Err(e) if err_text(&e).contains("answered 404") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn entries(list: &JsValue, key: &str) -> Vec<JsValue> {
+    js_sys::Array::from(&get(list, key)).iter().collect()
+}
+
+/// The id of the server's network a request name belongs to: `outdoor-large-518` is `outdoor-large`, `192x384` is `segformer`.
+fn net_id(name: &str) -> String {
+    if name.contains('x') && !name.contains('-') {
+        return "segformer".into();
+    }
+    name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-")
+}
+
+/// Makes sure the server HAS the network `name` before the page says it runs there: an error that names the state when it does not.
+pub(crate) async fn ensure_net(name: &str) -> Result<(), JsValue> {
+    let Some(list) = models_json().await? else {
+        out("The server cannot list its networks (older image)");
+        return Ok(());
+    };
+    if let Some(rest) = name.strip_prefix("custom-") {
+        let id = rest.rsplit_once('-').map(|(i, _)| i).unwrap_or(rest);
+        return if entries(&list, "custom")
+            .iter()
+            .any(|c| get(c, "id").as_string().as_deref() == Some(id))
+        {
+            Ok(())
+        } else {
+            Err(format!("Server lacks {name}: send the file first").into())
+        };
+    }
+    let id = net_id(name);
+    let Some(e) = entries(&list, "nets")
+        .into_iter()
+        .find(|e| get(e, "id").as_string().as_deref() == Some(&id))
+    else {
+        return Err(format!("Server does not know {id}").into());
+    };
+    let state = get(&e, "state").as_string().unwrap_or_default();
+    if state != "ready" {
+        return Err(format!("Server {id}: {state}. Fetch it in Development").into());
+    }
+    let size = name.rsplit('-').next().and_then(|n| n.parse::<u32>().ok());
+    let sizes: Vec<u32> = js_sys::Array::from(&get(&e, "sizes"))
+        .iter()
+        .filter_map(|v| v.as_f64().map(|f| f as u32))
+        .collect();
+    if let Some(s) = size.filter(|_| !sizes.is_empty()) {
+        if !sizes.contains(&s) {
+            return Err(format!("Server has {id} at {sizes:?} px, not {s}").into());
+        }
+    }
+    Ok(())
+}
+
+fn mbytes(v: f64) -> String {
+    format!("{:.0} MB", v / 1e6)
+}
+
+/// Draws the server's list under the button: one row per network with its state and, where it is missing, a Fetch button.
+fn draw_list(list: &JsValue) {
+    let host: web_sys::HtmlElement = el("remote-list");
+    host.set_inner_html("");
+    let doc = win().document().expect("document");
+    let row = |text: &str, id: Option<&str>| {
+        let d = doc.create_element("div").expect("div");
+        d.set_class_name("d-flex justify-content-between align-items-center gap-2 py-1");
+        let t = doc.create_element("span").expect("span");
+        t.set_text_content(Some(text));
+        let _ = d.append_child(&t);
+        if let Some(id) = id {
+            let b = doc.create_element("button").expect("button");
+            b.set_class_name("btn btn-outline-secondary btn-sm");
+            b.set_text_content(Some("Fetch"));
+            let id = id.to_string();
+            let c = Closure::<dyn FnMut()>::new(move || {
+                let id = id.clone();
+                wasm_bindgen_futures::spawn_local(async move { fetch_net(&id).await });
+            });
+            let _ = b.add_event_listener_with_callback("click", c.as_ref().unchecked_ref());
+            c.forget();
+            let _ = d.append_child(&b);
+        }
+        let _ = host.append_child(&d);
+    };
+    let mut any_running = false;
+    for e in entries(list, "nets") {
+        let id = get(&e, "id").as_string().unwrap_or_default();
+        let state = get(&e, "state").as_string().unwrap_or_default();
+        let bytes = get(&e, "bytes").as_f64().unwrap_or(0.0);
+        let have = get(&e, "have").as_f64().unwrap_or(0.0);
+        let licence = get(&e, "licence").as_string().unwrap_or_default();
+        let shown = match state.as_str() {
+            "downloading" => {
+                any_running = true;
+                format!("{} of {}", mbytes(have), mbytes(bytes))
+            }
+            "ready" => format!("ready · {}", mbytes(bytes)),
+            s => format!("{s} · {}", mbytes(bytes)),
+        };
+        let fetchable = state == "missing" || state.starts_with("failed");
+        row(
+            &format!("{id} · {shown} · {licence}"),
+            fetchable.then_some(id.as_str()),
+        );
+    }
+    for c in entries(list, "custom") {
+        row(
+            &format!(
+                "custom-{} · {}",
+                get(&c, "id").as_string().unwrap_or_default(),
+                mbytes(get(&c, "bytes").as_f64().unwrap_or(0.0))
+            ),
+            None,
+        );
+    }
+    if any_running {
+        // the server is downloading: look again in a moment (a fetch of 1.3 GB takes minutes)
+        wasm_bindgen_futures::spawn_local(async {
+            sleep(2500).await;
+            show_list().await;
+        });
+    }
+}
+
+/// The list button: asks the server and draws what it says, or the reason it cannot.
+pub(crate) async fn show_list() {
+    match models_json().await {
+        Ok(Some(l)) => draw_list(&l),
+        Ok(None) => status("Server has no network list (older image)", true),
+        Err(e) => status(&err_text(&e), true),
+    }
+}
+
+async fn fetch_net(id: &str) {
+    let r = async {
+        let (base, token) = conf()?;
+        send(
+            &base,
+            &token,
+            "POST",
+            &format!("/v1/models/fetch?id={id}"),
+            None,
+            None,
+        )
+        .await
+    }
+    .await;
+    match r {
+        Ok(_) => status(&format!("Server fetches {id}"), false),
+        Err(e) => status(&err_text(&e), true),
+    }
+    show_list().await;
+}
+
+/// The id a file name makes: lower case letters, digits and `_` (at most 40).
+fn id_of(file_name: &str) -> String {
+    let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(file_name);
+    let id: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(40)
+        .collect();
+    if id.is_empty() {
+        "net".into()
+    } else {
+        id
+    }
+}
+
+/// Sends the chosen ONNX file to the server: its sha256 is computed here in steps, then the browser streams the file itself as the body.
+pub(crate) async fn send_file(file: JsValue) {
+    let name = get(&file, "name").as_string().unwrap_or_default();
+    let size = get(&file, "size").as_f64().unwrap_or(0.0);
+    let id = id_of(&name);
+    status(&format!("Checking {name} ({})…", mbytes(size)), false);
+    let sha = match models::sha256_blob(&file).await {
+        Ok(s) => s,
+        Err(e) => return status(&err_text(&e), true),
+    };
+    status(&format!("Sending {name} ({})…", mbytes(size)), false);
+    let r = async {
+        let (base, token) = conf()?;
+        let init = js_sys::Object::new();
+        let set = |o: &js_sys::Object, k: &str, v: JsValue| js_sys::Reflect::set(o, &k.into(), &v);
+        set(&init, "method", "PUT".into())?;
+        set(&init, "mode", "cors".into())?;
+        set(&init, "credentials", "omit".into())?;
+        let headers = js_sys::Object::new();
+        set(&headers, "Authorization", format!("Bearer {token}").into())?;
+        set(&headers, "Content-Type", "application/octet-stream".into())?;
+        set(&init, "headers", headers.into())?;
+        set(&init, "body", file.clone())?;
+        // a bad connection must end in a message, not in "Sending…" for ever
+        let abort = get(&win().into(), "AbortSignal");
+        set(&init, "signal", call(&abort, "timeout", &[(30.0 * 60e3).into()])?)?;
+        let url = format!("{base}/v1/models/custom/{id}?sha256={sha}");
+        let p: js_sys::Promise =
+            call(&win().into(), "fetch", &[url.into(), init.into()])?.dyn_into()?;
+        let resp: web_sys::Response = JsFuture::from(p)
+            .await
+            .map_err(|e| unreachable(&base, &e))?
+            .dyn_into()?;
+        if resp.ok() {
+            Ok(())
+        } else {
+            Err(refusal(&base, &resp).await)
+        }
+    }
+    .await;
+    match r {
+        Ok(()) => {
+            let m = format!("Server has custom-{id}. Name: custom-{id}-<size>");
+            out(&m);
+            status(&m, false);
+        }
+        Err(e) => status(&err_text(&e), true),
+    }
+    show_list().await;
+}
+
+/// The "Send ONNX file" button opens the file chooser; the chosen file is sent.
+pub(crate) fn send_button() {
+    let input: web_sys::HtmlInputElement = el("remote-onnx");
+    input.set_value("");
+    input.click();
+}
+
+pub(crate) fn bind_send() {
+    let input: web_sys::HtmlInputElement = el("remote-onnx");
+    let c = Closure::<dyn FnMut()>::new(move || {
+        let input: web_sys::HtmlInputElement = el("remote-onnx");
+        if let Some(f) = input.files().and_then(|l| l.get(0)) {
+            wasm_bindgen_futures::spawn_local(send_file(f.into()));
+        }
+    });
+    input.set_onchange(Some(c.as_ref().unchecked_ref()));
+    c.forget();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_make_ids_and_back() {
+        assert_eq!(net_id("outdoor-large-518"), "outdoor-large");
+        assert_eq!(net_id("indoor-small-196"), "indoor-small");
+        assert_eq!(net_id("192x384"), "segformer");
+        assert_eq!(id_of("My Net-v2.onnx"), "my_net_v2");
+        assert_eq!(id_of(".onnx"), "net");
+    }
+}

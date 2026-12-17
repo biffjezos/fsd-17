@@ -128,7 +128,8 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
     sleep(3000).await;
     // depth
     let cur = settings::index("depthsize");
-    let net = crate::loaded_net();
+    // the Large size (index 4) is a choice for the server, never offered
+    let net = crate::loaded_net().filter(|_| cur < DEPTH_GMAC.len());
     if let Some(net) = net {
         let ms = net.bench_ms().await?;
         note(&format!(

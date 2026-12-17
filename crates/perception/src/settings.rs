@@ -59,12 +59,14 @@ pub static DEFS: &[Def] = &[
     // the remote server (Compute = Remote): its address and token. The token is kept here in plain text, like every setting.
     text("remote-url", ""),
     text("remote-token", ""),
+    // the name of a depth network of the user's own on the server (`custom-<id>-<size>`); empty = the chosen scene and size
+    text("remote-depth", ""),
     choice("threads", "all", &["all", "half"]),
     // where the picture comes from: the camera or a video file
     choice("source", "cam", &["cam", "file"]),
     // the networks
     choice("scene", "outdoor", &["outdoor", "indoor"]),
-    choice("depthsize", "0", &["0", "1", "2", "3"]),
+    choice("depthsize", "0", &["0", "1", "2", "3", "4"]),
     choice("segsize", "0", &["0", "1"]),
     // how much of the computer the live loop may use: it rests this many times the length of a picture before the next one
     choice("power", "balanced", &["full", "balanced", "saving"]),

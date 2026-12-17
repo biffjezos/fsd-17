@@ -42,15 +42,20 @@ mod stats;
 /// The outdoor and indoor networks have the same layers; they differ in weights and in the farthest distance they can say (80 m outdoor,
 /// 20 m indoor). The 518 px files are the same small network exported for a 518 px input (the size it was trained at): about 5x the
 /// work of 266 px, much sharper depth (12 Dec 2026 comparison in CLAUDE.md).
-const DEPTH_TIERS: [(&str, usize, &str); 8] = [
+/// Index = `DEPTH_PER_SCENE x indoor + size setting`. The Large network (1.3 GB of weights, CC-BY-NC) does not fit a browser tab: it runs on
+/// the remote server only (`birdseye_core::fit` refuses it here before a byte is fetched).
+const DEPTH_PER_SCENE: usize = 5;
+const DEPTH_TIERS: [(&str, usize, &str); 10] = [
     ("Outdoor 196 px", 196, "depth_outdoor_small_196.onnx"),
     ("Outdoor 266 px", 266, "depth_outdoor_small_266.onnx"),
     ("Outdoor 518 px", 518, "depth_outdoor_small_518.onnx"),
     ("Outdoor 518 px Base", 518, "depth_outdoor_base_518.onnx"),
+    ("Outdoor 518 px Large", 518, "depth_outdoor_large_518.onnx"),
     ("Indoor 196 px", 196, "depth_indoor_small_196.onnx"),
     ("Indoor 266 px", 266, "depth_indoor_small_266.onnx"),
     ("Indoor 518 px", 518, "depth_indoor_small_518.onnx"),
     ("Indoor 518 px Base", 518, "depth_indoor_base_518.onnx"),
+    ("Indoor 518 px Large", 518, "depth_indoor_large_518.onnx"),
 ];
 
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -473,7 +478,7 @@ fn apply(key: &str) -> bool {
             preload_after_change();
         }
         "segsize" => preload_after_change(),
-        "remote-url" | "remote-token" => {
+        "remote-url" | "remote-token" | "remote-depth" => {
             // a different server: the networks are asked for again (only when Remote is chosen: otherwise the fields are just stored)
             if remote::wanted() {
                 LOADED.with(|l| *l.borrow_mut() = None);
@@ -942,7 +947,7 @@ pub(crate) fn loaded_net() -> Option<std::sync::Arc<net::Net>> {
 fn depth_tier() -> usize {
     settings::index("depthsize")
         + if settings::is("scene", "indoor") {
-            4
+            DEPTH_PER_SCENE
         } else {
             0
         }
@@ -1456,6 +1461,12 @@ pub fn main() {
     on("gpu-probe", Box::new(|| spawn(gpu_probe())));
     on("remote-test", Box::new(remote::test_button));
     on(
+        "remote-models",
+        Box::new(|| wasm_bindgen_futures::spawn_local(remote::show_list())),
+    );
+    on("remote-send", Box::new(remote::send_button));
+    remote::bind_send();
+    on(
         "pc-live",
         Box::new(|| {
             if LIVE.with(Cell::get) {
@@ -1625,6 +1636,24 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
         },
     };
     let url = url.as_str();
+    if !ours {
+        // a big network file is never loaded into this browser: with Compute = Remote nothing is loaded here at all, and a file that
+        // does not fit the tab is refused before a byte is read (it used to crash the tab)
+        if remote::wanted() {
+            return Err(JsValue::from_str(&format!(
+                "{name} stays on the server (Compute: Remote)"
+            )));
+        }
+        let size = match get(&entry, "bytes").as_f64() {
+            Some(b) => Some(b),
+            None => models::size_bytes(url).await,
+        };
+        if let Some(b) = size {
+            let gb = get(&win().navigator(), "deviceMemory").as_f64();
+            birdseye_core::fit::check_local(name, b, gb)
+                .map_err(|e| JsValue::from_str(&format!("{e}. Use Compute: Remote")))?;
+        }
+    }
     match keep::get_bytes("fsd-weights", name).await {
         Ok(Some((bytes, sha))) if sha == want => {
             out(&if kept_copy().is_some() {
@@ -1836,14 +1865,31 @@ async fn load() -> Result<(), JsValue> {
     r
 }
 
-/// The name the remote server knows the chosen depth network by: `outdoor-small-518`.
+/// The name the remote server knows the chosen depth network by: `outdoor-small-518`, or the user's own `custom-<id>-<size>` when the
+/// setting "remote-depth" holds one.
 fn depth_remote_name(tier: usize) -> String {
+    let own = settings::get("remote-depth");
+    if !own.trim().is_empty() {
+        return own.trim().to_string();
+    }
     format!(
         "{}-{}-{}",
-        if tier >= 4 { "indoor" } else { "outdoor" },
-        if tier % 4 == 3 { "base" } else { "small" },
+        if tier >= DEPTH_PER_SCENE {
+            "indoor"
+        } else {
+            "outdoor"
+        },
+        ["small", "small", "small", "base", "large"][tier % DEPTH_PER_SCENE],
         DEPTH_TIERS[tier].1
     )
+}
+
+/// The input side of a depth network name: `custom-x-308` is 308, `outdoor-small-518` 518.
+fn remote_depth_size(name: &str, fallback: usize) -> usize {
+    name.rsplit('-')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(fallback)
 }
 
 async fn load_now() -> Result<(), JsValue> {
@@ -1855,11 +1901,14 @@ async fn load_now() -> Result<(), JsValue> {
     if remote::wanted() {
         out("Contacting the server…");
         let line = remote::check().await?;
-        let size = DEPTH_TIERS[tier].1;
+        let name = depth_remote_name(tier);
+        let size = remote_depth_size(&name, DEPTH_TIERS[tier].1);
+        // nothing is loaded into this browser: the server must have the network, and says so when it does not
+        remote::ensure_net(&name).await?;
         let net = net::Net::remote(
             remote::Spec {
                 kind: birdseye_core::fsdp::Kind::Depth,
-                name: depth_remote_name(tier),
+                name,
                 w: size,
                 h: size,
             },

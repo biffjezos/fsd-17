@@ -64,6 +64,8 @@ jobs:
           grep -q "BUILD = '${GITHUB_SHA::7}'" _site/web/sw.js
           # every file the page fetches by name must be in the site: a missing one is a 404 for the user, not a build error
           test -f _site/web/pkg-perception/fsd-cleaning-network-random.fsdclean
+          test -f _site/web/pkg-perception/fsd-cleaning-unet-wide-random.fsdclean
+          test -f _site/web/pkg-perception/depth_outdoor_large_518.onnx
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

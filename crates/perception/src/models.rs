@@ -171,9 +171,26 @@ pub(crate) async fn read_blob(blob: &JsValue) -> Result<Vec<u8>, JsValue> {
     }
 }
 
+/// SHA-256 of a File (or any Blob) as hex, read through its stream and hashed piece by piece: the file is never held in memory, so a
+/// network of a gigabyte can be checked and sent.
+pub(crate) async fn sha256_blob(blob: &JsValue) -> Result<String, JsValue> {
+    let reader = call(&call(blob, "stream", &[])?, "getReader", &[])?;
+    let mut h = birdseye_core::sha256::Sha256::new();
+    loop {
+        let p: js_sys::Promise = call(&reader, "read", &[])?.dyn_into()?;
+        let chunk = JsFuture::from(p).await?;
+        if get(&chunk, "done").as_bool().unwrap_or(true) {
+            return Ok(h.finish_hex());
+        }
+        let piece = js_sys::Uint8Array::new(&get(&chunk, "value")).to_vec();
+        h.update(&piece);
+        crate::sleep(0).await;
+    }
+}
+
 /// The size of the file at the server in bytes, when the server says: a request for the first byte only, whose answer carries the total in
 /// `content-range` (a plain HEAD does not survive the redirects of a file host).
-async fn size_bytes(url: &str) -> Option<f64> {
+pub(crate) async fn size_bytes(url: &str) -> Option<f64> {
     let o = Object::new();
     let h = Object::new();
     Reflect::set(&h, &"range".into(), &"bytes=0-0".into()).ok()?;

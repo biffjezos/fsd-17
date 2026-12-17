@@ -133,6 +133,16 @@ pub fn layers_for(cin: usize) -> Vec<Layer> {
 /// its deepest layers see a whole object, with skip connections that bring the fine detail back, and four outputs (colour and depth).
 /// About 0.53 million weights.
 pub fn layers_unet(cin: usize) -> Vec<Layer> {
+    layers_unet_with(cin, [24, 48, 72, 96])
+}
+
+/// The same U-Net, wider: 32, 64, 96, 128 channels at the four scales, about 0.9 million weights. For a depth network that draws more
+/// detail (Base or Large at 518 px): more channels to tell the finer surfaces apart. Costs about 1.75 x the work of `layers_unet`.
+pub fn layers_unet_wide(cin: usize) -> Vec<Layer> {
+    layers_unet_with(cin, [32, 64, 96, 128])
+}
+
+fn layers_unet_with(cin: usize, widths: [usize; 4]) -> Vec<Layer> {
     let l = |cin, cout, scale, dil, skip| Layer {
         cin,
         cout,
@@ -141,7 +151,7 @@ pub fn layers_unet(cin: usize) -> Vec<Layer> {
         scale,
         skip,
     };
-    let (c0, c1, c2, c3) = (24, 48, 72, 96);
+    let [c0, c1, c2, c3] = widths;
     let mut v = vec![
         l(cin, c0, 0, 1, 0),     // 1: output index 1
         l(c0, c0, 0, 1, 0),      // 2
@@ -832,6 +842,30 @@ mod tests {
         assert!(Net::from_bytes(&b[..b.len() - 4]).is_err());
         assert!(Net::from_bytes(b"nonsense nonsense nonsense").is_err());
         assert_eq!(param_count(&n.layers), n.params.len());
+    }
+
+    #[test]
+    fn the_wide_unet_loads_trains_and_costs_what_was_said() {
+        let n = Net::from_layers(layers_unet_wide(CH_IN_DIFF));
+        // 936,996 weights (computed from the layer list: 32/64/96/128 channels), 1.75 x the work of the 24/48/72/96 net per pixel
+        assert_eq!(n.params.len(), 936_996);
+        let work = |l: &[Layer]| {
+            l.iter()
+                .map(|l| (9 * l.cin * l.cout) as f64 / 4f64.powi(l.scale as i32))
+                .sum::<f64>()
+        };
+        let ratio = work(&n.layers) / work(&layers_unet(CH_IN_DIFF));
+        assert!((ratio - 1.75).abs() < 0.01, "{ratio}");
+        // a file of this shape is accepted by the loader as it is (the file describes its own layers)
+        let m = Net::from_bytes(&n.to_bytes()).expect("the wide net loads");
+        assert_eq!((m.cin(), m.layers.len(), m.steps), (CH_IN_DIFF, 14, 0));
+        assert_eq!(m.params, n.params);
+        // and its start is small: the last layer is scaled down, so an untrained net changes the picture very little
+        let last = &m.layers[13];
+        let tail = &m.params[m.params.len() - last.weights() - last.cout..];
+        assert!(tail
+            .iter()
+            .all(|w| w.abs() <= 0.1 / (((last.cin * 9) as f32).sqrt()) + 1e-6));
     }
 
     #[test]

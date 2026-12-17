@@ -9,6 +9,7 @@
 //!  5. `?have=<steps>`: 204 when the server has nothing newer, 200 with a file when it has;
 //!  6. PUT is refused (400) while training runs; after stopping, a saved file from another network is accepted and its steps show in the
 //!     status, a file that is not a network is 400;
+//!     (6b) a wider network (`layers_unet_wide`, 936,996 weights) replaces it as it is and GET returns the same bytes; the later restart reads its 12 steps;
 //!  7. stopping writes the weights to FSD_TRAIN_DIR; a second trainer opened on the same folder starts at the same step count.
 mod common;
 use birdseye_core::cleantrain::Net;
@@ -200,10 +201,26 @@ async fn training_routes() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(num(&r.text(), "steps"), 777.0);
 
+    // 6b: a wider network (the one made for the bigger depth networks) replaces it as it is, and comes back byte for byte
+    let mut wide = Net::from_layers(birdseye_core::cleantrain::layers_unet_wide(
+        birdseye_core::cleantrain::CH_IN_DIFF,
+    ));
+    wide.steps = 12;
+    let r = call(&addr, "PUT", "/v1/train/weights", &wide.to_bytes()).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(num(&r.text(), "steps"), 12.0);
+    let r = call(&addr, "GET", "/v1/train/weights", b"").await;
+    assert_eq!(
+        r.body,
+        wide.to_bytes(),
+        "the wide network comes back unchanged"
+    );
+    assert_eq!(wide.params.len(), 936_996);
+
     // 7
     t.shutdown();
     let again = Trainer::open(dir.clone(), 64, fsd_server::trainer::Device::Cpu).unwrap();
-    assert_eq!(again.status().steps, 777, "the saved network is read back");
+    assert_eq!(again.status().steps, 12, "the saved network is read back");
     again.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

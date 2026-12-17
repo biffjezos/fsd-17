@@ -16,8 +16,10 @@ fsd-gputrain = { path = "../gputrain" }
 # the same trainer in CUDA C (libcuda and NVRTC are loaded at run time, so a machine without CUDA still starts)
 fsd-cudatrain = { path = "../cudatrain" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util", "fs", "process"] }
 zune-jpeg = "0.5"
+# reads the upload body as a stream (a custom network may be a gigabyte)
+futures-util = { version = "0.3", default-features = false }
 # PNG and WebP (lossy and lossless) decoding, pure Rust; JPEG stays with zune-jpeg
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 # ONNX Runtime, loaded from a shared library at run time (ORT_DYLIB_PATH): no build-time download, one binary for every card.

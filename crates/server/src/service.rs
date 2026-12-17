@@ -27,6 +27,8 @@ impl Fault {
 pub struct Service {
     pub backend: Arc<dyn Backend>,
     dir: PathBuf,
+    /// the network files this server has and how more get here
+    pub catalogue: Arc<crate::catalogue::Catalogue>,
     runners: Mutex<HashMap<String, Arc<dyn Runner>>>,
     /// how many pictures run at once (a card works best on one at a time)
     slots: Semaphore,
@@ -36,10 +38,24 @@ impl Service {
     pub fn new(backend: Box<dyn Backend>, dir: PathBuf, concurrency: usize) -> Self {
         Self {
             backend: Arc::from(backend),
+            catalogue: crate::catalogue::Catalogue::new(dir.clone()),
             dir,
             runners: Mutex::new(HashMap::new()),
             slots: Semaphore::new(concurrency.max(1)),
         }
+    }
+
+    /// Replaces the catalogue (tests give it their own list of files).
+    pub fn set_catalogue(&mut self, c: Arc<crate::catalogue::Catalogue>) {
+        self.catalogue = c;
+    }
+
+    /// Drops the built networks whose key starts with `prefix` (a file they were built from has been replaced).
+    pub async fn forget(&self, prefix: &str) {
+        self.runners
+            .lock()
+            .await
+            .retain(|k, _| !k.starts_with(prefix));
     }
 
     /// The networks that are built so far.

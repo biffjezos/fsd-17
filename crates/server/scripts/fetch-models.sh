@@ -3,6 +3,7 @@
 # their original source, each checked against its sha256 in models.txt. A file that is already there with the right sha256 is not fetched again.
 #   fetch-models.sh outdoor-small indoor-small segformer   (the container's default: every size of both scenes except Base)
 #   fetch-models.sh outdoor-small indoor-small outdoor-base indoor-base segformer
+#   outdoor-large / indoor-large: 1.3 GB each (CC-BY-NC); the page can also ask a running server to fetch them (POST /v1/models/fetch)
 # Any failure stops the script (and so the container): a wrong sha256 or a refused download is never skipped.
 set -eu
 : "${FSD_MODELS:?FSD_MODELS is not set: the folder for the network files}"
@@ -13,7 +14,7 @@ mkdir -p "$FSD_MODELS"
 
 for what in "$@"; do
   case "$what" in
-    outdoor-small|indoor-small|outdoor-base|indoor-base)
+    outdoor-small|indoor-small|outdoor-base|indoor-base|outdoor-large|indoor-large)
       scene="${what%-*}"; family="${what#*-}"
       file="depth_anything_v2_metric_${scene}_${family}.safetensors"
       # the graph files of this family: every size that exists in the repository
@@ -22,7 +23,7 @@ for what in "$@"; do
         cp -f "$g" "$FSD_MODELS/"
       done ;;
     segformer) file="segformer_cityscapes_b0.onnx" ;;
-    *) echo "unknown network '$what' (outdoor-small indoor-small outdoor-base indoor-base segformer)" >&2; exit 1 ;;
+    *) echo "unknown network '$what' (outdoor-small indoor-small outdoor-base indoor-base outdoor-large indoor-large segformer)" >&2; exit 1 ;;
   esac
   line="$(grep -P "^${file}\t" "$LIST" || true)"
   [ -n "$line" ] || { echo "$file is not in $LIST" >&2; exit 1; }

@@ -348,6 +348,7 @@ dependencies = [
  "fsd-cudatrain",
  "fsd-gputrain",
  "fsd-nn",
+ "futures-util",
  "image",
  "ort",
  "tokio",

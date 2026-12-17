@@ -408,6 +408,7 @@
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="1">266 px</button>
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="2">518 px</button>
               <button class="btn btn-outline-primary" data-group="depthsize" data-value="3">518 Base</button>
+              <button class="btn btn-outline-primary" data-group="depthsize" data-value="4">518 Large</button>
             </div></div>
             <div class="setting"><h2>Object detail</h2>
             <div class="seg" role="group">
@@ -433,7 +434,12 @@
             <div class="setting"><h2>Remote server</h2>
             <input class="form-control mb-2" type="text" data-text="remote-url" id="remote-url" placeholder="Server address, https://…" autocomplete="off" autocapitalize="off" spellcheck="false">
             <input class="form-control mb-2" type="password" data-text="remote-token" id="remote-token" placeholder="Token" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <button id="remote-test" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-hdd-network me-1"></i>Test the server</button></div>
+            <button id="remote-test" class="btn btn-outline-secondary w-100 mb-2"><i class="bi bi-hdd-network me-1"></i>Test the server</button>
+            <button id="remote-models" class="btn btn-outline-secondary w-100 mb-2">Server networks</button>
+            <div id="remote-list" class="small mb-2"></div>
+            <button id="remote-send" class="btn btn-outline-secondary w-100 mb-2">Send ONNX file</button>
+            <input type="file" id="remote-onnx" class="d-none" accept=".onnx">
+            <input class="form-control mb-2" type="text" data-text="remote-depth" id="remote-depth" placeholder="Own depth network name" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
             <div class="setting"><h2>Processor threads</h2>
             <div class="seg" role="group">
               <button class="btn btn-outline-primary" data-group="threads" data-value="all">All cores</button>
@@ -442,9 +448,11 @@
             </details>
 
             <details class="dsec"><summary>Cleaning network</summary>
-            <div class="setting"><h2>Examples collected</h2>
+            <details class="dsec" open id="pairs-sec"><summary>Examples collected</summary>
+            <div class="setting">
             <div class="cap c2"><span>Built from earlier pictures (black = hole)</span><span>What the camera sees now</span></div>
             <canvas id="pairs-view" width="384" height="144" style="width:100%;background:#000;image-rendering:pixelated"></canvas></div>
+            </details>
             <div class="setting"><h2>Training</h2>
             <div class="d-flex flex-wrap gap-2 mb-2">
               <button class="btn btn-outline-primary btn-sm" id="clean-file-choose">Choose save file</button>
