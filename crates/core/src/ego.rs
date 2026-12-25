@@ -52,7 +52,7 @@ impl Depth {
                 wsum += w;
             }
         }
-        (wsum > 1e-6).then(|| sum / wsum)
+        (wsum > 1e-6).then_some(sum / wsum)
     }
 }
 

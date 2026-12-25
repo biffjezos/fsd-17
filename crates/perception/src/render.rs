@@ -785,11 +785,11 @@ fn show_pairs() {
         };
         for (n, pair) in q.iter().enumerate() {
             let mut left = pair.render.clone();
-            for px in left.chunks_exact_mut(4) {
+            for px in left.as_chunks_mut::<4>().0.iter_mut() {
                 px[3] = 255; // holes show black
             }
             let mut right = Vec::with_capacity(w * h * 4);
-            for px in pair.truth.chunks_exact(4) {
+            for px in pair.truth.as_chunks::<4>().0.iter() {
                 right.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             for (i, px) in [left, right].iter().enumerate() {
@@ -988,7 +988,7 @@ fn project(x: f64, z: f64, f: f64, cx: f64, cy: f64) -> Option<(f64, f64, f64)> 
     // camera axes: right = (1,0,0), up = (0, cos t, sin t), forward = (0, -sin t, cos t)
     let up = ry * t.cos() + rz * t.sin();
     let fwd = -ry * t.sin() + rz * t.cos();
-    (fwd > 0.3).then(|| (cx + f * rx / fwd, cy - f * up / fwd, fwd))
+    (fwd > 0.3).then_some((cx + f * rx / fwd, cy - f * up / fwd, fwd))
 }
 
 fn line(
@@ -1146,7 +1146,7 @@ impl Cam {
         let right = dx * self.rh[0] + dz * self.rh[1];
         let fwd = along * self.cos_t - dy * self.sin_t;
         let up = along * self.sin_t + dy * self.cos_t;
-        (fwd > 0.5).then(|| {
+        (fwd > 0.5).then_some({
             (
                 self.cx + self.f * right / fwd,
                 self.cy - self.f * up / fwd,

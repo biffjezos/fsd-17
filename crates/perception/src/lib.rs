@@ -805,12 +805,7 @@ pub(crate) fn update_sbar() {
         ),
     };
     match net::card_lost() {
-        Some(why) => icon(
-            "sb-comp",
-            glyph,
-            "bad",
-            &format!("Card lost: {why}"),
-        ),
+        Some(why) => icon("sb-comp", glyph, "bad", &format!("Card lost: {why}")),
         None => icon("sb-comp", glyph, "", label),
     }
     match NET_STATE.with(Cell::get) {
@@ -824,8 +819,18 @@ pub(crate) fn update_sbar() {
             ),
             None => icon("sb-net", "check-circle-fill", "ok", "Networks: loaded"),
         },
-        3 => icon("sb-net", "exclamation-triangle-fill", "bad", "Networks: not loaded (see the status line)"),
-        _ => icon("sb-net", "cloud-download", "off", "Networks: not loaded yet"),
+        3 => icon(
+            "sb-net",
+            "exclamation-triangle-fill",
+            "bad",
+            "Networks: not loaded (see the status line)",
+        ),
+        _ => icon(
+            "sb-net",
+            "cloud-download",
+            "off",
+            "Networks: not loaded yet",
+        ),
     }
     let on = clean::running();
     let title = if on {
@@ -1585,10 +1590,7 @@ async fn fetch_text_fresh(url: &str) -> Result<String, JsValue> {
     if header("x-fsd-served").as_deref() == Some("cache") {
         let date = header("date").unwrap_or_else(|| "an earlier visit".into());
         KEPT_COPY.with(|k| *k.borrow_mut() = Some(date.clone()));
-        status(
-            &format!("Offline ({date})"),
-            false,
-        );
+        status(&format!("Offline ({date})"), false);
         update_sbar();
     } else if KEPT_COPY.with(|k| k.borrow_mut().take()).is_some() {
         update_sbar();
@@ -1628,15 +1630,9 @@ pub(crate) async fn fetch_weights(url: &str) -> Result<Vec<u8>, JsValue> {
     match keep::get_bytes("fsd-weights", name).await {
         Ok(Some((bytes, sha))) if sha == want => {
             out(&if kept_copy().is_some() {
-                format!(
-                    "{name}: offline copy ({:.0} MB)",
-                    bytes.len() as f64 / 1e6
-                )
+                format!("{name}: offline copy ({:.0} MB)", bytes.len() as f64 / 1e6)
             } else {
-                format!(
-                    "{name}: ready ({:.0} MB)",
-                    bytes.len() as f64 / 1e6
-                )
+                format!("{name}: ready ({:.0} MB)", bytes.len() as f64 / 1e6)
             });
             return Ok(bytes);
         }
@@ -2527,7 +2523,7 @@ async fn live() -> Result<(), JsValue> {
                             rgb[k * 3 + c] = (planar[c * ds * ds + k] * 255.0) as u8;
                         }
                     }
-                    let full: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                    let full: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
                     render::integrate(
                         &depth,
                         depth_size(),
