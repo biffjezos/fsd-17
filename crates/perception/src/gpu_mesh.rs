@@ -643,7 +643,12 @@ impl Readback {
             for y in 0..self.h as usize {
                 let row = &m[y * self.bpr as usize..y * self.bpr as usize + self.w as usize * 4];
                 if self.bgra {
-                    out.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+                    out.extend(
+                        row.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .flat_map(|p| [p[2], p[1], p[0], p[3]]),
+                    );
                 } else {
                     out.extend_from_slice(row);
                 }
@@ -682,7 +687,9 @@ impl DepthReadback {
             for y in 0..self.h as usize {
                 let row = &m[y * self.bpr as usize..y * self.bpr as usize + self.w as usize * 4];
                 out.extend(
-                    row.chunks_exact(4)
+                    row.as_chunks::<4>()
+                        .0
+                        .iter()
                         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * 256.0),
                 );
             }
