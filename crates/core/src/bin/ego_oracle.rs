@@ -1,11 +1,11 @@
 //! Oracle check of the ego-motion estimator (`ego.rs`) against rendered walks with EXACT camera motion and exact depth.
-//!   cargo run --release -p birdseye-core --bin ego_oracle -- <dir made by DUMP=1 tools/make_walk_videos.py> [--check]
+//!   cargo run --release -p fsd-17-core --bin ego_oracle -- <dir made by DUMP=1 tools/make_walk_videos.py> [--check]
 //! For every clip and every depth variant it integrates the estimated motion over the whole clip and compares with the truth:
 //! rotation (geodesic angle at the end, net yaw / pitch error, RMS error per step) and translation (path length, final position, heading).
 //! With --check it exits non-zero when a limit decided BEFORE the first run is missed (see LIMITS).
 
-use birdseye_core::ego::{angle_of, Depth, Estimator};
-use birdseye_core::vo::Gray;
+use fsd_17_core::ego::{angle_of, Depth, Estimator};
+use fsd_17_core::vo::Gray;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -260,7 +260,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
         (3 * i + 2 < v.len()).then(|| [v[3 * i] as f64, v[3 * i + 1] as f64, v[3 * i + 2] as f64])
     };
     let mut r_est = match up_at(0) {
-        Some(u) => birdseye_core::ego::rot_with_up(&u),
+        Some(u) => fsd_17_core::ego::rot_with_up(&u),
         None => pose_rot(&poses[0]),
     };
     let mut p_est = poses[0].pos;
@@ -352,7 +352,7 @@ fn run(dir: &Path, name: &str, var: Variant) -> Option<Row> {
                 ests.push((c, r_est));
                 r_est = mul(&r_est, &tr(&s.rot));
                 if let (Some((gain, _)), Some(u)) = (grav.as_ref(), up_at(i)) {
-                    r_est = birdseye_core::ego::fuse_up(&r_est, &u, *gain);
+                    r_est = fsd_17_core::ego::fuse_up(&r_est, &u, *gain);
                 }
             }
             None => {
@@ -485,7 +485,7 @@ const LIMITS: &[(&str, f64, f64, f64)] = &[
 /// DIAG=1: how well does the tracker follow the exact flow? Slope (1 = perfect) and mean error of the tracked points against the flow
 /// that the true motion and depth predict.
 fn diag(dir: &Path, name: &str) {
-    use birdseye_core::vo::{corners, track, Pyr};
+    use fsd_17_core::vo::{corners, track, Pyr};
     let m: Meta = serde_json::from_slice(&fs::read(dir.join("meta.json")).unwrap()).unwrap();
     let gray = fs::read(dir.join("gray.u8")).unwrap();
     let dbytes = fs::read(dir.join("depth.f32")).unwrap();
@@ -547,11 +547,11 @@ fn diag(dir: &Path, name: &str) {
             );
             let (fx_true, fy_true) = (u2 - p.0 as f64, v2 - p.1 as f64);
             let (fx, fy) = ((q.0 - p.0) as f64, (q.1 - p.1) as f64);
-            obs_e.push(birdseye_core::ego::Obs {
+            obs_e.push(fsd_17_core::ego::Obs {
                 p: x1,
                 q: (x2[0] / x2[2], x2[1] / x2[2]),
             });
-            obs_t.push(birdseye_core::ego::Obs {
+            obs_t.push(fsd_17_core::ego::Obs {
                 p: x1,
                 q: (
                     (q.0 as f64 + 0.5 - m.w as f64 / 2.0) / f,
@@ -566,8 +566,8 @@ fn diag(dir: &Path, name: &str) {
             n += 1;
         }
         if let (Some(se), Some(st)) = (
-            birdseye_core::ego::solve(&obs_e, f),
-            birdseye_core::ego::solve(&obs_t, f),
+            fsd_17_core::ego::solve(&obs_e, f),
+            fsd_17_core::ego::solve(&obs_t, f),
         ) {
             let w = |r: &M3| {
                 [

@@ -14,8 +14,8 @@
 //! No file chosen or no such API = an error, never another place.
 use crate::gpu_train::GpuNet;
 use crate::{doc, el, err_text, get, now, set_class, settings, sleep, win};
-use birdseye_core::cleantrain::{clean_whole, report, Net, BATCH_SEED, LR, PAIRS_PER_POST};
-use birdseye_core::convnet::Layer;
+use fsd_17_core::cleantrain::{clean_whole, report, Net, BATCH_SEED, LR, PAIRS_PER_POST};
+use fsd_17_core::convnet::Layer;
 use hmmly_pairs::{
     base_of, is_test, near_test, next_batch, Pair, Pairs, Sample, BATCH, MIN_TRAIN, PATCH,
 };
@@ -294,7 +294,7 @@ fn fill_with(
     layers: &[Layer],
     params: &[f32],
 ) -> Option<FillGeom> {
-    use birdseye_core::cleantrain::{WORK_W, WORK_W_V1};
+    use fsd_17_core::cleantrain::{WORK_W, WORK_W_V1};
     use hmmly_pairs::{alpha_of, group_of, CH_IN_V1, NGROUPS};
     let fill_w = if layers[0].cin > CH_IN_V1 {
         WORK_W
@@ -351,7 +351,7 @@ fn fill_with(
             }
         }
     }
-    let (out, dout) = birdseye_core::cleantrain::clean_whole_rgbd(layers, params, &s);
+    let (out, dout) = fsd_17_core::cleantrain::clean_whole_rgbd(layers, params, &s);
     // every hole inside the scene is filled, however large (an object hid what is behind it); the open space around the scene is not
     let open = outside(w, h, |i| px[i * 4 + 3] > 0);
     let geom = fill_geometry(
@@ -1205,9 +1205,9 @@ mod fill_tests {
     // picture no pixel that was undrawn changes, and no drawn pixel changes either.
     #[test]
     fn the_open_space_around_the_scene_stays_empty() {
-        let net = birdseye_core::cleantrain::Net::from_layers(
-            birdseye_core::cleantrain::layers_for(hmmly_pairs::CH_IN_V1),
-        );
+        let net = fsd_17_core::cleantrain::Net::from_layers(fsd_17_core::cleantrain::layers_for(
+            hmmly_pairs::CH_IN_V1,
+        ));
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
         fill_with(&mut px, &zb, w, h, &net.layers, &net.params);
@@ -1275,9 +1275,9 @@ mod hole_tests {
     // drawn pixel changes, and no geometry comes back.
     #[test]
     fn a_hole_stays_open_without_a_network_that_has_depth() {
-        let net = birdseye_core::cleantrain::Net::from_layers(
-            birdseye_core::cleantrain::layers_for(hmmly_pairs::CH_IN_V1),
-        );
+        let net = fsd_17_core::cleantrain::Net::from_layers(fsd_17_core::cleantrain::layers_for(
+            hmmly_pairs::CH_IN_V1,
+        ));
         let (w, h) = (200, 120);
         let mut px = vec![0u8; w * h * 4];
         for o in 0..w * h {

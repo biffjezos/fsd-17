@@ -386,16 +386,16 @@ impl Net {
             .then(|| f64::from_bits(self.ms[p.ix()].load(Relaxed)))
     }
 
-    /// Where the next pass goes, by the rules at the top of this file (the rule itself is `birdseye_core::sched::pick_other`, unit tested).
+    /// Where the next pass goes, by the rules at the top of this file (the rule itself is `fsd_17_core::sched::pick_other`, unit tested).
     pub(crate) fn place(&self) -> Place {
         let def = self.default_place();
         let alt = def.other();
-        let state = |p: Place| birdseye_core::sched::PlaceState {
+        let state = |p: Place| fsd_17_core::sched::PlaceState {
             usable: self.usable(p),
             known_ms: self.known(p),
             wait_ms: wait_ms(p),
         };
-        if birdseye_core::sched::pick_other(state(def), state(alt), MARGIN) {
+        if fsd_17_core::sched::pick_other(state(def), state(alt), MARGIN) {
             alt
         } else {
             def

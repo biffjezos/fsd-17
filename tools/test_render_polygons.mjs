@@ -63,7 +63,7 @@ const trainPairs = async () => Number(((await text('clean-out')).match(/, (\d+) 
 // a picture of the memory: RGBA bytes of the card's drawing, with or without the fill; the first call with a 0-step net throws its message
 const grab = async (place) => {
   const run = () => page.evaluate(async ([p, w, h]) => {
-    const m = await import('./pkg-perception/birdseye_perception.js');
+    const m = await import('./pkg-perception/fsd_17_perception.js');
     const px = await m.render_pixels(p, w, h);
     let s = ''; for (let i = 0; i < px.length; i += 8192) s += String.fromCharCode(...px.subarray(i, i + 8192));
     return btoa(s);
@@ -85,7 +85,7 @@ const waitMemory = async () => {
   const t0 = Date.now();
   while (Date.now() - t0 < 1200000) {
     await page.waitForTimeout(5000);
-    const ok = await page.evaluate(async () => { const m = await import('./pkg-perception/birdseye_perception.js'); try { await m.render_pixels('cpu', 8, 8); return true; } catch (e) { return false; } });
+    const ok = await page.evaluate(async () => { const m = await import('./pkg-perception/fsd_17_perception.js'); try { await m.render_pixels('cpu', 8, 8); return true; } catch (e) { return false; } });
     if (ok) return true;
   }
   return false;

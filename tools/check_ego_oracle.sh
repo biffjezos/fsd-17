@@ -9,7 +9,7 @@ set -eu
 D="${1:?scratch directory}"
 cd "$(dirname "$0")/.."
 [ -f "$D/walk_straight/meta.json" ] || DUMP=1 python3 tools/make_walk_videos.py "$D"
-cargo build --release -p birdseye-core --bin ego_oracle
+cargo build --release -p fsd-17-core --bin ego_oracle
 if [ -n "${NET:-}" ]; then
   [ -f "$D/walk_straight/depthnet.f32" ] || node tools/dump_net_depth.mjs "$D"
   ./target/release/ego_oracle "$D" --check

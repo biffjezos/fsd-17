@@ -1,13 +1,13 @@
 //! Oracle for the top-down memory (`grid.rs`, plan step 4) against the rendered street with EXACT geometry.
-//!   cargo run --release -p birdseye-core --bin grid_oracle -- <dir with the clips of tools/make_walk_videos.py (DUMP=1)> [clip ...]
+//!   cargo run --release -p fsd-17-core --bin grid_oracle -- <dir with the clips of tools/make_walk_videos.py (DUMP=1)> [clip ...]
 //! Builds the memory from exact depth and exact surface labels along the true camera path, then compares every cell with the truth of the
 //! street (road for |x| < 3.5, wall at |x| = 3.5, far wall at z = 40) within 12 m ahead of the last camera position.
 //! Error injection (environment, all default off): DSCALE=<k> multiplies depth by k, TSCALE=<k> multiplies the camera travel by k,
 //! YAWDRIFT=<deg/s> turns the believed heading, NOISE=<fraction> smooth multiplicative depth noise, SQUEEZE=1 the near/far compression of the
 //! indoor network (z' = 6 z^0.5 clamped), STALE=<n> uses the pose n pictures old. PNG=<path.ppm> writes the rider-up picture.
 //! Limits decided BEFORE the first run (exact input): class accuracy >= 95 %, coverage >= 80 %.
-use birdseye_core::ego::{Depth, M3};
-use birdseye_core::grid::{Grid, ROAD};
+use fsd_17_core::ego::{Depth, M3};
+use fsd_17_core::grid::{Grid, ROAD};
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -170,7 +170,7 @@ fn run(dir: &Path, name: &str) -> Option<()> {
     let squeeze = std::env::var("SQUEEZE").is_ok();
     let stale = env_f("STALE", 0.0) as usize;
     // surface -> Cityscapes class: ground is road, walls are buildings, sky is sky
-    let map = [birdseye_core::grid::SKY, ROAD, 2, 2, 2];
+    let map = [fsd_17_core::grid::SKY, ROAD, 2, 2, 2];
     let fsz = m.dw * m.dh;
     // CELL=<m> sets the cell size (the window stays at most 400 cells)
     let cell_m = env_f("CELL", 0.25) as f32;
@@ -190,7 +190,7 @@ fn run(dir: &Path, name: &str) -> Option<()> {
     // HSCALE=1: the memory takes its metric scale from the camera height (1.4 m) and the ground distance the depth measures
     let mut hs = std::env::var("HSCALE")
         .is_ok()
-        .then(|| birdseye_core::grid::HeightScale::new(1.4));
+        .then(|| fsd_17_core::grid::HeightScale::new(1.4));
     let mut pos_s = poses[0].pos;
     let mut prev_raw = poses[0].pos;
     let mut believed: Vec<(M3, [f64; 3])> = Vec::new();

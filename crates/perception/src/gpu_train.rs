@@ -1,5 +1,5 @@
 //! The card trainer lives in `fsd-gputrain` (shared with the compute server); the browser self-test stays here.
-use birdseye_core::convnet::{
+use fsd_17_core::convnet::{
     backward, forward, loss_and_dy, mask_denom_co, param_count, toy_problem, Adam, Layer, Loss,
 };
 pub use fsd_gputrain::{GpuNet, Signal};
@@ -17,7 +17,7 @@ pub async fn self_test(
     if unet {
         // the cleaning network's own shape (scales, skip connections, a depth output), on a small picture
         return run_self_test(
-            birdseye_core::cleantrain::layers_unet(6),
+            fsd_17_core::cleantrain::layers_unet(6),
             2,
             16,
             steps,

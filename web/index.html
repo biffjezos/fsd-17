@@ -561,7 +561,7 @@
 <script type="module">
   // The only script: it loads the Rust/WASM module, which wires up everything above. The CPU side of the networks is a Web Worker
   // (cpu.js) that runs the multi-threaded build; the page itself is always the build with WebGPU.
-  (await import('./pkg-perception/birdseye_perception.js')).default();
+  (await import('./pkg-perception/fsd_17_perception.js')).default();
 </script>
 </body>
 </html>

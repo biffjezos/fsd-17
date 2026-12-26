@@ -1,5 +1,5 @@
 use crate::util::*;
-use birdseye_core::log::{Frame, Gps, Meta, Record, LOG_VERSION};
+use fsd_17_core::log::{Frame, Gps, Meta, Record, LOG_VERSION};
 use std::cell::RefCell;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -816,7 +816,7 @@ fn finish(rec: &Shared) {
         }
     }
     rec.borrow_mut().urls = urls;
-    show_report(&birdseye_core::report::report(&log_text));
+    show_report(&fsd_17_core::report::report(&log_text));
     set_text("status", &format!("Stopped after {:.0} s: {} frames, {} IMU, {} orientation, {} GPS fixes.\nTap both links below to save them (video + sensor log belong together).", secs, n.0, n.1, n.2, n.3));
     let _ = el::<web_sys::HtmlElement>("start").remove_attribute("disabled");
     let _ = el::<web_sys::HtmlElement>("stop").set_attribute("disabled", "");
@@ -892,7 +892,7 @@ fn open_log() {
             Err(e) => Err(e),
         };
         match text.ok().and_then(|t| t.as_string()) {
-            Some(t) => show_report(&format!("{name}\n{}", birdseye_core::report::report(&t))),
+            Some(t) => show_report(&format!("{name}\n{}", fsd_17_core::report::report(&t))),
             None => show_report(&format!("{name}: could not read this file")),
         }
     });

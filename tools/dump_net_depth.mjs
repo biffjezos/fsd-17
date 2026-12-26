@@ -41,7 +41,7 @@ for (const name of clips) {
   const meta = JSON.parse(fs.readFileSync(path.join(dir, name, 'meta.json')));
   const t0 = Date.now();
   const b64 = await page.evaluate(async ({ name, meta }) => {
-    const mod = await import('./pkg-perception/birdseye_perception.js');
+    const mod = await import('./pkg-perception/fsd_17_perception.js');
     const buf = new Uint8Array(await (await fetch('/clips/' + name + '/gray.u8')).arrayBuffer());
     const fsz = meta.w * meta.h;
     const out = [];

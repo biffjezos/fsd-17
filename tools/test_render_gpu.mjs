@@ -47,12 +47,12 @@ const t0 = Date.now();
 while (!(await page.evaluate(() => /ended/.test(document.getElementById('fsd-status-t').textContent + document.getElementById('pc-out').textContent))) && Date.now() - t0 < 600000) await page.waitForTimeout(3000);
 await page.waitForTimeout(2000);
 console.log('clip played in ' + Math.round((Date.now() - t0) / 1000) + ' s');
-const force = (p) => page.evaluate(async (p) => (await import('./pkg-perception/birdseye_perception.js')).render_force(p), p);
+const force = (p) => page.evaluate(async (p) => (await import('./pkg-perception/fsd_17_perception.js')).render_force(p), p);
 const box = await page.locator('#fsd-render').boundingBox();
 const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
 const views = [['start', async () => {}], ['turned', async () => { for (let i = 0; i < 18; i++) { await page.mouse.move(cx - 20, cy); await page.mouse.down(); await page.mouse.move(cx - 20 + 14, cy, { steps: 3 }); await page.mouse.up(); } await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx, cy + 90, { steps: 4 }); await page.mouse.up(); }], ['zoomed', async () => { await page.mouse.move(cx, cy); for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -120); }]];
 let ok = true;
-const grab = (place) => page.evaluate(async ([p, w, h]) => { const m = await import('./pkg-perception/birdseye_perception.js'); const px = await m.render_pixels(p, w, h); let s = ''; for (let i = 0; i < px.length; i += 8192) s += String.fromCharCode(...px.subarray(i, i + 8192)); return btoa(s); }, [place, 390, 844]);
+const grab = (place) => page.evaluate(async ([p, w, h]) => { const m = await import('./pkg-perception/fsd_17_perception.js'); const px = await m.render_pixels(p, w, h); let s = ''; for (let i = 0; i < px.length; i += 8192) s += String.fromCharCode(...px.subarray(i, i + 8192)); return btoa(s); }, [place, 390, 844]);
 for (const [name, act] of views) {
   await act();
   await page.waitForTimeout(500);

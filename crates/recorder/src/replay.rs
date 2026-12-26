@@ -1,11 +1,11 @@
 //! Replay page: pick a recorded video (and the ride's sensor log), measure the camera's rotation from the picture
-//! alone (`birdseye_core::vo`) and compare it with the phone's compass (`birdseye_core::orient`).
+//! alone (`fsd_17_core::vo`) and compare it with the phone's compass (`fsd_17_core::orient`).
 //! All logic is Rust; the page only holds static markup (`web/replay.html`).
 
 use crate::util::*;
-use birdseye_core::log::{parse, Record};
-use birdseye_core::orient::{agreement, az_at, bearing_series};
-use birdseye_core::vo::{pitch_deg, yaw_deg, Estimator, Gray};
+use fsd_17_core::log::{parse, Record};
+use fsd_17_core::orient::{agreement, az_at, bearing_series};
+use fsd_17_core::vo::{pitch_deg, yaw_deg, Estimator, Gray};
 use std::cell::Cell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -345,7 +345,7 @@ fn summary(steps: &[Step], tried: usize, failed: usize, step_s: f64) -> String {
 
 fn compare(
     steps: &[Step],
-    compass: &[birdseye_core::orient::Bearing],
+    compass: &[fsd_17_core::orient::Bearing],
     t0: f64,
     fov: f32,
 ) -> (String, f64) {
@@ -380,11 +380,7 @@ fn compare(
 }
 
 /// Cumulative yaw over time: video (blue) and compass (orange, shifted to start at zero).
-fn plot(
-    steps: &[Step],
-    compass: &[birdseye_core::orient::Bearing],
-    t0: f64,
-) -> Result<(), JsValue> {
+fn plot(steps: &[Step], compass: &[fsd_17_core::orient::Bearing], t0: f64) -> Result<(), JsValue> {
     let c: HtmlCanvasElement = el("rv-plot");
     let ctx: CanvasRenderingContext2d = c.get_context("2d")?.ok_or("no 2d canvas")?.dyn_into()?;
     let (w, h) = (c.width() as f64, c.height() as f64);

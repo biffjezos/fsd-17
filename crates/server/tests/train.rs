@@ -11,8 +11,8 @@
 //!     status, a file that is not a network is 400;
 //!  7. stopping writes the weights to FSD_TRAIN_DIR; a second trainer opened on the same folder starts at the same step count.
 mod common;
-use birdseye_core::cleantrain::{Net, PAIRS_PER_POST};
 use common::*;
+use fsd_17_core::cleantrain::{Net, PAIRS_PER_POST};
 use fsd_server::trainer::Trainer;
 use hmmly_wire::pair as cleanwire;
 use std::time::{Duration, Instant};

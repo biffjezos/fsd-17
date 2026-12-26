@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --target wasm32-unknown-unknown -p birdseye-recorder -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p fsd-17-recorder -- -D warnings
 cargo test --workspace
 (cd crates/server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd crates/cudatrain && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release)

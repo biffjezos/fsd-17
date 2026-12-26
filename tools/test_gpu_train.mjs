@@ -33,7 +33,7 @@ await page.goto('http://localhost:' + server.address().port + '/');
 await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 }); // the networks load themselves at start
 const t0 = Date.now();
 const result = await page.evaluate(async ([n, t, w, x, u]) => {
-  const m = await import('./pkg-perception/birdseye_perception.js');
+  const m = await import('./pkg-perception/fsd_17_perception.js');
   try { return { ok: true, text: await m.gpu_selftest(n, t, w, x, u) }; } catch (e) { return { ok: false, text: String(e) }; }
 }, [steps, tol, width, extra, unet]);
 console.log((result.ok ? 'PASS ' : 'FAIL ') + result.text + ' [' + Math.round((Date.now() - t0) / 1000) + ' s]');

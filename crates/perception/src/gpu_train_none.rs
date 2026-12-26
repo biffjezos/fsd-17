@@ -1,5 +1,5 @@
 //! The multi-threaded CPU build has no WebGPU: the same names as `gpu_train.rs`, every call says so.
-use birdseye_core::convnet::{Layer, Loss};
+use fsd_17_core::convnet::{Layer, Loss};
 
 const NONE: &str = "this build has no WebGPU (it is the multi-threaded CPU build)";
 

@@ -1,6 +1,6 @@
 //! Writes an untrained cleaning network (random weights, 0 steps) to the given file:
-//!   cargo run --release -p birdseye-core --bin make_clean_model -- web/trained/fsd-cleaning-network-random.fsdclean
-use birdseye_core::cleantrain::Net;
+//!   cargo run --release -p fsd-17-core --bin make_clean_model -- web/trained/fsd-cleaning-network-random.fsdclean
+use fsd_17_core::cleantrain::Net;
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

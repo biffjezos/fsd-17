@@ -9,17 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "birdseye-core"
-version = "0.2.0"
-dependencies = [
- "fsd-nn",
- "hmmly-pairs",
- "hmmly-pseudorandom",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -35,11 +24,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsd-17-core"
+version = "0.2.0"
+dependencies = [
+ "fsd-nn",
+ "hmmly-pairs",
+ "hmmly-pseudorandom",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fsd-cudatrain"
 version = "0.1.0"
 dependencies = [
- "birdseye-core",
  "cudarc",
+ "fsd-17-core",
  "libloading 0.8.9",
 ]
 

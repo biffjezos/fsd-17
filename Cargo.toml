@@ -14,7 +14,7 @@ lto = true
 codegen-units = 1
 
 # the numeric crates are tested in debug builds: without this the cleaning-network training test (hundreds of 3x3 convolutions over 64 x 64 crops) takes minutes
-[profile.dev.package.birdseye-core]
+[profile.dev.package.fsd-17-core]
 opt-level = 3
 [profile.dev.package.fsd-nn]
 opt-level = 3

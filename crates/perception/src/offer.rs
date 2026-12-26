@@ -1,6 +1,6 @@
 //! The app starts with the smallest networks. Once they are loaded the page times one pass of each on this machine, in the background,
 //! and offers a bigger size (a pop-up) only when the time predicted for it is near real time (`OFFER_MS`). The prediction is the measured
-//! time x the ratio of the work (`birdseye_core::sched::offer_size`, unit tested). "Not now" is remembered for that size; the sizes can
+//! time x the ratio of the work (`fsd_17_core::sched::offer_size`, unit tested). "Not now" is remembered for that size; the sizes can
 //! still be chosen freely in Development. Accepting changes the setting, which loads the network (and asks for the file if it is missing).
 use crate::*;
 use std::cell::{Cell, RefCell};
@@ -144,7 +144,7 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
                 p(3)
             ));
         } else if let Some((i, pred)) =
-            birdseye_core::sched::offer_size(&DEPTH_GMAC, cur, ms, offer_ms(), &|i| {
+            fsd_17_core::sched::offer_size(&DEPTH_GMAC, cur, ms, offer_ms(), &|i| {
                 declined(&format!("d{i}"))
             })
         {
@@ -190,7 +190,7 @@ async fn run(log_only: bool) -> Result<(), JsValue> {
                 ms * SEG_GMAC[1] / SEG_GMAC[cur]
             ));
         } else if let Some((i, pred)) =
-            birdseye_core::sched::offer_size(&SEG_GMAC, cur, ms, offer_ms(), &|i| {
+            fsd_17_core::sched::offer_size(&SEG_GMAC, cur, ms, offer_ms(), &|i| {
                 declined(&format!("s{i}"))
             })
         {

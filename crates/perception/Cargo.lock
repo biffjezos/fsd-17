@@ -45,38 +45,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "birdseye-core"
-version = "0.2.0"
-dependencies = [
- "fsd-nn",
- "hmmly-pairs",
- "hmmly-pseudorandom",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "birdseye-perception"
-version = "0.2.0"
-dependencies = [
- "birdseye-core",
- "console_error_panic_hook",
- "fsd-gputrain",
- "fsd-nn",
- "hmmly-image",
- "hmmly-pairs",
- "hmmly-pseudorandom",
- "hmmly-wire",
- "js-sys",
- "rayon",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasm-bindgen-rayon",
- "web-sys",
- "wgpu",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -234,10 +202,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fsd-17-core"
+version = "0.2.0"
+dependencies = [
+ "fsd-nn",
+ "hmmly-pairs",
+ "hmmly-pseudorandom",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fsd-17-perception"
+version = "0.2.0"
+dependencies = [
+ "console_error_panic_hook",
+ "fsd-17-core",
+ "fsd-gputrain",
+ "fsd-nn",
+ "hmmly-image",
+ "hmmly-pairs",
+ "hmmly-pseudorandom",
+ "hmmly-wire",
+ "js-sys",
+ "rayon",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-rayon",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "fsd-gputrain"
 version = "0.2.0"
 dependencies = [
- "birdseye-core",
+ "fsd-17-core",
  "wgpu",
 ]
 

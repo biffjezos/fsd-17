@@ -1,5 +1,5 @@
 [package]
-name = "birdseye-perception"
+name = "fsd-17-perception"
 description = "Vision networks (depth, segmentation) in Rust: own ONNX engine, CPU and WebGPU in the browser; own small trainer"
 version = "0.2.0"
 edition = "2021"
@@ -9,7 +9,7 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-birdseye-core = { path = "../core" }
+fsd-17-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
 hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
 hmmly-pairs = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }

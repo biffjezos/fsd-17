@@ -10,7 +10,7 @@
 //!  1. depth: the median over all pixels of |server - reference| / reference is at most 0.5 % and the 95th percentile at most 4 % (per
 //!     picture, the WORST picture counts), apart from the quantisation step of the answer (1/256 m);
 //!  2. segmentation: the class maps agree on at least 98.5 % of the pixels (the worst picture counts);
-//!  3. the compressed answer is at most 70 % of the uncompressed one (prediction: 40-60 %; the answer is lossless, tested in birdseye-core);
+//!  3. the compressed answer is at most 70 % of the uncompressed one (prediction: 40-60 %; the answer is lossless, tested in fsd-17-core);
 //!  4. a request of the wrong size for the network is refused (in http_rules.rs) and the right one answers 200 (here).
 //!
 //! FIRST RUN (seven pictures: one frame of a street video and six DIODE laser-dataset frames, 1024x768 full-chroma PNGs): limits 1 and 2 were
