@@ -1,14 +1,15 @@
 //! Compute = Remote: the depth and segmentation passes run on the remote server (`crates/server`, docs/SERVER.md) instead of this device.
 //!
 //! One pass = one request. The picture is the network's own input (the page has already averaged the camera picture down to the network
-//! size), sent as an `FSDP` picture (`birdseye_core::fsdp`, lossless mode: the server gets exactly the bytes the page has), and the answer
-//! is the `FSDR` format of `birdseye_core::wire` (depth in 1/256 m, the class map at a quarter of the segmentation input; deflated, lossless).
+//! size), sent as an `FSDP` picture (`hmmly_wire::picture`, lossless mode: the server gets exactly the bytes the page has), and the answer
+//! is the `FSDR` format of `hmmly_wire::reply` (depth in 1/256 m, the class map at a quarter of the segmentation input; deflated, lossless).
 //!
 //! Rules (Biff's NO FALLBACKS): Remote is only used when the user chose it, never by Auto; a wrong address, a refused token, a server that
 //! is down or answers with an error is shown with the server's own words and the pass fails; nothing runs on this device instead. The
 //! address must be https:// (the page is served over https; a browser blocks plain http from it) except for a server on this machine.
 use crate::*;
-use birdseye_core::{fsdp, wire};
+use hmmly_wire::picture as fsdp;
+use hmmly_wire::reply as wire;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Whether the user chose the remote server for the networks.
@@ -262,7 +263,7 @@ pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire
     let rgb = hmmly_image::resize::rgb8_from_imagenet(spec.w, spec.h, input)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let body = fsdp::encode(spec.kind, fsdp::Mode::Lossless, spec.w, spec.h, &rgb)
-        .map_err(|e| JsValue::from_str(&e))?;
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let t1 = now();
     let q = match spec.kind {
         fsdp::Kind::Depth => "depth",

@@ -207,7 +207,7 @@ async fn ensure_net(tier: usize, portrait: bool) -> Result<bool, JsValue> {
         // the remote server runs it: only the name and the size of the picture it takes are needed here
         None => crate::net::Net::remote(
             crate::remote::Spec {
-                kind: birdseye_core::fsdp::Kind::Seg,
+                kind: hmmly_wire::picture::Kind::Seg,
                 name: format!("{ih}x{iw}"),
                 w: iw,
                 h: ih,

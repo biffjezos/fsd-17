@@ -16,10 +16,10 @@ use crate::gpu_train::GpuNet;
 use crate::{doc, el, err_text, get, now, set_class, settings, sleep, win};
 use birdseye_core::cleantrain::{
     base_of, clean_whole, is_test, near_test, next_batch, report, Net, Pairs, Sample, BATCH, LR,
-    MIN_TRAIN, P, RNG_START,
+    MIN_TRAIN, P, PAIRS_PER_POST, RNG_START,
 };
-use birdseye_core::cleanwire;
 use birdseye_core::convnet::Layer;
+use hmmly_wire::pair;
 use js_sys::Uint8Array;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -565,7 +565,7 @@ async fn write_file(bytes: Vec<u8>) -> Result<String, String> {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // training on the remote server (setting "cleanwhere" = server)
 //
-// This page sends its pairs (`cleanwire`, lossless) to the server, which trains the network (`crates/server/src/trainer.rs`, the same
+// This page sends its pairs (`hmmly_wire::pair`, lossless) to the server, which trains the network (`crates/server/src/trainer.rs`, the same
 // `cleantrain` code) and keeps it. Every few seconds the page asks how far the server is; when the server has more steps than this page's
 // network, the weights are fetched and replace the local network, and the Render view is drawn again with them. The address and the token
 // are the Compute settings' (Server address, Token). No local training runs meanwhile, and nothing is trained locally if the server
@@ -633,23 +633,19 @@ fn take_status(text: &str) -> Result<u64, String> {
     Ok(steps)
 }
 
-/// Sends the pairs the server has not got yet (at most three per request); returns whether it sent any.
+/// Sends the pairs the server has not got yet (at most `PAIRS_PER_POST` per request); returns whether it sent any.
 async fn upload() -> Result<bool, String> {
     let (body, last) = with(|c| -> Result<(Vec<u8>, Option<u64>), String> {
         let mut body = Vec::new();
         let mut last = None;
         let mut n = 0;
         for s in c.pairs.samples.iter().filter(|s| s.seq >= c.sent_to) {
-            body.extend(cleanwire::encode(
-                s.far,
-                (s.w, s.h),
-                &s.render,
-                &s.depth,
-                &s.truth,
-            )?);
+            let bytes = pair::encode(s.far, (s.w, s.h), &s.render, &s.depth, &s.truth)
+                .map_err(|e| e.to_string())?;
+            body.extend(bytes);
             last = Some(s.seq);
             n += 1;
-            if n == 3 {
+            if n == PAIRS_PER_POST {
                 break;
             }
         }
@@ -706,10 +702,10 @@ async fn server_run() {
         let inputs = js_sys::Reflect::get(&info, &"clean_inputs".into()).ok().map(|v| js_sys::Array::from(&v)).map(|a| a.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
         let build = js_sys::Reflect::get(&info, &"build".into()).ok().and_then(|v| v.as_string()).unwrap_or_else(|| "unknown".into());
         let wire = js_sys::Reflect::get(&info, &"clean_wire".into()).ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-        if wire != f64::from(birdseye_core::cleanwire::VERSION) {
+        if wire != f64::from(pair::VERSION) {
             return Err(format!(
                 "this server (build {build}) takes training pairs in format {wire}, this page sends format {}: start a new instance from the newest image",
-                birdseye_core::cleanwire::VERSION
+                pair::VERSION
             ));
         }
         if !inputs.contains(&(cin as f64)) {

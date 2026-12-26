@@ -11,10 +11,10 @@
 //!     status, a file that is not a network is 400;
 //!  7. stopping writes the weights to FSD_TRAIN_DIR; a second trainer opened on the same folder starts at the same step count.
 mod common;
-use birdseye_core::cleantrain::Net;
-use birdseye_core::cleanwire;
+use birdseye_core::cleantrain::{Net, PAIRS_PER_POST};
 use common::*;
 use fsd_server::trainer::Trainer;
+use hmmly_wire::pair as cleanwire;
 use std::time::{Duration, Instant};
 
 fn auth() -> Vec<(&'static str, String)> {
@@ -123,13 +123,19 @@ async fn training_routes() {
     let r = call(&addr, "POST", "/v1/train/control?run=0", b"").await;
     assert_eq!(r.status, 200);
 
+    // more pairs in one request than the server takes: refused, nothing kept
+    let too_many: Vec<u8> = (0..=PAIRS_PER_POST).flat_map(pair).collect();
+    let r = call(&addr, "POST", "/v1/train/pairs", &too_many).await;
+    assert_eq!(r.status, 400, "{}", r.text());
+    let r = call(&addr, "GET", "/v1/train/status", b"").await;
+    assert_eq!(num(&r.text(), "pairs"), 2.0, "a bad body kept something");
+
     // 4
-    let mut many = Vec::new();
-    for k in 2..110 {
-        many.extend(pair(k));
+    for first in (2..110).step_by(PAIRS_PER_POST) {
+        let some: Vec<u8> = (first..first + PAIRS_PER_POST).flat_map(pair).collect();
+        let r = call(&addr, "POST", "/v1/train/pairs", &some).await;
+        assert_eq!(r.status, 200, "{}", r.text());
     }
-    let r = call(&addr, "POST", "/v1/train/pairs", &many).await;
-    assert_eq!(r.status, 200, "{}", r.text());
     let r = call(&addr, "POST", "/v1/train/control?run=1", b"").await;
     assert_eq!(r.status, 200);
     let t0 = Instant::now();

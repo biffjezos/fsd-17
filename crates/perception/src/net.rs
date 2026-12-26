@@ -327,7 +327,7 @@ impl Net {
         }
         Ok(map
             .iter()
-            .map(|&v| f32::from(v) / birdseye_core::wire::DEPTH_UNIT)
+            .map(|&v| f32::from(v) / hmmly_wire::reply::DEPTH_UNIT)
             .collect())
     }
 
@@ -443,7 +443,7 @@ impl Net {
             let t = now();
             let input = vec![0.1; self.input_len];
             match &self.remote {
-                Some((spec, _)) if spec.kind == birdseye_core::fsdp::Kind::Seg => {
+                Some((spec, _)) if spec.kind == hmmly_wire::picture::Kind::Seg => {
                     self.remote_labels(&input).await?;
                 }
                 _ => {
@@ -472,8 +472,8 @@ impl Net {
     pub(crate) async fn run(self: &Arc<Self>, input: Vec<f32>) -> Result<Vec<f32>, JsValue> {
         if let Some((spec, _)) = &self.remote {
             return match spec.kind {
-                birdseye_core::fsdp::Kind::Depth => self.remote_depth(&input).await,
-                birdseye_core::fsdp::Kind::Seg => {
+                hmmly_wire::picture::Kind::Depth => self.remote_depth(&input).await,
+                hmmly_wire::picture::Kind::Seg => {
                     Err("a remote segmentation pass answers classes: use remote_labels".into())
                 }
             };

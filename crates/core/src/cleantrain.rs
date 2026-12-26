@@ -11,8 +11,11 @@
 use crate::convnet::{fast, param_count, Adam, Layer, Lcg, Loss};
 use std::collections::VecDeque;
 
-/// Crop size (pixels) and batch of one training step.
-pub const P: usize = 64;
+/// Crop size (pixels) of one training step: the smallest side a training pair may have.
+pub use hmmly_wire::pair::PATCH as P;
+/// Most training pairs the page sends, and the server takes, in one request.
+pub const PAIRS_PER_POST: usize = 3;
+/// Batch of one training step.
 pub const BATCH: usize = 8;
 /// Input channels of the first network shape: colour (3), hole mask, inverse depth.
 pub const CH_IN_V1: usize = 5;
