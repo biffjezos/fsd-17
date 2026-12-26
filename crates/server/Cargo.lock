@@ -349,10 +349,8 @@ dependencies = [
  "fsd-gputrain",
  "fsd-nn",
  "hmmly-image",
- "image",
  "ort",
  "tokio",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -427,7 +425,11 @@ dependencies = [
 [[package]]
 name = "hmmly-image"
 version = "0.1.0"
-source = "git+https://github.com/biffjezos/hmmly-media?rev=24d505c5461a2ec4d9af9e08eb78bd057a3231c6#24d505c5461a2ec4d9af9e08eb78bd057a3231c6"
+source = "git+https://github.com/biffjezos/hmmly-media?rev=b4eded23ee83e1394309f969ff0bb5cec1b4fb00#b4eded23ee83e1394309f969ff0bb5cec1b4fb00"
+dependencies = [
+ "image",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "http"

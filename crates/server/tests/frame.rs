@@ -99,16 +99,8 @@ async fn frame_against_the_engine_run_directly() {
         (0f32, 0f32, 1f64, 0f32, 0f32);
     for path in jpegs.split(',') {
         let jpeg = std::fs::read(path).unwrap();
-        let mut dec =
-            zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&jpeg));
-        let rgb = dec.decode().unwrap();
-        let (w, h) = dec.dimensions().unwrap();
-        let rgba: Vec<u8> = rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect();
+        let pic = hmmly_image::decode::decode_picture(&jpeg).unwrap();
+        let (w, h, rgba) = (pic.width, pic.height, pic.rgba);
         let portrait = h > w;
         let (sh, sw) = if portrait {
             (seg_hw.1, seg_hw.0)

@@ -10,8 +10,8 @@ license = "MIT"
 
 [dependencies]
 birdseye-core = { path = "../core" }
-# picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
-hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "24d505c5461a2ec4d9af9e08eb78bd057a3231c6" }
+# picture preparation (resize, network input planes, black bars) and reading JPEG, PNG and WebP files are the library's, pinned to a commit
+hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "b4eded23ee83e1394309f969ff0bb5cec1b4fb00", features = ["decode"] }
 fsd-nn = { path = "../nn", features = ["rayon"] }
 # the cleaning-network trainer on a graphics card (Vulkan; loaded at run time, so a machine without one still starts the CPU trainer)
 fsd-gputrain = { path = "../gputrain" }
@@ -19,9 +19,6 @@ fsd-gputrain = { path = "../gputrain" }
 fsd-cudatrain = { path = "../cudatrain" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time", "io-util"] }
-zune-jpeg = "0.5"
-# PNG and WebP (lossy and lossless) decoding, pure Rust; JPEG stays with zune-jpeg
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 # ONNX Runtime, loaded from a shared library at run time (ORT_DYLIB_PATH): no build-time download, one binary for every card.
 # Each execution provider is a feature of the binding; which one runs is the FSD_BACKEND setting, never a quiet default.
 ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-22", "cuda", "tensorrt", "rocm", "migraphx", "openvino", "directml", "coreml"] }
