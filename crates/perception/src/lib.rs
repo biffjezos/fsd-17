@@ -2,7 +2,7 @@
 //! or on WebGPU, chosen with a button. The page (`web/index.html`) only holds static markup; everything else,
 //! including the download, the decompression, the network and the drawing, is Rust.
 
-use birdseye_core::bars::Bars;
+use hmmly_image::bars::Bars;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -52,9 +52,6 @@ const DEPTH_TIERS: [(&str, usize, &str); 8] = [
     ("Indoor 518 px", 518, "depth_indoor_small_518.onnx"),
     ("Indoor 518 px Base", 518, "depth_indoor_base_518.onnx"),
 ];
-
-const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
 struct Loaded {
     net: std::sync::Arc<net::Net>,
@@ -1963,11 +1960,12 @@ async fn load_picture(
         // bars are looked for in five frames spread over the clip (a dark scene alone must not look like a bar)
         let (dw, dh) = shown_size(w, h, max_w);
         let (_c, ctx) = canvas("pc-in", dw, dh)?;
-        let mut b = Bars::new(dw as usize, dh as usize);
+        let mut b = Bars::new(dw as usize, dh as usize).map_err(img)?;
         for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
             once(&target, "seeked", 5000, || v.set_current_time(dur * f)).await?;
             draw(&ctx, v.as_ref(), dw, dh)?;
-            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0)
+                .map_err(img)?;
         }
         bars = Some(b);
         once(&target, "seeked", 5000, || v.set_current_time(dur / 2.0)).await?;
@@ -1989,8 +1987,9 @@ async fn load_picture(
     let bars = match bars {
         Some(b) => b,
         None => {
-            let mut b = Bars::new(dw as usize, dh as usize);
-            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+            let mut b = Bars::new(dw as usize, dh as usize).map_err(img)?;
+            b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0)
+                .map_err(img)?;
             b
         }
     };
@@ -2039,14 +2038,13 @@ fn draw(ctx: &CanvasRenderingContext2d, src: &JsValue, dw: u32, dh: u32) -> Resu
 }
 
 /// RGBA at any size -> the network input: 196x196 (squashed, area-averaged), RGB, 0..1, ImageNet normalisation, planar.
-fn preprocess(w: usize, h: usize, rgba: &[u8], size: usize) -> Vec<f32> {
-    let mut out = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, size, size);
-    for c in 0..3 {
-        for v in &mut out[c * size * size..(c + 1) * size * size] {
-            *v = (*v - MEAN[c]) / STD[c];
-        }
-    }
-    out
+fn preprocess(w: usize, h: usize, rgba: &[u8], size: usize) -> Result<Vec<f32>, JsValue> {
+    hmmly_image::resize::imagenet_planar(w, h, rgba, size, size).map_err(img)
+}
+
+/// A picture the library refused, as the error the page shows.
+fn img(e: hmmly_image::ImageError) -> JsValue {
+    JsValue::from_str(&e.to_string())
 }
 
 /// Side of the square input of the depth network that is loaded (or chosen, when none is loaded).
@@ -2097,7 +2095,7 @@ async fn depth_infer(input: &[f32]) -> Result<(Vec<f32>, f64), JsValue> {
 pub async fn depth_dump(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<f32>, JsValue> {
     ensure_engines().await?;
     load().await?; // loads the network the first time
-    let input = preprocess(w as usize, h as usize, &rgba, depth_size());
+    let input = preprocess(w as usize, h as usize, &rgba, depth_size())?;
     Ok(depth_infer(&input).await?.0)
 }
 
@@ -2134,7 +2132,7 @@ async fn run() -> Result<(), JsValue> {
     out("Reading the picture…");
     let (w, h, rgba, cut_note) = load_picture(&file, 640.0).await?;
     let mut log = format!("{cut_note}\n");
-    let input = preprocess(w, h, &rgba, depth_size());
+    let input = preprocess(w, h, &rgba, depth_size())?;
     let mut depth: Vec<f32> = vec![];
     let backend = LOADED.with(|l| l.borrow().as_ref().map_or("", |x| x.backend));
     let mut last_ms = 0.0;
@@ -2226,11 +2224,12 @@ async fn find_video_bars(v: &web_sys::HtmlVideoElement) -> Result<String, JsValu
     let target: web_sys::EventTarget = v.clone().into();
     let (dw, dh) = shown_size(w, h, 320.0);
     let (_c, ctx) = canvas("pc-in", dw, dh)?;
-    let mut b = Bars::new(dw as usize, dh as usize);
+    let mut b = Bars::new(dw as usize, dh as usize).map_err(img)?;
     for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
         once(&target, "seeked", 5000, || v.set_current_time(dur * f)).await?;
         draw(&ctx, v.as_ref(), dw, dh)?;
-        b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0);
+        b.add(&ctx.get_image_data(0.0, 0.0, dw as f64, dh as f64)?.data().0)
+            .map_err(img)?;
     }
     once(&target, "seeked", 5000, || v.set_current_time(0.0)).await?;
     let (l, t, pw, ph) = b.picture();
@@ -2472,8 +2471,10 @@ async fn live() -> Result<(), JsValue> {
             // can run side by side
             let depth_pass = async {
                 if use_depth {
-                    let input = preprocess(w, h, &rgba, depth_size());
-                    Some(depth_infer(&input).await)
+                    match preprocess(w, h, &rgba, depth_size()) {
+                        Ok(input) => Some(depth_infer(&input).await),
+                        Err(e) => Some(Err(e)),
+                    }
                 } else {
                     None
                 }
@@ -2516,7 +2517,8 @@ async fn live() -> Result<(), JsValue> {
                 {
                     // the picture's colours at the depth map's size, for the ground memory (far and near views)
                     let ds = depth_size();
-                    let planar = birdseye_core::resize::rgba_to_planar_area(w, h, &rgba, ds, ds);
+                    let planar =
+                        hmmly_image::resize::rgba_to_planar_area(w, h, &rgba, ds, ds).map_err(img)?;
                     let mut rgb = vec![0u8; ds * ds * 3];
                     for k in 0..ds * ds {
                         for c in 0..3 {

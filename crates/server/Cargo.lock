@@ -348,6 +348,7 @@ dependencies = [
  "fsd-cudatrain",
  "fsd-gputrain",
  "fsd-nn",
+ "hmmly-image",
  "image",
  "ort",
  "tokio",
@@ -422,6 +423,11 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
 ]
+
+[[package]]
+name = "hmmly-image"
+version = "0.1.0"
+source = "git+https://github.com/biffjezos/hmmly-media?rev=24d505c5461a2ec4d9af9e08eb78bd057a3231c6#24d505c5461a2ec4d9af9e08eb78bd057a3231c6"
 
 [[package]]
 name = "http"

@@ -256,12 +256,8 @@ pub async fn infer(w: usize, h: usize, rgba: &[u8]) -> Result<Seg, JsValue> {
     let t_build = now();
     let built = ensure_net(tier, portrait).await?;
     let build_ms = if built { now() - t_build } else { 0.0 };
-    let mut input_chw = birdseye_core::resize::rgba_to_planar_area(w, h, rgba, iw, ih);
-    for c in 0..3 {
-        for v in &mut input_chw[c * iw * ih..(c + 1) * iw * ih] {
-            *v = (*v - MEAN[c]) / STD[c];
-        }
-    }
+    let input_chw = hmmly_image::resize::imagenet_planar(w, h, rgba, iw, ih)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let t0 = now();
     let net = SEG
         .with(|s| {

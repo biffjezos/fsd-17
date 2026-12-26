@@ -289,13 +289,15 @@ fn run(
         ..Reply::default()
     };
     if let (Some(d), Some(r)) = (depth, dr) {
-        let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, d.size, d.size);
+        let input = hmmly_image::resize::imagenet_planar(w, h, &rgba, d.size, d.size)
+            .map_err(|e| Fault::Server(e.to_string()))?;
         let (map, t) = run_depth(&d, r.as_ref(), &input)?;
         reply.depth = Some((d.size, map));
         reply.ms_depth = t;
     }
     if let (Some(s), Some(r)) = (seg, sr) {
-        let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, s.w, s.h);
+        let input = hmmly_image::resize::imagenet_planar(w, h, &rgba, s.w, s.h)
+            .map_err(|e| Fault::Server(e.to_string()))?;
         let (map, t) = run_seg(r.as_ref(), &input)?;
         reply.seg = Some(map);
         reply.ms_seg = t;
@@ -350,9 +352,10 @@ fn decode_frame(body: &[u8], depth: &Option<Depth>, seg: &Option<Seg>) -> Result
                         p.h
                     )));
                 }
-                Ok(Some(birdseye_core::resize::imagenet_from_rgb8(
-                    p.w, p.h, &p.rgb,
-                )))
+                Ok(Some(
+                    hmmly_image::resize::imagenet_from_rgb8(p.w, p.h, &p.rgb)
+                        .map_err(|e| Fault::Request(e.to_string()))?,
+                ))
             }
         }
     };

@@ -29,9 +29,10 @@
 //! The sizes of the lossless pictures are in CLAUDE.md.
 //! Not limited, printed: bytes of every picture, encode and decode milliseconds, server milliseconds, answer bytes.
 mod common;
-use birdseye_core::{fsdp, resize, wire};
+use birdseye_core::{fsdp, wire};
 use common::*;
 use fsd_nn::{onnx::Model, plan::Plan};
+use hmmly_image::resize;
 use std::time::Instant;
 
 fn env(name: &str, default: Option<&str>) -> String {
@@ -43,7 +44,7 @@ fn env(name: &str, default: Option<&str>) -> String {
 
 /// The page's picture for a network: area-averaged planar 0..1 -> interleaved bytes (what it would send).
 fn network_picture(w: usize, h: usize, rgba: &[u8], ow: usize, oh: usize) -> Vec<u8> {
-    let planar = resize::rgba_to_planar_area(w, h, rgba, ow, oh);
+    let planar = resize::rgba_to_planar_area(w, h, rgba, ow, oh).unwrap();
     let n = ow * oh;
     let mut out = vec![0u8; 3 * n];
     for i in 0..n {
@@ -141,7 +142,7 @@ async fn frame_against_the_engine_run_directly() {
         assert_eq!((ds, ow, oh), (depth_size, sw / 4, sh / 4));
 
         // the reference: the engine on the f32 input of the same picture, no 8-bit rounding, no chroma loss
-        let din = resize::imagenet_planar(w, h, &rgba, depth_size, depth_size);
+        let din = resize::imagenet_planar(w, h, &rgba, depth_size, depth_size).unwrap();
         let reference = depth_plan.run(&din).unwrap().into_floats().unwrap();
         let mut rel: Vec<f32> = reference
             .iter()
@@ -166,13 +167,10 @@ async fn frame_against_the_engine_run_directly() {
                 .collect();
             percentile(&mut r, 0.5)
         };
-        let m_u8 = med_of(&resize::imagenet_from_rgb8(depth_size, depth_size, &dpic));
+        let m_u8 = med_of(&resize::imagenet_from_rgb8(depth_size, depth_size, &dpic).unwrap());
         let (decoded, _) = fsdp::decode_one(&d_bytes).unwrap();
-        let m_ycc = med_of(&resize::imagenet_from_rgb8(
-            depth_size,
-            depth_size,
-            &decoded.rgb,
-        ));
+        let m_ycc =
+            med_of(&resize::imagenet_from_rgb8(depth_size, depth_size, &decoded.rgb).unwrap());
         let chroma_err = dpic
             .iter()
             .zip(&decoded.rgb)
@@ -180,7 +178,7 @@ async fn frame_against_the_engine_run_directly() {
             .sum::<f64>()
             / dpic.len() as f64;
         println!("   diagnosis: 8-bit rounding alone changes the median by {:.3} %, 8-bit + 4:2:0 by {:.3} %; mean pixel error of FSDP {chroma_err:.2} of 255", m_u8 * 100.0, m_ycc * 100.0);
-        let sin = resize::imagenet_planar(w, h, &rgba, sw, sh);
+        let sin = resize::imagenet_planar(w, h, &rgba, sw, sh).unwrap();
         let seg_plan = Plan::new(&sm, &[1, 3, sh, sw]).unwrap();
         let logits = seg_plan.run(&sin).unwrap().into_floats().unwrap();
         let n = (sh / 4) * (sw / 4);

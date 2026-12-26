@@ -24,6 +24,7 @@ version = "0.2.0"
 dependencies = [
  "birdseye-core",
  "console_error_panic_hook",
+ "hmmly-image",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -113,6 +114,11 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
+
+[[package]]
+name = "hmmly-image"
+version = "0.1.0"
+source = "git+https://github.com/biffjezos/hmmly-media?rev=24d505c5461a2ec4d9af9e08eb78bd057a3231c6#24d505c5461a2ec4d9af9e08eb78bd057a3231c6"
 
 [[package]]
 name = "itoa"
