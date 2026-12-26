@@ -1,7 +1,7 @@
 //! The real networks over HTTP. Needs the network files: FSD_TEST_MODELS = a folder with depth_outdoor_small_196.onnx, the Small outdoor
 //! checkpoint and segformer_cityscapes_b0.onnx, FSD_TEST_JPEG = a picture, FSD_TEST_ORT_LIB = an ONNX Runtime library; run with `--ignored`.
 //! Limits written BEFORE the first run:
-//!  1. a JPEG for `depth=outdoor-small-196&seg=192x384` answers 200 and decodes with `birdseye_core::wire`: depth side 196, class map
+//!  1. a JPEG for `depth=outdoor-small-196&seg=192x384` answers 200 and decodes with `hmmly_wire::reply`: depth side 196, class map
 //!     48 x 96 (a quarter of 192 x 384), every class below 19 and at least three different classes in the street picture;
 //!  2. a body that is not a JPEG is 400 with "JPEG" in the text (the files are there now);
 //!  3. a portrait segmentation (384x192) answers 96 x 48;
@@ -12,8 +12,8 @@
 //!     everywhere (a quantisation step is 0.004 m; the engines agreed to 0.0003 m before), class maps equal on at least 99.5 % of the pixels;
 //!  6. the server's depth equals the app's engine run directly on the same decoded picture (quantisation only: at most 0.002 m).
 mod common;
-use birdseye_core::wire;
 use common::*;
+use hmmly_wire::reply as wire;
 use std::time::Instant;
 
 fn env(name: &str) -> String {

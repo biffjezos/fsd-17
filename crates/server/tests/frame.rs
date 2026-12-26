@@ -29,10 +29,11 @@
 //! The sizes of the lossless pictures are in CLAUDE.md.
 //! Not limited, printed: bytes of every picture, encode and decode milliseconds, server milliseconds, answer bytes.
 mod common;
-use birdseye_core::{fsdp, wire};
 use common::*;
 use fsd_nn::{onnx::Model, plan::Plan};
 use hmmly_image::resize;
+use hmmly_wire::picture as fsdp;
+use hmmly_wire::reply as wire;
 use std::time::Instant;
 
 fn env(name: &str, default: Option<&str>) -> String {

@@ -1,6 +1,6 @@
 //! Training the cleaning network on this machine (`FSD_TRAIN_DIR` must be set; without it the routes answer that training is off).
 //!
-//! The page sends its training pairs (`birdseye_core::cleanwire`, lossless); a background thread takes batches from them and trains the
+//! The page sends its training pairs (`hmmly_wire::pair`, lossless); a background thread takes batches from them and trains the
 //! network with `birdseye_core::cleantrain`, the same code the page trains with. The weights are written to `FSD_TRAIN_DIR` every
 //! `SAVE_EVERY` steps and when training stops or a model is put, and read back at the next start. The pairs themselves are NOT kept on
 //! disk: after a restart the page sends them again.
@@ -9,9 +9,9 @@
 //! Vulkan), `cuda` (the same kernels in CUDA C, `fsd-cudatrain`) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` or `cuda` on
 //! a machine without that card stops the start with the reason: it never trains on the CPU instead.
 use birdseye_core::cleantrain::{self, Net, Pairs, LR, RNG_START};
-use birdseye_core::cleanwire;
 use fsd_cudatrain::{Cuda, CudaNet};
 use fsd_gputrain::GpuNet;
+use hmmly_wire::pair;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -207,7 +207,8 @@ impl Trainer {
 
     /// Keeps the pairs of one request; the error names the pair that is wrong (nothing of a bad request is kept).
     pub fn add_pairs(&self, body: &[u8]) -> Result<usize, String> {
-        let pairs = cleanwire::decode_all(body)?;
+        let pairs =
+            pair::decode_all(body, cleantrain::PAIRS_PER_POST).map_err(|e| e.to_string())?;
         let n = pairs.len();
         let mut p = lock(&self.pairs);
         for q in pairs {

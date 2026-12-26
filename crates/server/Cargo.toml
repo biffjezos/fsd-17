@@ -11,7 +11,8 @@ license = "MIT"
 [dependencies]
 birdseye-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) and reading JPEG, PNG and WebP files are the library's, pinned to a commit
-hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "b4eded23ee83e1394309f969ff0bb5cec1b4fb00", features = ["decode"] }
+hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "a5a8f8412503a2a82fd93dbffd18eefb022087eb", features = ["decode"] }
+hmmly-wire = { git = "https://github.com/biffjezos/hmmly-media", rev = "a5a8f8412503a2a82fd93dbffd18eefb022087eb" }
 fsd-nn = { path = "../nn", features = ["rayon"] }
 # the cleaning-network trainer on a graphics card (Vulkan; loaded at run time, so a machine without one still starts the CPU trainer)
 fsd-gputrain = { path = "../gputrain" }

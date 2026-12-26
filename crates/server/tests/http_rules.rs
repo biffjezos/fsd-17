@@ -138,14 +138,14 @@ async fn token_and_origin_rules() {
     assert_eq!(request(&addr, "GET", "/v1/info", &h, b"").await.status, 200);
 }
 
-fn picture(kind: birdseye_core::fsdp::Kind, w: usize, h: usize) -> Vec<u8> {
+fn picture(kind: hmmly_wire::picture::Kind, w: usize, h: usize) -> Vec<u8> {
     let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
-    birdseye_core::fsdp::encode(kind, birdseye_core::fsdp::Mode::Lossless, w, h, &rgb).unwrap()
+    hmmly_wire::picture::encode(kind, hmmly_wire::picture::Mode::Lossless, w, h, &rgb).unwrap()
 }
 
 #[tokio::test]
 async fn frame_rules() {
-    use birdseye_core::fsdp::Kind;
+    use hmmly_wire::picture::Kind;
     let dir = std::env::temp_dir().join("fsd-server-test-empty");
     std::fs::create_dir_all(&dir).unwrap();
     let addr = serve("own", dir.to_str().unwrap()).await;
@@ -200,6 +200,9 @@ async fn frame_rules() {
     ]
     .concat();
     assert_eq!(request(&addr, "POST", path, &h, &two).await.status, 400);
+    let three = picture(Kind::Depth, 196, 196).repeat(3);
+    let r = request(&addr, "POST", path, &h, &three).await;
+    assert_eq!(r.status, 400, "more pictures than there are networks");
     let p = picture(Kind::Depth, 196, 196);
     let r = request(&addr, "POST", path, &h, &p[..p.len() / 2]).await;
     assert_eq!(r.status, 400);

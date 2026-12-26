@@ -1,8 +1,8 @@
 //! One picture in, depth and classes out: decoding, the network input, the networks on the chosen backend, the answer.
 use crate::backend::{Backend, Runner};
 use crate::models::{self, Depth, Seg};
-use birdseye_core::fsdp;
-use birdseye_core::wire::{self, Reply};
+use hmmly_wire::picture as fsdp;
+use hmmly_wire::reply::{self as wire, Reply};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -127,7 +127,7 @@ impl Service {
 }
 
 impl Service {
-    /// The answer for a request body of `fsdp` pictures (one per network asked for, each exactly the network's input size).
+    /// The answer for a request body of `FSDP` pictures (one per network asked for, each exactly the network's input size).
     pub async fn infer_frame(
         &self,
         body: Vec<u8>,
@@ -251,8 +251,11 @@ fn run(
         reply.seg = Some(map);
         reply.ms_seg = t;
     }
-    wire::encode(&reply).map_err(Fault::Server)
+    wire::encode(&reply).map_err(|e| Fault::Server(e.to_string()))
 }
+
+/// One picture for each of the two networks.
+const MAX_PICTURES: usize = 2;
 
 /// What the request's pictures are, checked against what it asks for: one picture per network, of exactly the network's input size.
 struct Frame {
@@ -263,7 +266,8 @@ struct Frame {
 
 fn decode_frame(body: &[u8], depth: &Option<Depth>, seg: &Option<Seg>) -> Result<Frame, Fault> {
     let t = Instant::now();
-    let pictures = fsdp::decode_all(body).map_err(Fault::Request)?;
+    let pictures =
+        fsdp::decode_all(body, MAX_PICTURES).map_err(|e| Fault::Request(e.to_string()))?;
     let (mut dp, mut sp) = (None, None);
     for p in pictures {
         let slot = match p.kind {
@@ -341,7 +345,7 @@ fn run_frame(
         reply.seg = Some(map);
         reply.ms_seg = t;
     }
-    wire::encode(&reply).map_err(Fault::Server)
+    wire::encode(&reply).map_err(|e| Fault::Server(e.to_string()))
 }
 
 #[cfg(test)]

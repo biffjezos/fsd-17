@@ -2,11 +2,11 @@
 //!
 //!   GET  /health      "ok" (no token: it says nothing but that the process answers)
 //!   GET  /v1/info     (token) what runs: backend, networks built, limits
-//!   POST /v1/infer    (token) body = ONE camera picture of any size (JPEG, PNG or WebP, found by its first bytes; the server resizes it for every network asked for), query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `birdseye_core::wire`
-//!   POST /v1/frame    (token) body = `birdseye_core::fsdp` picture(s) at the networks' input size (what the page sends), same query, same answer
+//!   POST /v1/infer    (token) body = ONE camera picture of any size (JPEG, PNG or WebP, found by its first bytes; the server resizes it for every network asked for), query `depth=outdoor-small-266` and/or `seg=192x384`; answer = `hmmly_wire::reply`
+//!   POST /v1/frame    (token) body = `hmmly_wire::picture` picture(s) at the networks' input size (what the page sends), same query, same answer
 //!   cleaning-network training (only with FSD_TRAIN_DIR; otherwise 404 that says so):
 //!   GET  /v1/train/status    (token) JSON: running, steps, pairs, held-out score, loss, ms per step ...
-//!   POST /v1/train/pairs     (token) body = one or more `birdseye_core::cleanwire` pairs
+//!   POST /v1/train/pairs     (token) body = one or more `hmmly_wire::pair` pairs
 //!   POST /v1/train/control   (token) `?run=1` starts, `?run=0` stops (the weights are saved on stop); answers the status
 //!   GET  /v1/train/weights   (token) the network file; `?have=<steps>` answers 204 when the server has nothing newer
 //!   PUT  /v1/train/weights   (token) body = a network file, replaces the server's network (refused while training runs)
@@ -166,7 +166,7 @@ async fn info(State(app): State<Shared>) -> Response {
         birdseye_core::cleantrain::CH_IN_V1,
         birdseye_core::cleantrain::CH_IN,
         birdseye_core::cleantrain::CH_IN_DIFF,
-        birdseye_core::cleanwire::VERSION,
+        hmmly_wire::pair::VERSION,
         json_str(&app.service.backend.id()),
         json_str(&app.service.backend.describe()),
         loaded,

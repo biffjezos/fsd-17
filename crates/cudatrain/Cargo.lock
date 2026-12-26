@@ -13,7 +13,7 @@ name = "birdseye-core"
 version = "0.2.0"
 dependencies = [
  "fsd-nn",
- "miniz_oxide",
+ "hmmly-wire",
  "serde",
  "serde_json",
 ]
@@ -45,6 +45,14 @@ dependencies = [
 [[package]]
 name = "fsd-nn"
 version = "0.2.0"
+
+[[package]]
+name = "hmmly-wire"
+version = "0.1.0"
+source = "git+https://github.com/biffjezos/hmmly-media?rev=a5a8f8412503a2a82fd93dbffd18eefb022087eb#a5a8f8412503a2a82fd93dbffd18eefb022087eb"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "itoa"

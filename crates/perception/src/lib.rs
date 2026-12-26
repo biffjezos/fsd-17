@@ -1851,7 +1851,7 @@ async fn load_now() -> Result<(), JsValue> {
         let size = DEPTH_TIERS[tier].1;
         let net = net::Net::remote(
             remote::Spec {
-                kind: birdseye_core::fsdp::Kind::Depth,
+                kind: hmmly_wire::picture::Kind::Depth,
                 name: depth_remote_name(tier),
                 w: size,
                 h: size,
