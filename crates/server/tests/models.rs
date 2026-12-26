@@ -83,16 +83,8 @@ async fn real_networks() {
     // 6: the engine directly, on the same decoded picture
     {
         use fsd_nn::{onnx::Model, plan::Plan};
-        let mut dec =
-            zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&jpeg));
-        let rgb = dec.decode().unwrap();
-        let (w, h) = dec.dimensions().unwrap();
-        let rgba: Vec<u8> = rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect();
+        let pic = hmmly_image::decode::decode_picture(&jpeg).unwrap();
+        let (w, h, rgba) = (pic.width, pic.height, pic.rgba);
         let input = hmmly_image::resize::imagenet_planar(w, h, &rgba, 196, 196).unwrap();
         let dir = std::path::Path::new(&models);
         let m = Model::from_parts(

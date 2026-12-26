@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 birdseye-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
-hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "24d505c5461a2ec4d9af9e08eb78bd057a3231c6" }
+hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "b4eded23ee83e1394309f969ff0bb5cec1b4fb00" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
