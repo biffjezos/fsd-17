@@ -259,7 +259,8 @@ async fn timed_pass(
 pub(crate) async fn run(spec: &Spec, c: &Counters, input: &[f32]) -> Result<wire::Reply, JsValue> {
     let (base, token) = conf()?;
     let t0 = now();
-    let rgb = birdseye_core::resize::rgb8_from_imagenet(spec.w, spec.h, input);
+    let rgb = hmmly_image::resize::rgb8_from_imagenet(spec.w, spec.h, input)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let body = fsdp::encode(spec.kind, fsdp::Mode::Lossless, spec.w, spec.h, &rgb)
         .map_err(|e| JsValue::from_str(&e))?;
     let t1 = now();

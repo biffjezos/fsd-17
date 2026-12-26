@@ -154,12 +154,14 @@ async fn find_picture(v: &HtmlVideoElement, dur: f64) -> Result<(f64, f64, f64, 
     let scale = (640.0 / vw).min(1.0);
     let (w, h) = ((vw * scale) as u32, (vh * scale) as u32);
     let (_c, ctx) = canvas(w, h)?;
-    let mut bars = birdseye_core::bars::Bars::new(w as usize, h as usize);
+    let mut bars = hmmly_image::bars::Bars::new(w as usize, h as usize)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     for f in [0.1, 0.3, 0.5, 0.7, 0.9] {
         seek(v, dur * f).await?;
         ctx.draw_image_with_html_video_element_and_dw_and_dh(v, 0.0, 0.0, w as f64, h as f64)?;
         let data = ctx.get_image_data(0.0, 0.0, w as f64, h as f64)?.data().0;
-        bars.add(&data);
+        bars.add(&data)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
     }
     let (l, t, pw, ph) = bars.picture();
     let inv = 1.0 / scale;

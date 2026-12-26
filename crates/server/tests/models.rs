@@ -93,7 +93,7 @@ async fn real_networks() {
             .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect();
-        let input = birdseye_core::resize::imagenet_planar(w, h, &rgba, 196, 196);
+        let input = hmmly_image::resize::imagenet_planar(w, h, &rgba, 196, 196).unwrap();
         let dir = std::path::Path::new(&models);
         let m = Model::from_parts(
             &std::fs::read(dir.join("depth_outdoor_small_196.onnx")).unwrap(),

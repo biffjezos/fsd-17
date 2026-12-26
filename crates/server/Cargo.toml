@@ -10,6 +10,8 @@ license = "MIT"
 
 [dependencies]
 birdseye-core = { path = "../core" }
+# picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
+hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "24d505c5461a2ec4d9af9e08eb78bd057a3231c6" }
 fsd-nn = { path = "../nn", features = ["rayon"] }
 # the cleaning-network trainer on a graphics card (Vulkan; loaded at run time, so a machine without one still starts the CPU trainer)
 fsd-gputrain = { path = "../gputrain" }
