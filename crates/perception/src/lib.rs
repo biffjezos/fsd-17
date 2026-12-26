@@ -53,9 +53,6 @@ const DEPTH_TIERS: [(&str, usize, &str); 8] = [
     ("Indoor 518 px Base", 518, "depth_indoor_base_518.onnx"),
 ];
 
-const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-const STD: [f32; 3] = [0.229, 0.224, 0.225];
-
 struct Loaded {
     net: std::sync::Arc<net::Net>,
     tier: usize,
@@ -2042,13 +2039,7 @@ fn draw(ctx: &CanvasRenderingContext2d, src: &JsValue, dw: u32, dh: u32) -> Resu
 
 /// RGBA at any size -> the network input: 196x196 (squashed, area-averaged), RGB, 0..1, ImageNet normalisation, planar.
 fn preprocess(w: usize, h: usize, rgba: &[u8], size: usize) -> Result<Vec<f32>, JsValue> {
-    let mut out = hmmly_image::resize::rgba_to_planar_area(w, h, rgba, size, size).map_err(img)?;
-    for c in 0..3 {
-        for v in &mut out[c * size * size..(c + 1) * size * size] {
-            *v = (*v - MEAN[c]) / STD[c];
-        }
-    }
-    Ok(out)
+    hmmly_image::resize::imagenet_planar(w, h, rgba, size, size).map_err(img)
 }
 
 /// A picture the library refused, as the error the page shows.
