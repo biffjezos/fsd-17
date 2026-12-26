@@ -33,7 +33,7 @@ await page.waitForFunction(() => /Networks loaded|failed/.test(document.getEleme
 const t0 = Date.now();
 const shape = shapeText.split(',').map(Number);
 const result = await page.evaluate(async ([shape, cpu]) => {
-  const m = await import('./pkg-perception/birdseye_perception.js');
+  const m = await import('./pkg-perception/fsd_17_perception.js');
   const model = new Uint8Array(await (await fetch('/model')).arrayBuffer());
   const input = new Float32Array(await (await fetch('/input')).arrayBuffer());
   try { return { ok: true, text: await m.nn_selftest(model, input, Uint32Array.from(shape), cpu) }; } catch (e) { return { ok: false, text: String(e) }; }

@@ -6,8 +6,8 @@
 
 use crate::mesh::{Mesh, Raster, Vtx};
 use crate::{doc, el, set_class, win};
-use birdseye_core::ego::{Depth, M3, V3};
-use birdseye_core::grid::{Grid, HeightScale, DYNAMIC, SKY};
+use fsd_17_core::ego::{Depth, M3, V3};
+use fsd_17_core::grid::{Grid, HeightScale, DYNAMIC, SKY};
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;

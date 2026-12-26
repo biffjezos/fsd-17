@@ -141,11 +141,11 @@ pub(crate) fn wire() {
     c.forget();
 }
 
-/// SHA-256 of `bytes` as hex, computed here over the bytes where they are (`birdseye_core::sha256`): the browser's `crypto.subtle.digest`
+/// SHA-256 of `bytes` as hex, computed here over the bytes where they are (`fsd_17_core::sha256`): the browser's `crypto.subtle.digest`
 /// needs a full second copy of the input, which for a 390 MB network is what filled the tab's memory. The work is cut into 8 MB steps with
 /// a pause between them, so the page stays alive while it runs.
 pub(crate) async fn sha256_hex(bytes: &[u8]) -> Result<String, JsValue> {
-    let mut h = birdseye_core::sha256::Sha256::new();
+    let mut h = fsd_17_core::sha256::Sha256::new();
     for piece in bytes.chunks(8 << 20) {
         h.update(piece);
         crate::sleep(0).await;

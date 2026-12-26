@@ -1,4 +1,4 @@
-//! `cargo run -p birdseye-core --bin logcheck -- ride.jsonl` : sanity report for a recorded ride log.
+//! `cargo run -p fsd-17-core --bin logcheck -- ride.jsonl` : sanity report for a recorded ride log.
 fn main() {
     let path = std::env::args().nth(1).unwrap_or_else(|| {
         eprintln!("usage: logcheck <ride.jsonl>");
@@ -9,5 +9,5 @@ fn main() {
         std::process::exit(2)
     });
     println!("{path}");
-    print!("{}", birdseye_core::report::report(&text));
+    print!("{}", fsd_17_core::report::report(&text));
 }

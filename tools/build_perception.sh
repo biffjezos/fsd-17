@@ -20,10 +20,10 @@ WOPT_FLAGS="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign
 # --- the single-thread build with WebGPU ---
 build_st() {
   cargo build --release --target wasm32-unknown-unknown
-  "$BINDGEN" "$REL/birdseye_perception.wasm" --target web --out-dir "$OUT" --no-typescript
+  "$BINDGEN" "$REL/fsd_17_perception.wasm" --target web --out-dir "$OUT" --no-typescript
   # wasm-opt (binaryen) -O3: measured 26 MB -> 12.8 MB, identical depth and segmentation output, depth about 6 % faster
   if [ -n "$WOPT" ]; then
-    "$WOPT" -O3 $WOPT_FLAGS "$OUT/birdseye_perception_bg.wasm" -o "$OUT/birdseye_perception_bg.wasm.opt" && mv "$OUT/birdseye_perception_bg.wasm.opt" "$OUT/birdseye_perception_bg.wasm"
+    "$WOPT" -O3 $WOPT_FLAGS "$OUT/fsd_17_perception_bg.wasm" -o "$OUT/fsd_17_perception_bg.wasm.opt" && mv "$OUT/fsd_17_perception_bg.wasm.opt" "$OUT/fsd_17_perception_bg.wasm"
   fi
 }
 
@@ -38,11 +38,11 @@ build_mt() {
   CARGO_TARGET_DIR="$MT_TARGET" RUSTFLAGS="$MT_FLAGS" cargo "+${FSD_NIGHTLY:-nightly}" build --release --target wasm32-unknown-unknown --no-default-features --features threads -Z build-std=std,panic_abort
   local MT_OUT=../../web/pkg-mt
   rm -rf "$MT_OUT"; mkdir -p "$MT_OUT"
-  "$BINDGEN" "$MT_TARGET/wasm32-unknown-unknown/release/birdseye_perception.wasm" --target web --out-dir "$MT_OUT" --no-typescript
+  "$BINDGEN" "$MT_TARGET/wasm32-unknown-unknown/release/fsd_17_perception.wasm" --target web --out-dir "$MT_OUT" --no-typescript
   # the rayon worker imports the package by directory name, which a plain static server cannot serve: name the file
-  sed -i "s#import('../../..')#import('../../../birdseye_perception.js')#" "$MT_OUT"/snippets/*/src/workerHelpers.js
+  sed -i "s#import('../../..')#import('../../../fsd_17_perception.js')#" "$MT_OUT"/snippets/*/src/workerHelpers.js
   if [ -n "$WOPT" ]; then
-    "$WOPT" -O3 --enable-threads $WOPT_FLAGS "$MT_OUT/birdseye_perception_bg.wasm" -o "$MT_OUT/o.wasm" && mv "$MT_OUT/o.wasm" "$MT_OUT/birdseye_perception_bg.wasm"
+    "$WOPT" -O3 --enable-threads $WOPT_FLAGS "$MT_OUT/fsd_17_perception_bg.wasm" -o "$MT_OUT/o.wasm" && mv "$MT_OUT/o.wasm" "$MT_OUT/fsd_17_perception_bg.wasm"
   fi
 }
 

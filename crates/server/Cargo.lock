@@ -100,17 +100,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "birdseye-core"
-version = "0.2.0"
-dependencies = [
- "fsd-nn",
- "hmmly-pairs",
- "hmmly-pseudorandom",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -318,18 +307,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsd-17-core"
+version = "0.2.0"
+dependencies = [
+ "fsd-nn",
+ "hmmly-pairs",
+ "hmmly-pseudorandom",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fsd-cudatrain"
 version = "0.1.0"
 dependencies = [
- "birdseye-core",
  "cudarc",
+ "fsd-17-core",
 ]
 
 [[package]]
 name = "fsd-gputrain"
 version = "0.2.0"
 dependencies = [
- "birdseye-core",
+ "fsd-17-core",
  "wgpu",
 ]
 
@@ -345,7 +345,7 @@ name = "fsd-server"
 version = "0.1.0"
 dependencies = [
  "axum",
- "birdseye-core",
+ "fsd-17-core",
  "fsd-cudatrain",
  "fsd-gputrain",
  "fsd-nn",

@@ -1,5 +1,5 @@
 //! The ground trainer on the graphics card, written directly against WebGPU (the `wgpu` API) with hand-written WGSL kernels: no tensor
-//! library, no kernel auto-tuning. The maths is `birdseye_core::convnet` (the same convolutions, loss and Adam), so the CPU reference
+//! library, no kernel auto-tuning. The maths is `fsd_17_core::convnet` (the same convolutions, loss and Adam), so the CPU reference
 //! and these kernels can be compared number for number (`self_test`).
 //!
 //! Why not the deep-learning library's wgpu backend for this: its convolution and matrix-product kernels are chosen by benchmarking
@@ -7,7 +7,7 @@
 //! candidate on a card that the system resets after about two seconds of work gives "the device is poisoned". Here every dispatch is a
 //! small, known kernel, one training step is one submission of about 5 dispatches per layer, and the loss is read back after every
 //! step, so the card's queue never holds more than one step.
-use birdseye_core::convnet::{
+use fsd_17_core::convnet::{
     act_scale, bias_correction, mask_denom_co, offsets, param_count, side, skip_channels, Layer,
     Loss, BETA1, BETA2, EPSILON,
 };
@@ -284,7 +284,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }";
 
 /// Adam: f0 = learning rate, f1 / f2 = bias corrections of the first and second moment, f3 = epsilon; the betas are the constants of
-/// `birdseye_core::convnet`.
+/// `fsd_17_core::convnet`.
 fn adam_source() -> String {
     format!(
         "

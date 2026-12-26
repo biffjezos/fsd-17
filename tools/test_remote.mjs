@@ -136,7 +136,7 @@ let viaServer = null;
   check(seen.weights.length === 0, '2 no weight file was requested (' + seen.weights.length + ')');
   // 3. one picture through the server
   viaServer = await page.evaluate(async () => {
-    const mod = await import('./pkg-perception/birdseye_perception.js');
+    const mod = await import('./pkg-perception/fsd_17_perception.js');
     const img = new Image(); img.src = '/pic.png'; await img.decode();
     const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const g = c.getContext('2d'); g.drawImage(img, 0, 0);
@@ -181,7 +181,7 @@ let viaServer = null;
   const { ctx, page } = await open({ compute: 'cpu' });
   await page.waitForFunction(() => /Networks loaded|failed/.test(document.getElementById('fsd-status-t').textContent), null, { timeout: 240000 });
   const local = await page.evaluate(async () => {
-    const mod = await import('./pkg-perception/birdseye_perception.js');
+    const mod = await import('./pkg-perception/fsd_17_perception.js');
     const img = new Image(); img.src = '/pic.png'; await img.decode();
     const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const g = c.getContext('2d'); g.drawImage(img, 0, 0);

@@ -1,5 +1,5 @@
 [package]
-name = "birdseye-core"
+name = "fsd-17-core"
 description = "Shared, browser-free types: the ride log format"
 version.workspace = true
 edition.workspace = true

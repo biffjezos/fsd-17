@@ -1,11 +1,11 @@
-//! Camera motion from the picture (plan step 3, experimental, Settings, Motion): the tracker and solver of `birdseye_core::ego`
+//! Camera motion from the picture (plan step 3, experimental, Settings, Motion): the tracker and solver of `fsd_17_core::ego`
 //! run at camera rate on a small grey copy of the picture, with the depth of the last finished depth network pass
 //! (stale by up to the network time: measured to cost nothing up to about 1 s, see CLAUDE.md). The result is the camera's
 //! turning (yaw, pitch, roll) and path since Live was pressed; it is shown in About, Statistics.
 //! Not validated on a ride: the numbers are for measuring speed and sanity on the phone, nothing is drawn from them yet.
 use crate::{call, now};
-use birdseye_core::ego::{Depth, Estimator, Track};
-use birdseye_core::vo::Gray;
+use fsd_17_core::ego::{Depth, Estimator, Track};
+use fsd_17_core::vo::Gray;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -202,7 +202,7 @@ pub fn uses_gravity() -> bool {
 
 /// The camera pose now (camera-to-world rotation with y up when gravity is known, position in the depth network's units) and the horizontal
 /// field of view of a picture of `w` x `h`.
-pub fn pose() -> Option<(birdseye_core::ego::M3, birdseye_core::ego::V3)> {
+pub fn pose() -> Option<(fsd_17_core::ego::M3, fsd_17_core::ego::V3)> {
     S.with(|s| s.borrow().as_ref().map(|st| (st.track.r, st.track.p)))
 }
 

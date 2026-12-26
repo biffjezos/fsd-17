@@ -1,11 +1,11 @@
 //! The kernels (kernels.cu) and the order of the passes, run on the CPU: the CUDA C is compiled with `c++` behind a small prelude that
 //! gives it the thread and block variables, and driven by the same `CudaNet` that drives a card. Each training step is compared with
-//! `birdseye_core::convnet::train_step` (the reference the Vulkan kernels are checked against too).
+//! `fsd_17_core::convnet::train_step` (the reference the Vulkan kernels are checked against too).
 //!
 //! Limits written before the first run: the loss of every step within 1e-4 (relative) of the reference, and after the last step the
 //! largest weight difference within 2e-4 of the largest weight.
-use birdseye_core::cleantrain::layers_unet;
-use birdseye_core::convnet::{self, toy_problem, Adam, Layer, Loss};
+use fsd_17_core::cleantrain::layers_unet;
+use fsd_17_core::convnet::{self, toy_problem, Adam, Layer, Loss};
 use fsd_cudatrain::{kernel_source, CudaNet, Dev, Kernel, Uni, BLOCK};
 use std::cell::UnsafeCell;
 use std::path::PathBuf;

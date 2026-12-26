@@ -7,6 +7,6 @@ cd "$(dirname "$0")/.."
 FSD_COMMIT="$(git rev-parse --short=7 HEAD)"
 [ -n "$(git status --porcelain --untracked-files=no)" ] && FSD_COMMIT="$FSD_COMMIT+dirty"
 export FSD_COMMIT
-cargo build --release --target wasm32-unknown-unknown -p birdseye-recorder
-"${WASM_BINDGEN:-wasm-bindgen}" target/wasm32-unknown-unknown/release/birdseye_recorder.wasm --target web --out-dir web/pkg --no-typescript
+cargo build --release --target wasm32-unknown-unknown -p fsd-17-recorder
+"${WASM_BINDGEN:-wasm-bindgen}" target/wasm32-unknown-unknown/release/fsd_17_recorder.wasm --target web --out-dir web/pkg --no-typescript
 ls -la web/pkg

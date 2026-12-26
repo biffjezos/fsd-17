@@ -9,7 +9,7 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-birdseye-core = { path = "../core" }
+fsd-17-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) and reading JPEG, PNG and WebP files are the library's, pinned to a commit
 hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26", features = ["decode"] }
 hmmly-pairs = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
@@ -38,7 +38,7 @@ opt-level = 3
 lto = "thin"
 
 # the cleaning-network trainer and the picture code are far too slow unoptimised for the tests
-[profile.dev.package.birdseye-core]
+[profile.dev.package.fsd-17-core]
 opt-level = 3
 [profile.dev.package.fsd-nn]
 opt-level = 3

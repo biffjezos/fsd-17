@@ -9,7 +9,7 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-birdseye-core = { path = "../core" }
+fsd-17-core = { path = "../core" }
 # The CUDA driver and NVRTC are loaded at run time (libcuda.so.1, libnvrtc.so.12): one binary starts on a machine without CUDA and then
 # says so, instead of failing to link.
 cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12060"] }

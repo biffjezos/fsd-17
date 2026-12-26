@@ -1,14 +1,14 @@
 //! Training the cleaning network on this machine (`FSD_TRAIN_DIR` must be set; without it the routes answer that training is off).
 //!
 //! The page sends its training pairs (`hmmly_wire::pair`, lossless); a background thread takes batches from them and trains the
-//! network with `birdseye_core::cleantrain`, the same code the page trains with. The weights are written to `FSD_TRAIN_DIR` every
+//! network with `fsd_17_core::cleantrain`, the same code the page trains with. The weights are written to `FSD_TRAIN_DIR` every
 //! `SAVE_EVERY` steps and when training stops or a model is put, and read back at the next start. The pairs themselves are NOT kept on
 //! disk: after a restart the page sends them again.
 //!
 //! Where the steps run is `FSD_TRAIN_DEVICE`: `gpu` (the default; the hand-written kernels of `fsd-gputrain`, the same the page uses, through
 //! Vulkan), `cuda` (the same kernels in CUDA C, `fsd-cudatrain`) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` or `cuda` on
 //! a machine without that card stops the start with the reason: it never trains on the CPU instead.
-use birdseye_core::cleantrain::{self, Net, BATCH_SEED, LR};
+use fsd_17_core::cleantrain::{self, Net, BATCH_SEED, LR};
 use fsd_cudatrain::{Cuda, CudaNet};
 use fsd_gputrain::GpuNet;
 use hmmly_pairs::{self as pairs, Pairs};
@@ -57,7 +57,7 @@ enum Card {
 impl Card {
     fn new(
         device: Device,
-        layers: &[birdseye_core::convnet::Layer],
+        layers: &[fsd_17_core::convnet::Layer],
         start: &[f32],
     ) -> Result<Self, String> {
         let (b, p) = (pairs::BATCH, pairs::PATCH);
@@ -78,7 +78,7 @@ impl Card {
     fn step(
         &mut self,
         data: (&[f32], &[f32], &[f32]),
-        kind: birdseye_core::convnet::Loss,
+        kind: fsd_17_core::convnet::Loss,
         lr: f32,
     ) -> Result<f32, String> {
         match self {
@@ -392,9 +392,9 @@ impl Trainer {
         let mut done = 0u64;
         let cin = (layers[0].cin, layers.last().map_or(3, |l| l.cout));
         let kind = if pairs::is_diffusion(layers[0].cin) {
-            birdseye_core::convnet::Loss::L2
+            fsd_17_core::convnet::Loss::L2
         } else {
-            birdseye_core::convnet::Loss::L1
+            fsd_17_core::convnet::Loss::L1
         };
         while self.run.load(Relaxed) && !self.quit.load(Relaxed) {
             let batch = pairs::next_batch(&lock(&self.pairs), rng, cin);

@@ -1,5 +1,5 @@
 //! Ride recorder: camera video + IMU + GPS + frame timestamps on one clock, saved as a video file and a JSON Lines log
-//! (`birdseye_core::log`). All behaviour is Rust; the page only holds static markup (see `web/index.html`).
+//! (`fsd_17_core::log`). All behaviour is Rust; the page only holds static markup (see `web/index.html`).
 
 mod app;
 mod cut;

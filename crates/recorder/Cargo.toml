@@ -1,5 +1,5 @@
 [package]
-name = "birdseye-recorder"
+name = "fsd-17-recorder"
 description = "Records camera video + IMU + GPS with timestamps on one clock (runs in the browser)"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-birdseye-core = { path = "../core" }
+fsd-17-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
 hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
 wasm-bindgen = "0.2"

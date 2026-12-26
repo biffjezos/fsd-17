@@ -1,17 +1,17 @@
 //! The cleaning network's trainer on a CUDA card. The kernels are those of `fsd-gputrain` (WGSL) written in CUDA C (`kernels.cu`), compiled
 //! by NVRTC when the net is made; the order of the passes, the buffers and the maths are the same as there and as in
-//! `birdseye_core::convnet`, which is what the tests compare with.
+//! `fsd_17_core::convnet`, which is what the tests compare with.
 //!
 //! The CUDA driver (`libcuda.so.1`) and NVRTC (`libnvrtc.so.12`) are loaded at run time. A machine without them gets an error that names
 //! the missing library; nothing else trains instead.
 //!
 //! The passes are generic over `Dev` (allocate, copy, launch). `Cuda` is the card; the tests run the same passes on `Host`, the kernels
 //! compiled with a C++ compiler and run on the CPU, so the kernels and their order are checked without a card.
-use birdseye_core::convnet::{
+use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, DeviceRepr, PushKernelArg};
+use fsd_17_core::convnet::{
     act_scale, bias_correction, mask_denom_co, offsets, param_count, side, skip_channels, Layer,
     Loss, BETA1, BETA2, EPSILON,
 };
-use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, CudaStream, DeviceRepr, PushKernelArg};
 use std::collections::HashMap;
 use std::sync::Arc;
 

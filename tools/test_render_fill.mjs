@@ -44,12 +44,12 @@ await page.setInputFiles('#pc-file', video);
 await tap('[data-group=view][data-value=render]');
 await page.waitForTimeout(1500);
 await tap('#pc-live');
-const grab = (place) => page.evaluate(async ([p, w, h]) => { const m = await import('./pkg-perception/birdseye_perception.js'); const px = await m.render_pixels(p, w, h); let s = ''; for (let i = 0; i < px.length; i += 8192) s += String.fromCharCode(...px.subarray(i, i + 8192)); return btoa(s); }, [place, 390, 844]);
+const grab = (place) => page.evaluate(async ([p, w, h]) => { const m = await import('./pkg-perception/fsd_17_perception.js'); const px = await m.render_pixels(p, w, h); let s = ''; for (let i = 0; i < px.length; i += 8192) s += String.fromCharCode(...px.subarray(i, i + 8192)); return btoa(s); }, [place, 390, 844]);
 const t0 = Date.now();
 let have = false;
 while (!have && Date.now() - t0 < 900000) {
   await page.waitForTimeout(5000);
-  have = await page.evaluate(async () => { const m = await import('./pkg-perception/birdseye_perception.js'); try { await m.render_pixels('cpu', 8, 8); return true; } catch (e) { return false; } });
+  have = await page.evaluate(async () => { const m = await import('./pkg-perception/fsd_17_perception.js'); try { await m.render_pixels('cpu', 8, 8); return true; } catch (e) { return false; } });
 }
 console.log('memory after ' + Math.round((Date.now() - t0) / 1000) + ' s: ' + have);
 let ok = have;
@@ -84,7 +84,7 @@ if (have) {
   const f1 = /now on the card/.test(l1);
   console.log(f1 ? 'PASS F1' : 'FAIL F1'); ok = ok && f1;
   await page.evaluate(() => localStorage.setItem('fsd-compute', 'cpu'));
-  await page.evaluate(async () => { const m = await import('./pkg-perception/birdseye_perception.js'); m.render_force && m.render_force('cpu'); });
+  await page.evaluate(async () => { const m = await import('./pkg-perception/fsd_17_perception.js'); m.render_force && m.render_force('cpu'); });
   const l5 = await stat();
   console.log('Compute CPU (forced): ' + l5);
   const f5 = /now on the CPU/.test(l5);
