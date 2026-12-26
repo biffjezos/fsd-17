@@ -219,7 +219,7 @@ pub fn integrations() -> u32 {
 /// People, riders, motorcycles and bicycles (Cityscapes 11, 12, 17, 18) are not baked into the static memory. Cars, trucks and buses are:
 /// most of them stand parked at the kerb and belong in the picture; one that drives on leaves nothing behind because old votes in a
 /// cell fade (`Grid::vote_half_life`). Tracking moving objects separately (plan step 4) is not built yet.
-/// The kind of surface the cleaning network is told about (`birdseye_core::cleantrain::NGROUPS`): 0 ground (road, sidewalk, terrain),
+/// The kind of surface the cleaning network is told about (`hmmly_pairs::NGROUPS`): 0 ground (road, sidewalk, terrain),
 /// 1 buildings (building, wall, fence), 2 vegetation, 3 anything else.
 fn surface_group(class: u8) -> u8 {
     match class {

@@ -621,13 +621,11 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmmly_pseudorandom::PseudoRandom;
 
     /// A deterministic pseudo random number in 0..1.
-    fn rnd(seed: &mut u64) -> f64 {
-        *seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((*seed >> 33) as f64) / ((1u64 << 31) as f64)
+    fn rnd(rng: &mut PseudoRandom) -> f64 {
+        f64::from(rng.next_f32())
     }
 
     fn scene(
@@ -638,25 +636,25 @@ mod tests {
         outliers: usize,
         depth_scale: f64,
     ) -> Vec<Obs> {
-        let mut seed = 7u64;
+        let mut rng = PseudoRandom::seed_from_u64(7);
         let f = 300.0;
         (0..n)
             .map(|i| {
                 // a point in the first camera: inside a 70 degree view, 2 to 30 m away
-                let z = 2.0 + 28.0 * rnd(&mut seed);
+                let z = 2.0 + 28.0 * rnd(&mut rng);
                 let (x, y) = (
-                    (rnd(&mut seed) - 0.5) * 1.2 * z,
-                    (rnd(&mut seed) - 0.5) * 1.6 * z,
+                    (rnd(&mut rng) - 0.5) * 1.2 * z,
+                    (rnd(&mut rng) - 0.5) * 1.6 * z,
                 );
                 let p = [x, y, z];
                 let x2 = apply(rot, &p);
                 let x2 = [x2[0] + t[0], x2[1] + t[1], x2[2] + t[2]];
                 let (mut u, mut v) = project(&x2).unwrap();
-                u += (rnd(&mut seed) - 0.5) * 2.0 * noise_px / f;
-                v += (rnd(&mut seed) - 0.5) * 2.0 * noise_px / f;
+                u += (rnd(&mut rng) - 0.5) * 2.0 * noise_px / f;
+                v += (rnd(&mut rng) - 0.5) * 2.0 * noise_px / f;
                 if i < outliers {
-                    u += 0.05 * (rnd(&mut seed) - 0.5);
-                    v += 0.05 * (rnd(&mut seed) - 0.5);
+                    u += 0.05 * (rnd(&mut rng) - 0.5);
+                    v += 0.05 * (rnd(&mut rng) - 0.5);
                 }
                 Obs {
                     p: [p[0] * depth_scale, p[1] * depth_scale, p[2] * depth_scale],

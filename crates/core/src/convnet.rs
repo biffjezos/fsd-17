@@ -2,6 +2,7 @@
 //! L2 loss and Adam. It is the exact mathematical description that the WebGPU kernels (`crates/perception/src/gpu_train.rs`) are ported
 //! from: the browser self-test runs the same data through both and compares the weights, and the unit tests here check the gradients
 //! against finite differences. Everything is NCHW, batch `b`, square pictures of side `p`.
+use hmmly_pseudorandom::PseudoRandom;
 
 /// One convolution layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,20 +524,6 @@ pub fn mask_denom_co(mask: &[f32], co: usize) -> f32 {
     (mask.iter().filter(|&&m| m > 0.0).count() as f32 * co as f32).max(1.0)
 }
 
-/// A small deterministic generator for the tests and the browser self-test (no random-number library).
-pub struct Lcg(pub u64);
-
-impl Lcg {
-    /// Uniform in [-1, 1).
-    pub fn uniform(&mut self) -> f32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-    }
-}
-
 /// A test problem: layers, start weights (scaled uniform) and a patch set whose target is a fixed smooth function of the input plus the mask.
 pub fn toy_problem(
     layers: &[Layer],
@@ -544,16 +531,18 @@ pub fn toy_problem(
     p: usize,
     seed: u64,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
-    let mut r = Lcg(seed);
+    let mut rng = PseudoRandom::seed_from_u64(seed);
+    // uniform in [-1, 1)
+    let mut uniform = move || rng.next_f32() * 2.0 - 1.0;
     let cin = layers[0].cin;
     // each layer starts at a scale that keeps the signal size (uniform, standard deviation about 1 / sqrt(fan-in)): wide nets do not blow up
     let mut params = Vec::with_capacity(param_count(layers));
     for l in layers {
         let scale = 1.7 / ((l.cin * 9) as f32).sqrt();
-        params.extend((0..l.weights()).map(|_| r.uniform() * scale));
-        params.extend((0..l.cout).map(|_| r.uniform() * 0.05));
+        params.extend((0..l.weights()).map(|_| uniform() * scale));
+        params.extend((0..l.cout).map(|_| uniform() * 0.05));
     }
-    let x: Vec<f32> = (0..b * cin * p * p).map(|_| r.uniform()).collect();
+    let x: Vec<f32> = (0..b * cin * p * p).map(|_| uniform()).collect();
     let co = layers.last().map_or(3, |l| l.cout);
     let target: Vec<f32> = (0..b * co * p * p)
         .map(|j| {

@@ -2,6 +2,7 @@
 //! Lucas-Kanade and fit the dominant image motion as a similarity transform (shift, roll, scale) with RANSAC.
 //! The shift at the image centre, with a focal length, is the camera's yaw and pitch change; the scale term absorbs
 //! most of the expansion that forward motion causes. Browser-free so it can be tested against exactly known motion.
+use hmmly_pseudorandom::PseudoRandom;
 
 /// A grey image, row-major, values 0..255.
 #[derive(Clone)]
@@ -342,14 +343,12 @@ fn loose_model(pairs: &[Pair], thr: f32) -> Option<Sim> {
     if pairs.len() < 6 {
         return None;
     }
-    let mut seed = 0x9E3779B9u32;
-    let mut rnd = |n: usize| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as usize % n
-    };
+    let mut rng = PseudoRandom::seed_from_u64(0x9E37_79B9);
     let mut best: Option<(Sim, usize)> = None;
     for _ in 0..150 {
-        let (i, j) = (rnd(pairs.len()), rnd(pairs.len()));
+        let (Some(i), Some(j)) = (rng.gen_range(pairs.len()), rng.gen_range(pairs.len())) else {
+            return None;
+        };
         if i == j {
             continue;
         }
@@ -689,13 +688,11 @@ mod tests {
     /// A texture that can be evaluated at any real position, so a shifted/rotated copy has exactly known motion.
     fn texture(x: f32, y: f32) -> f32 {
         let mut v = 128.0;
-        let mut s = 12345u32;
+        let mut rng = PseudoRandom::seed_from_u64(12345);
         for k in 0..40 {
-            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
             let wl = 5.0 + (k % 8) as f32 * 4.0; // wavelengths 5..33 px
-            let ang = (s >> 8) as f32 / 16_777_216.0 * std::f32::consts::TAU;
-            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-            let ph = (s >> 8) as f32 / 16_777_216.0 * std::f32::consts::TAU;
+            let ang = rng.next_f32() * std::f32::consts::TAU;
+            let ph = rng.next_f32() * std::f32::consts::TAU;
             v += 14.0 * ((x * ang.cos() + y * ang.sin()) * std::f32::consts::TAU / wl + ph).sin();
         }
         v.clamp(0.0, 255.0)
@@ -779,11 +776,8 @@ mod tests {
     /// Flow of a camera that turns by (yaw, pitch, roll) radians and moves forward: rotation flow plus expansion
     /// about the heading point `p`, each point with its own inverse depth.
     fn ego_flow(f: f32, w: [f32; 3], p: Option<(f32, f32)>, n: usize) -> Vec<Pair> {
-        let mut seed = 12345u32;
-        let mut r = move || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32
-        };
+        let mut rng = PseudoRandom::seed_from_u64(12345);
+        let mut r = move || rng.next_f32();
         (0..n)
             .map(|_| {
                 let (x, y) = ((r() - 0.5) * 300.0, (r() - 0.5) * 400.0);

@@ -7,7 +7,8 @@ license.workspace = true
 
 [dependencies]
 fsd-nn = { path = "../nn" }
-# the training pair's patch size (the pair formats live there)
-hmmly-wire = { git = "https://github.com/biffjezos/hmmly-media", rev = "a5a8f8412503a2a82fd93dbffd18eefb022087eb" }
+# the training data (pairs, crops, batches, noise), the pair format and the one generator (never for secrets)
+hmmly-pairs = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
+hmmly-pseudorandom = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
