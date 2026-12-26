@@ -14,11 +14,12 @@
 //! No file chosen or no such API = an error, never another place.
 use crate::gpu_train::GpuNet;
 use crate::{doc, el, err_text, get, now, set_class, settings, sleep, win};
-use birdseye_core::cleantrain::{
-    base_of, clean_whole, is_test, near_test, next_batch, report, Net, Pairs, Sample, BATCH, LR,
-    MIN_TRAIN, P, PAIRS_PER_POST, RNG_START,
-};
+use birdseye_core::cleantrain::{clean_whole, report, Net, BATCH_SEED, LR, PAIRS_PER_POST};
 use birdseye_core::convnet::Layer;
+use hmmly_pairs::{
+    base_of, is_test, near_test, next_batch, Pair, Pairs, Sample, BATCH, MIN_TRAIN, PATCH,
+};
+use hmmly_pseudorandom::PseudoRandom;
 use hmmly_wire::pair;
 use js_sys::Uint8Array;
 use std::cell::{Cell, RefCell};
@@ -35,7 +36,7 @@ struct Clean {
     pairs: Pairs,
     net: Net,
     gpu: Option<Rc<GpuNet>>,
-    rng: u64,
+    rng: PseudoRandom,
     loss: f32,
     ms_step: f64,
     report: String,
@@ -61,7 +62,7 @@ thread_local! {
         pairs: Pairs::new(BUDGET_BYTES),
         net: Net::fresh(),
         gpu: None,
-        rng: RNG_START,
+        rng: PseudoRandom::seed_from_u64(BATCH_SEED),
         loss: 0.0,
         ms_step: 0.0,
         report: String::new(),
@@ -91,7 +92,17 @@ pub(crate) fn gpu_reserved() -> bool {
 /// Called by the Render view for every picture: keeps the pair for training. `w` x `h`, render RGBA, depth bytes, truth RGBD.
 pub fn add(w: usize, h: usize, render: &[u8], depth: &[u8], truth: &[u8], far: bool) {
     // too small for a crop (a very wide picture): not kept, the Training pairs view still shows it
-    with(|c| c.pairs.add((w, h), render, depth, truth, far));
+    let pair = Pair {
+        far,
+        w,
+        h,
+        render: render.to_vec(),
+        depth: depth.to_vec(),
+        truth: truth.to_vec(),
+    };
+    if let Err(e) = with(|c| c.pairs.add(pair)) {
+        crate::console_warn(&format!("pair {w} x {h} not kept: {e}"));
+    }
     show_counts();
 }
 
@@ -107,9 +118,9 @@ pub(crate) fn work_w() -> usize {
     with(|c| c.net.work_w())
 }
 
-/// True when a loaded network reads the kind of surface (a drawing for the fill then carries it in alpha: `fill_gaps` makes it opaque again), so the drawing writes it into alpha (`cleantrain::alpha_of`).
+/// True when a loaded network reads the kind of surface (a drawing for the fill then carries it in alpha: `fill_gaps` makes it opaque again), so the drawing writes it into alpha (`hmmly_pairs::alpha_of`).
 pub(crate) fn needs_classes() -> bool {
-    with(|c| c.net.steps > 0 && c.net.cin() > birdseye_core::cleantrain::CH_IN_V1)
+    with(|c| c.net.steps > 0 && c.net.cin() > hmmly_pairs::CH_IN_V1)
 }
 
 thread_local! {
@@ -283,7 +294,8 @@ fn fill_with(
     layers: &[Layer],
     params: &[f32],
 ) -> Option<FillGeom> {
-    use birdseye_core::cleantrain::{alpha_of, group_of, CH_IN_V1, NGROUPS, WORK_W, WORK_W_V1};
+    use birdseye_core::cleantrain::{WORK_W, WORK_W_V1};
+    use hmmly_pairs::{alpha_of, group_of, CH_IN_V1, NGROUPS};
     let fill_w = if layers[0].cin > CH_IN_V1 {
         WORK_W
     } else {
@@ -293,8 +305,7 @@ fn fill_with(
         fill_w,
         ((h * fill_w) as f64 / w as f64).round().max(8.0) as usize,
     );
-    let mut s = Sample {
-        seq: 0,
+    let mut s = Pair {
         far: false,
         w: lw,
         h: lh,
@@ -455,9 +466,9 @@ fn preview(c: &Clean, params: &[f32]) {
     for far in [false, true] {
         let test: Vec<&Sample> = c
             .pairs
-            .samples
+            .samples()
             .iter()
-            .filter(|s| is_test(s.seq) && s.far == far)
+            .filter(|s| is_test(s.seq) && s.pair.far == far)
             .collect();
         if let (Some(a), Some(b)) = (test.first(), test.last()) {
             rows.push(a);
@@ -466,9 +477,9 @@ fn preview(c: &Clean, params: &[f32]) {
             }
         }
     }
-    rows.extend(c.pairs.samples.iter().rev().find(|s| !near_test(s.seq)));
+    rows.extend(c.pairs.samples().iter().rev().find(|s| !near_test(s.seq)));
     let Some(first) = rows.first() else { return };
-    let (w, h) = (first.w, first.h);
+    let (w, h) = (first.pair.w, first.pair.h);
     cv.set_width((3 * w) as u32);
     cv.set_height((rows.len() * h) as u32);
     let Some(ctx) = cv
@@ -480,6 +491,7 @@ fn preview(c: &Clean, params: &[f32]) {
         return;
     };
     for (n, s) in rows.iter().enumerate() {
+        let s = &s.pair;
         if s.w != w || s.h != h {
             continue;
         }
@@ -488,7 +500,7 @@ fn preview(c: &Clean, params: &[f32]) {
         let mut b = Vec::with_capacity(w * h * 4);
         let mut t = Vec::with_capacity(w * h * 4);
         for i in 0..w * h {
-            let (base, _) = base_of(s, i);
+            let (base, _) = base_of(s, i).expect("the planes have the sizes w and h say");
             a.extend_from_slice(&[base[0] as u8, base[1] as u8, base[2] as u8, 255]);
             b.extend_from_slice(&[cleaned[i * 3], cleaned[i * 3 + 1], cleaned[i * 3 + 2], 255]);
             t.extend_from_slice(&[s.truth[i * 4], s.truth[i * 4 + 1], s.truth[i * 4 + 2], 255]);
@@ -639,8 +651,9 @@ async fn upload() -> Result<bool, String> {
         let mut body = Vec::new();
         let mut last = None;
         let mut n = 0;
-        for s in c.pairs.samples.iter().filter(|s| s.seq >= c.sent_to) {
-            let bytes = pair::encode(s.far, (s.w, s.h), &s.render, &s.depth, &s.truth)
+        for s in c.pairs.samples().iter().filter(|s| s.seq >= c.sent_to) {
+            let p = &s.pair;
+            let bytes = pair::encode(p.far, (p.w, p.h), &p.render, &p.depth, &p.truth)
                 .map_err(|e| e.to_string())?;
             body.extend(bytes);
             last = Some(s.seq);
@@ -823,7 +836,7 @@ async fn gpu_ready() -> Result<Rc<GpuNet>, String> {
         return Ok(g);
     }
     let (layers, params) = with(|c| (c.net.layers.clone(), c.net.params.clone()));
-    let g = Rc::new(GpuNet::new(&layers, BATCH, P, &params).await?);
+    let g = Rc::new(GpuNet::new(&layers, BATCH, PATCH, &params).await?);
     with(|c| c.gpu = Some(g.clone()));
     Ok(g)
 }
@@ -839,12 +852,15 @@ async fn gpu_pull(g: &Rc<GpuNet>) -> Result<(), String> {
 }
 
 async fn one_step() -> Result<bool, String> {
-    let Some((x, t, m)) = with(|c| {
+    let Some(b) = with(|c| {
         let cin = (c.net.cin(), c.net.layers.last().map_or(3, |l| l.cout));
         next_batch(&c.pairs, &mut c.rng, cin)
-    }) else {
+    })
+    .map_err(|e| e.to_string())?
+    else {
         return Ok(false);
     };
+    let (x, t, m) = (b.input, b.target, b.mask);
     let t0 = now();
     let on_card = crate::local_card();
     let kind = with(|c| c.net.loss());
@@ -1013,13 +1029,13 @@ fn set_button() {
 
 fn show_counts() {
     let t = with(|c| {
-        let total = c.pairs.samples.len();
-        let test = c.pairs.samples.iter().filter(|s| is_test(s.seq)).count();
+        let total = c.pairs.samples().len();
+        let test = c.pairs.samples().iter().filter(|s| is_test(s.seq)).count();
         let train = c.pairs.counts().2;
         let mut s = format!(
             "{} pairs collected ({:.0} MB), {} for training, {} held out · {} · step {} · loss {:.4}{}\n",
             total,
-            c.pairs.bytes as f64 / 1e6,
+            c.pairs.bytes() as f64 / 1e6,
             train,
             test,
             if c.running {
@@ -1190,7 +1206,7 @@ mod fill_tests {
     #[test]
     fn the_open_space_around_the_scene_stays_empty() {
         let net = birdseye_core::cleantrain::Net::from_layers(
-            birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1),
+            birdseye_core::cleantrain::layers_for(hmmly_pairs::CH_IN_V1),
         );
         let (mut px, zb, w, h) = blob();
         let before = px.clone();
@@ -1260,7 +1276,7 @@ mod hole_tests {
     #[test]
     fn a_hole_stays_open_without_a_network_that_has_depth() {
         let net = birdseye_core::cleantrain::Net::from_layers(
-            birdseye_core::cleantrain::layers_for(birdseye_core::cleantrain::CH_IN_V1),
+            birdseye_core::cleantrain::layers_for(hmmly_pairs::CH_IN_V1),
         );
         let (w, h) = (200, 120);
         let mut px = vec![0u8; w * h * 4];

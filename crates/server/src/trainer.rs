@@ -8,9 +8,11 @@
 //! Where the steps run is `FSD_TRAIN_DEVICE`: `gpu` (the default; the hand-written kernels of `fsd-gputrain`, the same the page uses, through
 //! Vulkan), `cuda` (the same kernels in CUDA C, `fsd-cudatrain`) or `cpu` (`convnet::fast`, all cores through rayon). `gpu` or `cuda` on
 //! a machine without that card stops the start with the reason: it never trains on the CPU instead.
-use birdseye_core::cleantrain::{self, Net, Pairs, LR, RNG_START};
+use birdseye_core::cleantrain::{self, Net, BATCH_SEED, LR};
 use fsd_cudatrain::{Cuda, CudaNet};
 use fsd_gputrain::GpuNet;
+use hmmly_pairs::{self as pairs, Pairs};
+use hmmly_pseudorandom::PseudoRandom;
 use hmmly_wire::pair;
 use std::future::Future;
 use std::path::PathBuf;
@@ -58,7 +60,7 @@ impl Card {
         layers: &[birdseye_core::convnet::Layer],
         start: &[f32],
     ) -> Result<Self, String> {
-        let (b, p) = (cleantrain::BATCH, cleantrain::P);
+        let (b, p) = (pairs::BATCH, pairs::PATCH);
         match device {
             Device::Gpu => {
                 block_on(GpuNet::new(layers, b, p, start)).map(|g| Self::Vulkan(Box::new(g)))
@@ -207,12 +209,12 @@ impl Trainer {
 
     /// Keeps the pairs of one request; the error names the pair that is wrong (nothing of a bad request is kept).
     pub fn add_pairs(&self, body: &[u8]) -> Result<usize, String> {
-        let pairs =
-            pair::decode_all(body, cleantrain::PAIRS_PER_POST).map_err(|e| e.to_string())?;
-        let n = pairs.len();
+        let sent = pair::decode_all(body, cleantrain::PAIRS_PER_POST).map_err(|e| e.to_string())?;
+        let n = sent.len();
         let mut p = lock(&self.pairs);
-        for q in pairs {
-            p.add((q.w, q.h), &q.render, &q.depth, &q.truth, q.far);
+        // the decoder has already refused any size the ring does not take
+        for q in sent {
+            p.add(q).map_err(|e| e.to_string())?;
         }
         drop(p);
         lock(&self.stats).received += n as u64;
@@ -251,7 +253,7 @@ impl Trainer {
         let (pairs, held_out, trainable, bytes) = {
             let p = lock(&self.pairs);
             let (a, h, t) = p.counts();
-            (a, h, t, p.bytes)
+            (a, h, t, p.bytes())
         };
         Status {
             stats: lock(&self.stats).clone(),
@@ -299,7 +301,7 @@ impl Trainer {
     }
 
     fn train_loop(self: Arc<Self>) {
-        let mut rng = RNG_START;
+        let mut rng = PseudoRandom::seed_from_u64(BATCH_SEED);
         let mut last_save = lock(&self.net).steps;
         while !self.quit.load(Relaxed) {
             if !self.run.load(Relaxed) {
@@ -314,12 +316,24 @@ impl Trainer {
                 let n = lock(&self.net);
                 (n.cin(), n.layers.last().map_or(3, |l| l.cout))
             };
-            let batch = cleantrain::next_batch(&lock(&self.pairs), &mut rng, (net_cin, net_co));
-            let Some((x, t, m)) = batch else {
+            let batch = pairs::next_batch(&lock(&self.pairs), &mut rng, (net_cin, net_co));
+            let batch = match batch {
+                Ok(b) => b,
+                Err(e) => {
+                    self.fail(&format!("no training batch: {e}"));
+                    continue;
+                }
+            };
+            let Some(pairs::Batch {
+                input: x,
+                target: t,
+                mask: m,
+            }) = batch
+            else {
                 let (_, _, train) = lock(&self.pairs).counts();
                 lock(&self.stats).note = format!(
                     "waiting for pairs: {train} of the {} needed for training have arrived",
-                    cleantrain::MIN_TRAIN
+                    pairs::MIN_TRAIN
                 );
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
@@ -362,7 +376,7 @@ impl Trainer {
     /// One run of training on the card: from the moment training is switched on until it is switched off. The card starts from the
     /// network as it is now (Adam's moments start fresh, as when the page loads a model), and its weights are copied back every
     /// `PULL_EVERY` steps and at the end.
-    fn gpu_run(&self, rng: &mut u64, last_save: &mut u64) {
+    fn gpu_run(&self, rng: &mut PseudoRandom, last_save: &mut u64) {
         let (layers, start, base) = {
             let n = lock(&self.net);
             (n.layers.clone(), n.params.clone(), n.steps)
@@ -377,18 +391,30 @@ impl Trainer {
         self.card_busy.store(true, Relaxed);
         let mut done = 0u64;
         let cin = (layers[0].cin, layers.last().map_or(3, |l| l.cout));
-        let kind = if cleantrain::is_diffusion(layers[0].cin) {
+        let kind = if pairs::is_diffusion(layers[0].cin) {
             birdseye_core::convnet::Loss::L2
         } else {
             birdseye_core::convnet::Loss::L1
         };
         while self.run.load(Relaxed) && !self.quit.load(Relaxed) {
-            let batch = cleantrain::next_batch(&lock(&self.pairs), rng, cin);
-            let Some((x, t, m)) = batch else {
+            let batch = pairs::next_batch(&lock(&self.pairs), rng, cin);
+            let batch = match batch {
+                Ok(b) => b,
+                Err(e) => {
+                    self.fail(&format!("no training batch: {e}"));
+                    break;
+                }
+            };
+            let Some(pairs::Batch {
+                input: x,
+                target: t,
+                mask: m,
+            }) = batch
+            else {
                 let (_, _, train) = lock(&self.pairs).counts();
                 lock(&self.stats).note = format!(
                     "waiting for pairs: {train} of the {} needed for training have arrived",
-                    cleantrain::MIN_TRAIN
+                    pairs::MIN_TRAIN
                 );
                 std::thread::sleep(Duration::from_millis(500));
                 continue;

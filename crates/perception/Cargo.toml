@@ -11,8 +11,10 @@ crate-type = ["cdylib"]
 [dependencies]
 birdseye-core = { path = "../core" }
 # picture preparation (resize, network input planes, black bars) is the library's, pinned to a commit
-hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "a5a8f8412503a2a82fd93dbffd18eefb022087eb" }
-hmmly-wire = { git = "https://github.com/biffjezos/hmmly-media", rev = "a5a8f8412503a2a82fd93dbffd18eefb022087eb" }
+hmmly-image = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
+hmmly-pairs = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
+hmmly-pseudorandom = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
+hmmly-wire = { git = "https://github.com/biffjezos/hmmly-media", rev = "8ddced3e99316275cd0769789a7a2df47f9dcf26" }
 fsd-nn = { path = "../nn" }
 fsd-gputrain = { path = "../gputrain", optional = true }
 # CPU threads in the browser (needs nightly + build-std + cross-origin isolation, see tools/build_perception.sh)

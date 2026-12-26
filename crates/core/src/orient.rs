@@ -181,11 +181,8 @@ mod tests {
 
     #[test]
     fn uncorrelated_series_do_not_agree() {
-        let mut s = 7u32;
-        let mut rnd = || {
-            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-            (s >> 8) as f64 / 16_777_216.0 - 0.5
-        };
+        let mut rng = hmmly_pseudorandom::PseudoRandom::seed_from_u64(7);
+        let mut rnd = || f64::from(rng.next_f32()) - 0.5;
         let video: Vec<_> = (0..150)
             .map(|i| (i as f64 * 100.0, 100.0, rnd() * 10.0))
             .collect();

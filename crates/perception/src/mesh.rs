@@ -67,7 +67,7 @@ pub struct Raster {
     pub zb: Vec<f32>,
     who: Vec<u8>,
     pub tris: usize,
-    /// alpha says which kind of surface was drawn (`cleantrain::alpha_of`) instead of 255 (the cleaning network's input)
+    /// alpha says which kind of surface was drawn (`hmmly_pairs::alpha_of`) instead of 255 (the cleaning network's input)
     pub classes: bool,
 }
 
@@ -107,7 +107,7 @@ impl Raster {
             self.zb[o] = fz;
             self.who[o] = k;
             let a = if self.classes {
-                birdseye_core::cleantrain::alpha_of(g as usize)
+                hmmly_pairs::alpha_of(g as usize)
             } else {
                 255
             };
